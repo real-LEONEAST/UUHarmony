@@ -1,0 +1,50 @@
+export interface MobileDesktopReturn {
+  deviceKey: string;
+  accountKey: string;
+  watch: boolean;
+  expiresAt: number;
+  claimed: boolean;
+  authReady?: Promise<void>;
+}
+
+export function recoverableDesktopFailure(reason: string): boolean {
+  switch (reason) {
+    case 'surface_destroyed':
+    case 'control_channel_closed':
+    case 'peer_failed':
+    case 'peer_poll_failure':
+    case 'websocket_transport_error':
+    case 'ws_message_error':
+    case 'remote_socket_lost':
+    case 'signal_timeout':
+    case 'handshake_deadline':
+    case 'join_transport_failure':
+    case 'stale_join_response':
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function offerAvcRetry(codec: number, reason: string): boolean {
+  return codec === 2 && (reason === 'remote_hevc_unsupported' || reason === 'media/unsupported_codec' ||
+    (reason.startsWith('video/') && reason.includes('kind=codec')));
+}
+
+export function remoteFailureMessage(reason: string): string {
+  switch (reason.split(' ')[0]) {
+    case 'video/no_rtp': return '远控通道已连接，但未收到桌面视频。';
+    case 'video/no_access_unit':
+    case 'video/waiting_parameter_sets_idr': return '已收到桌面视频，等待可解码的关键帧超时。';
+    case 'video/no_decoder_input':
+    case 'video/no_decode_output': return '手机未能解码桌面首帧。';
+    case 'video/no_surface_render': return '已解码，但手机未能显示桌面首帧。';
+    case 'handshake_deadline':
+    case 'signal_timeout': return '建立远控通道超时。';
+    case 'peer_failed':
+    case 'control_channel_closed':
+    case 'remote_socket_lost':
+    case 'websocket_transport_error': return '远控连接已中断。';
+    default: return '连接失败：' + reason;
+  }
+}
