@@ -410,11 +410,13 @@ struct RemoteDesktop {
   private clearModifiers():void {this.mobile.cancel();this.syncModifiers();this.inputHint='已清除本地组合键选择。';}
   private combo(keys:number[],key:number,label:string):void {if(!this.inputAvailable()||this.composing){return;}const accepted=this.mobile.combo(keys,key);this.syncModifiers();this.inputHint=accepted?'已排队发送 '+label:'未发送，请检查连接状态。';}
   private keyboardBottom():number {return Math.max(this.safeBottom,this.imeHeight>0?this.imeHeight+8:0);}
-  private keyboardHeight():number {return Math.max(72,Math.min(340,this.viewportH-this.keyboardBottom()-this.safeTop));}
+  private keyboardHeight():number {return Math.max(72,Math.min(350,this.viewportH-this.keyboardBottom()-this.safeTop));}
   private videoTransform():RemoteVideoTransform {
-    if(pcHost.supported||!this.keyboard||this.imeHeight<=0){return {scale:this.zoom,x:this.panX,y:this.panY};}
+    if(pcHost.supported||!this.keyboard||(this.imeHeight<=0&&this.keyboardDockHeight<=MOBILE_TEXT_DOCK_HEIGHT+1)){
+      return {scale:this.zoom,x:this.panX,y:this.panY};
+    }
     const editorTop=this.viewportH-this.keyboardBottom()-(this.keyboardDockHeight||MOBILE_TEXT_DOCK_HEIGHT)-this.videoTop-6;
-    return fitVideoAboveKeyboard(this.stageH,this.fitHeight(),editorTop);
+    return fitVideoAboveKeyboard(this.stageH,this.fitHeight(),editorTop,this.imeHeight<=0);
   }
   private hardwareGates():void {
     const ready=this.visible&&this.inputAvailable()&&!this.keyboard&&!this.toolsOpen&&!this.centerOpen&&!this.advancedOpen&&!this.monitorsOpen;

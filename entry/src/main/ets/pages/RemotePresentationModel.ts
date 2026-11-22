@@ -11,10 +11,13 @@ export interface RemoteVideoTransform { scale:number;x:number;y:number; }
 function positive(v:number):number{return Number.isFinite(v)?Math.max(0,v):0;}
 
 // The Surface keeps its layout size. Only its visible frame is fitted above the editor.
-export function fitVideoAboveKeyboard(stageHeight:number,frameHeight:number,editorTop:number):RemoteVideoTransform {
+export function fitVideoAboveKeyboard(stageHeight:number,frameHeight:number,editorTop:number,alignBottom:boolean=false):RemoteVideoTransform {
   const stage=Math.max(1,positive(stageHeight));
   const height=Math.max(1,Math.min(stage,positive(editorTop)));
-  return {scale:Math.min(1,height/Math.max(1,positive(frameHeight))),x:0,y:(height-stage)/2};
+  const frame=Math.max(1,positive(frameHeight));
+  const scale=Math.min(1,height/frame);
+  const offset=alignBottom?(height-frame*scale)/2:0;
+  return {scale:scale,x:0,y:(height-stage)/2+offset};
 }
 // Canvas uses real avoid areas only; UI padding never reduces the desktop image.
 export function remotePresentation(v:RemotePresentationInput):RemotePresentation {
