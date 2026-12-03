@@ -1,0 +1,185 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { stripTypeScriptTypes } = require('node:module');
+const { test } = require('node:test');
+const vm = require('node:vm');
+
+const source = name => fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages', name), 'utf8');
+const arkCode = name => source(name).replace(/^import .*\r?\n/gm, '').replace(/^export /gm, '');
+const desktop = source('RemoteDesktop.ets');
+const retryMethods = desktop.slice(desktop.indexOf('  private maybeResumeMobileDesktop()'),
+  desktop.indexOf('  private retrySingleWindow()'));
+const code = stripTypeScriptTypes(arkCode('RemoteConnectionModel.ets') + arkCode('SessionClient.ets') + `
+  class DesktopPage {
+    ${retryMethods}
+  }
+  ({ session, DesktopPage, offerAvcRetry });
+`);
+
+const key = 'a'.repeat(64);
+const otherKey = 'b'.repeat(64);
+const mouse = [{ action: 'mouse_press', button: 1 }];
+
+function setup() {
+  let now = 10000;
+  const calls = [];
+  const view = { loggedIn: true, wallpaperAccountKey: 'account', devices: [] };
+  const { session, DesktopPage, offerAvcRetry } = vm.runInNewContext(code, {
+    Date: { now: () => now },
+    setTimeout: (callback, delay) => setTimeout(callback, delay).unref(), clearTimeout,
+    deviceLockRequest: { cancel() {} },
+    micNative: { stop() {} },
+    audioStop() {},
+    videoStatus: () => '{"reusable":true}',
+    hilog: { info() {}, warn() {}, error() {} },
+    center: { updateConnection() {}, reset() {} },
+    client: { view, refreshDevices: async () => false },
+    detached: { hasPane: () => false },
+    pcHost: { supported: false },
+    async invoke(raw) {
+      const command = JSON.parse(raw);
+      calls.push(command);
+      return command.op === 'select_device' ? '{"selectionValid":true,"harmonyHost":true}' : '{}';
+    },
+  });
+  session.setMobileDesktopRoute(key);
+  Object.assign(session, { busy: true, selected: key, controlOpen: true, firstFrame: true });
+  const page = new DesktopPage();
+  const route = { confirmed: true, deviceKey: key };
+  Object.assign(page, { getUIContext: () => ({ getRouter: () => ({ getParams: () => route }) }),
+    safeReset() {}, retryRevision: 0, visible: true, surfaceId: 'surface', codecPreference: 0,
+    desktopName: 'Test desktop', failureText: '' });
+  return { session, page, route, view, calls, offerAvcRetry, advanceTime: ms => { now += ms; } };
+}
+
+test('a working room survives foreground changes and background input is blocked', async () => {
+  const { session, page, calls } = setup();
+  session.suspendMobileDesktop();
+  assert.equal(session.busy, true);
+  assert.equal(session.sendInput(mouse), false);
+  session.resumeMobileDesktop(Promise.resolve());
+  assert.equal(page.maybeResumeMobileDesktop(), false);
+  assert.equal(session.busy, true);
+  assert.equal(session.sendInput(mouse), true);
+  await session.chain;
+  assert.equal(calls.some(call => call.op === 'session_cancel'), false);
+});
+
+test('a dropped room waits for auth and reconnects once to the same device in watch mode', async () => {
+  const { session, page, calls } = setup();
+  session.watch = true;
+  session.suspendMobileDesktop();
+  await session.cancel('peer_failed');
+  assert.equal(page.maybeResumeMobileDesktop(), false);
+  let authReady;
+  session.resumeMobileDesktop(new Promise(resolve => { authReady = resolve; }));
+  let joined;
+  const joining = new Promise(resolve => { joined = resolve; });
+  session.joinConfirmed = async deviceKey => {
+    assert.equal(deviceKey, key);
+    assert.equal(session.selected, key);
+    assert.equal(session.watch, true);
+    assert.equal(session.decoderPreference(), 1);
+    assert.equal(session.videoCodecPreference, 0);
+    assert.equal(session.firstFrame, false);
+    assert.equal(session.sendInput(mouse), false);
+    joined();
+  };
+  assert.equal(page.maybeResumeMobileDesktop(), true);
+  assert.equal(page.maybeResumeMobileDesktop(), false);
+  await Promise.resolve();
+  assert.equal(calls.some(call => call.op === 'select_device'), false);
+  authReady();
+  await joining;
+  assert.equal(page.maybeResumeMobileDesktop(), false);
+  assert.equal(calls.filter(call => call.op === 'select_device').length, 1);
+});
+
+test('loss detected after return can recover within the foreground window', async () => {
+  const { session, advanceTime } = setup();
+  session.suspendMobileDesktop();
+  session.resumeMobileDesktop(Promise.resolve());
+  advanceTime(5000);
+  await session.cancel('signal_timeout');
+  assert.equal(session.takeMobileDesktopReturn(otherKey), undefined);
+  assert.ok(session.takeMobileDesktopReturn(key));
+  assert.equal(session.takeMobileDesktopReturn(key), undefined);
+});
+
+test('starting no desktop session in the background keeps the data-only cancellation behavior', async () => {
+  const { session } = setup();
+  session.filesOnly = true;
+  session.suspendMobileDesktop();
+  await session.cleanupTask;
+  assert.equal(session.busy, false);
+  assert.equal(session.lastFailure, 'application_background');
+  session.resumeMobileDesktop(Promise.resolve());
+  assert.equal(session.takeMobileDesktopReturn(key), undefined);
+});
+
+test('an expired return or a deliberate room exit cannot reconnect', async () => {
+  for (const reason of ['user_disconnect', 'signal_closed', 'remote_socket_closed', 'peer_failed']) {
+    const { session, page, advanceTime } = setup();
+    session.suspendMobileDesktop();
+    session.resumeMobileDesktop(Promise.resolve());
+    if (reason === 'peer_failed') advanceTime(31000);
+    await session.cancel(reason);
+    assert.equal(page.maybeResumeMobileDesktop(), false, reason);
+  }
+});
+
+test('an account or page change discards an in-flight reconnect', async () => {
+  for (const change of [
+    ctx => { ctx.view.wallpaperAccountKey = 'other-account'; },
+    ctx => { ctx.route.deviceKey = otherKey; },
+    ctx => { ctx.session.setMobileDesktopRoute(''); },
+  ]) {
+    const ctx = setup();
+    ctx.session.suspendMobileDesktop();
+    await ctx.session.cancel('surface_destroyed');
+    let authReady;
+    ctx.session.resumeMobileDesktop(new Promise(resolve => { authReady = resolve; }));
+    const intent = ctx.session.takeMobileDesktopReturn(key);
+    assert.ok(intent);
+    const reconnect = ctx.page.retryDesktop(false, false, false, intent);
+    change(ctx);
+    authReady();
+    await reconnect;
+    assert.equal(ctx.calls.some(call => call.op === 'select_device'), false);
+    assert.equal(ctx.page.retrying, false);
+  }
+});
+
+test('a second background event supersedes an outstanding reconnect', async () => {
+  const { session } = setup();
+  session.suspendMobileDesktop();
+  await session.cancel('control_channel_closed');
+  session.resumeMobileDesktop(Promise.resolve());
+  const first = session.takeMobileDesktopReturn(key);
+  session.suspendMobileDesktop();
+  assert.equal(session.mobileDesktopReturnCurrent(first), false);
+  session.resumeMobileDesktop(Promise.resolve());
+  session.finishMobileDesktopReturn(first);
+  const second = session.takeMobileDesktopReturn(key);
+  assert.ok(second);
+  assert.notEqual(first, second);
+});
+
+test('first-frame timeout starts at CONTROL open and failed transports do not offer AVC fallback', () => {
+  const { session, offerAvcRetry, advanceTime } = setup();
+  Object.assign(session, { firstFrame: false, controlOpen: false, answered: true, answerAt: 10000 });
+  advanceTime(21000);
+  assert.equal(session.initialFrameTimedOut(), false);
+  Object.assign(session, { controlOpen: true, controlOpenedAt: 31000 });
+  assert.equal(session.sendInput(mouse), false);
+  advanceTime(19000);
+  assert.equal(session.initialFrameTimedOut(), false);
+  advanceTime(1001);
+  assert.equal(session.initialFrameTimedOut(), true);
+  session.legacyEverFrame = true;
+  assert.equal(session.initialFrameTimedOut(), false);
+  assert.equal(offerAvcRetry(2, 'peer_failed'), false);
+  assert.equal(offerAvcRetry(1, 'media/unsupported_codec'), false);
+  assert.equal(offerAvcRetry(2, 'media/unsupported_codec'), true);
+});

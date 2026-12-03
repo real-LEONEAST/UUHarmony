@@ -28,6 +28,7 @@ import { videoCapabilities } from 'libs3c.so';
 import { display, KeyboardAvoidMode } from '@kit.ArkUI';
 import { windowPolicy } from './WindowPolicy';
 import { RemoteRoute } from './RemoteRoute';
+import { MobileDesktopReturn, offerAvcRetry } from './RemoteConnectionModel';
 import { RemoteToolsRail } from './RemoteToolsRail';
 import { adjacentScreen, toolbarScreenLabel } from './RemoteToolbarModel';
 import { remoteLayout } from './RemoteLayoutModel';
@@ -287,17 +288,18 @@ struct RemoteDesktop {
     this.mic.setForeground(true);
     this.loadInputPreferences();
     this.screenOwner=windowPolicy.acquireVideoScreen();this.offScreenSession=session.monitorState(()=>this.syncScreenOn());
-    this.visible=true;this.orientationChoice=windowPolicy.getRemoteOrientation();this.desktopName=session.deviceName||'远程桌面';windowPolicy.applyRemote(true).then(()=>this.updateInsets());session.setForeground(true,!pcHost.supported);this.advanced.setForeground(true);
+    this.visible=true;this.orientationChoice=windowPolicy.getRemoteOrientation();this.desktopName=session.deviceName||'远程桌面';windowPolicy.applyRemote(true).then(()=>this.updateInsets());if(pcHost.supported){session.setForeground(true,false);}this.advanced.setForeground(true);
     try{this.previousKeyboardAvoid=this.getUIContext().getKeyboardAvoidMode();this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.NONE);}catch(_){}
     this.releaseWindow=windowPolicy.observe((value:WindowSnapshot)=>{this.safeLeft=value.insets.left;this.safeRight=value.insets.right;this.safeTop=value.insets.top;this.safeBottom=value.insets.bottom;this.imeHeight=value.keyboardHeight;this.updateVideoInsets();this.scheduleInitialCanvasFocus();});
     center.connect((r:SettingRequest)=>session.setting(r));center.observe((v:ControlView)=>{if(v.sessionReset!==this.centerView.sessionReset){this.advanced.disconnect();this.advancedOpen=false;this.qa=5;this.requestedFps=0;this.requestedResolution='remote';this.requestedLock=false;this.requestedMute=false;this.centerOpen=false;this.monitorRequestError='';}this.centerView=snapshotView(v);this.refreshWindowsUnlock();});
     let rate:number=0;try{const local=display.getDefaultDisplaySync();rate=local.refreshRate;session.setViewerDisplay(local.width,local.height,rate);}catch(_){}center.capabilities(videoCapabilities(),rate);
     this.offInputReset=session.observeInputReset(()=>this.clearLocal());
-    this.offSession=session.observe((s:string)=>{if(this.returnAfterHiddenRoom()){return;}this.signalText=s;this.touchSupport=session.touchSupport;this.syncPreferredMode();this.failureText=session.lastFailure;this.hasFrame=session.firstFrame;this.active=session.busy;this.controlEnabled=session.controlOpen&&session.firstFrame;this.frameWidth=session.frameWidth;this.frameHeight=session.frameHeight;this.geometry();if(!session.busy&&this.terminalOpen){this.closeTerminal();}if(!session.windowFocused){this.closeTerminal();if(this.directLockFlow){deviceLockRequest.finish(session.selected,'锁屏已取消：窗口已失焦。');this.leave();}}this.applyInitialTool();this.applyDirectLock();this.scheduleInitialCanvasFocus();this.captureRemoteCover();this.syncScreenOn();this.syncVirtualGate();});
+    this.offSession=session.observe((s:string)=>{if(this.returnAfterHiddenRoom()){return;}this.signalText=s;this.touchSupport=session.touchSupport;this.syncPreferredMode();this.failureText=session.lastFailure;this.hasFrame=session.firstFrame;this.active=session.busy;this.controlEnabled=session.controlOpen&&session.firstFrame;this.frameWidth=session.frameWidth;this.frameHeight=session.frameHeight;this.geometry();if(!session.busy&&this.terminalOpen){this.closeTerminal();}if(!session.windowFocused){this.closeTerminal();if(this.directLockFlow){deviceLockRequest.finish(session.selected,'锁屏已取消：窗口已失焦。');this.leave();}}if(this.maybeResumeMobileDesktop()){return;}this.beginOnSurface();this.applyInitialTool();this.applyDirectLock();this.scheduleInitialCanvasFocus();this.captureRemoteCover();this.syncScreenOn();this.syncVirtualGate();});
     this.syncInputGate();
     this.tickTimer=setInterval(()=>{this.touch.tick(Date.now());if(this.padReady()){this.gamepad.flush();}this.syncMicrophone();},40);
   }
   aboutToDisappear():void {
+    if (!pcHost.supported) { session.setMobileDesktopRoute(''); }
     try{inputDevice.off('change',this.keyboardDeviceListener);}catch(_){}
     this.releaseRemoteClose();
     windowPolicy.endRemoteTitle();
@@ -318,6 +320,7 @@ struct RemoteDesktop {
     this.syncScreenOn();this.mic.setForeground(true);windowPolicy.applyRemote(true);
     const selected=virtualSelection.get();if(selected&&this.virtualKeysOn){this.virtualPlan=selected;}
     this.syncInputGate();
+    if (!this.maybeResumeMobileDesktop()) { this.beginOnSurface(); }
   }
   onPageHide():void {this.visible=false;this.releaseRemoteClose();windowPolicy.endRemoteTitle();this.syncScreenOn();this.mic.setForeground(false);deviceLockRequest.cancel();this.lockToken='';this.closeTerminal();this.safeReset();this.syncInputGate();}
   private syncMicrophone():void {
@@ -410,11 +413,13 @@ struct RemoteDesktop {
   private clearModifiers():void {this.mobile.cancel();this.syncModifiers();this.inputHint='已清除本地组合键选择。';}
   private combo(keys:number[],key:number,label:string):void {if(!this.inputAvailable()||this.composing){return;}const accepted=this.mobile.combo(keys,key);this.syncModifiers();this.inputHint=accepted?'已排队发送 '+label:'未发送，请检查连接状态。';}
   private keyboardBottom():number {return Math.max(this.safeBottom,this.imeHeight>0?this.imeHeight+8:0);}
-  private keyboardHeight():number {return Math.max(72,Math.min(340,this.viewportH-this.keyboardBottom()-this.safeTop));}
+  private keyboardHeight():number {return Math.max(72,Math.min(350,this.viewportH-this.keyboardBottom()-this.safeTop));}
   private videoTransform():RemoteVideoTransform {
-    if(pcHost.supported||!this.keyboard||this.imeHeight<=0){return {scale:this.zoom,x:this.panX,y:this.panY};}
+    if(pcHost.supported||!this.keyboard||(this.imeHeight<=0&&this.keyboardDockHeight<=MOBILE_TEXT_DOCK_HEIGHT+1)){
+      return {scale:this.zoom,x:this.panX,y:this.panY};
+    }
     const editorTop=this.viewportH-this.keyboardBottom()-(this.keyboardDockHeight||MOBILE_TEXT_DOCK_HEIGHT)-this.videoTop-6;
-    return fitVideoAboveKeyboard(this.stageH,this.fitHeight(),editorTop);
+    return fitVideoAboveKeyboard(this.stageH,this.fitHeight(),editorTop,this.imeHeight<=0);
   }
   private hardwareGates():void {
     const ready=this.visible&&this.inputAvailable()&&!this.keyboard&&!this.toolsOpen&&!this.centerOpen&&!this.advancedOpen&&!this.monitorsOpen;
@@ -633,12 +638,14 @@ struct RemoteDesktop {
       }
     }finally{this.screenBusy=false;}
   }
-  private retrying:boolean=false;private retryRevision:number=0;private lastDesktopMulti:boolean=false;
+  @State private retrying:boolean=false;
+  private retryRevision:number=0;private lastDesktopMulti:boolean=false;
   private initialTool:string='';
   private lockToken:string='';
   private lockGeneration:number=-1;
   private directLockStarted:boolean=false;
   @State private directLockFlow:boolean=false;
+  @State private ownedDesktop:boolean=false;
   private async applyDirectLock():Promise<void>{
     if(!this.lockToken||this.directLockStarted||!this.visible||this.exitPending||!session.controlOpen||!session.controlEcho){return;}
     if(!deviceLockRequest.consume(this.lockToken,session.selected,this.lockGeneration)){this.lockToken='';return;}
@@ -678,14 +685,16 @@ struct RemoteDesktop {
     }
   }
   private async beginOnSurface():Promise<void>{
-    if(this.joining||this.exitPending||!this.surfaceId){return;}
+    if(this.joining||this.retrying||!this.visible||this.exitPending||!this.surfaceId||!session.appForeground){return;}
     this.joining=true;
     await windowPolicy.applyRemote(true);
-    if(!this.visible||this.exitPending||!this.surfaceId){return;}
+    if(!this.visible||this.exitPending||!this.surfaceId||!session.appForeground){this.joining=false;return;}
     const route=this.getUIContext().getRouter().getParams() as RemoteRoute;
     if(!route||route.deviceKey!==session.selected||!route.confirmed){this.signalText='设备选择已改变，请返回重新确认';return;}
     if(session.busy||session.isClosing){return;}
     this.initialTool=route.initialTool||'';this.lockToken=this.initialTool==='lock_now'?(route.lockToken||''):'';this.directLockFlow=this.initialTool==='lock_now';
+    this.ownedDesktop=!this.directLockFlow&&/^[a-f0-9]{64}$/.test(route.deviceKey);
+    if (!pcHost.supported && this.ownedDesktop) { session.setMobileDesktopRoute(route.deviceKey); }
     // Gate keyboard and pointer dispatch before the first frame can enable input.
     const startWatching=this.initialTool==='watch'||this.initialTool==='lock_now';
     if(startWatching){session.watch=true;}
@@ -697,22 +706,59 @@ struct RemoteDesktop {
     await joining;
     if(startWatching&&!session.busy){session.watch=false;}
   }
-  private async retryDesktop(forceSingle:boolean,forceH264:boolean=false,forceMulti:boolean=false):Promise<void>{
+  private maybeResumeMobileDesktop(): boolean {
+    if (pcHost.supported || !this.visible || !this.surfaceId || this.exitPending || this.exitConfirming ||
+        this.retrying || !session.appForeground || session.busy || session.isClosing || detached.hasPane()) { return false; }
+    const route = this.getUIContext().getRouter().getParams() as RemoteRoute;
+    if (!route?.confirmed || route.initialTool === 'lock_now') { return false; }
+    const intent = session.takeMobileDesktopReturn(route.deviceKey);
+    if (!intent) { return false; }
+    this.retryDesktop(false, false, false, intent);
+    return true;
+  }
+
+  private async retryDesktop(forceSingle:boolean,forceH264:boolean=false,forceMulti:boolean=false,
+    recovery?: MobileDesktopReturn):Promise<void>{
     const route=this.getUIContext().getRouter().getParams() as RemoteRoute;
-    if(this.retrying||!this.visible||this.exitPending||!route||!route.confirmed||!route.deviceKey||detached.hasPane()){return;}
+    if(this.retrying||!this.visible||!this.surfaceId||this.exitPending||this.exitConfirming||!route?.confirmed||
+      !/^[a-f0-9]{64}$/.test(route.deviceKey)||route.initialTool==='lock_now'||detached.hasPane()||!session.appForeground){return;}
+    if(forceH264&&!offerAvcRetry(session.selectedVideoCodec,this.failureText)){return;}
     const revision=++this.retryRevision,key=route.deviceKey,name=this.desktopName;
     const retryMulti=forceMulti||(!forceSingle&&this.lastDesktopMulti);
+    const watch=recovery ? recovery.watch : (session.watch||route.initialTool==='watch');
+    const current=():boolean=>{
+      if(revision!==this.retryRevision||!this.visible||!this.surfaceId||this.exitPending||this.exitConfirming||
+        detached.hasPane()||!session.appForeground||(recovery&&!session.mobileDesktopReturnCurrent(recovery))){return false;}
+      const params=this.getUIContext().getRouter().getParams() as RemoteRoute;
+      return !!params?.confirmed&&params.deviceKey===key;
+    };
     this.retrying=true;
+    this.safeReset();
     try{
       if(forceH264){this.codecPreference=1;await this.preferences?.saveVideoCodec(1);}
-      if(revision!==this.retryRevision||!this.visible||this.exitPending||detached.hasPane()){return;}
-      this.safeReset();await session.cancel('user_disconnect');
-      const run=session.generation;const current=this.getUIContext().getRouter().getParams() as RemoteRoute;
-      if(revision!==this.retryRevision||!this.visible||this.exitPending||detached.hasPane()||!current?.confirmed||current.deviceKey!==key){return;}
-      if(!await session.select(key,name)){return;}
-      if(revision!==this.retryRevision||run!==session.generation||!this.visible||this.exitPending||detached.hasPane()||session.selected!==key){return;}
+      if(!current()){return;}
+      if(recovery){
+        await recovery.authReady;
+        if(current()&&client.busy){await client.refreshDevices();}
+      }else{
+        await session.cancel('user_disconnect');
+      }
+      if(!current()){return;}
+      const run=session.generation;
+      if(!await session.select(key,name,()=>current()&&run===session.generation)){
+        if(current()&&run===session.generation){this.failureText='device_unavailable';this.signalText='当前无法连接这台设备，请重试。';}
+        return;
+      }
+      if(!current()||run!==session.generation||session.selected!==key){return;}
+      session.watch=watch;
+      if(recovery||watch){this.initialTool=watch?'watch':'';}
       session.setVideoCodecPreference(this.codecPreference);this.lastDesktopMulti=retryMulti;session.enableMultiVideo(retryMulti);await session.joinConfirmed(key);
-    }finally{if(revision===this.retryRevision){this.retrying=false;}}
+    }catch(_){
+      if(current()){this.signalText='无法重新连接，请重试。';}
+    }finally{
+      if(recovery){session.finishMobileDesktopReturn(recovery);}
+      if(revision===this.retryRevision){this.retrying=false;this.maybeResumeMobileDesktop();}
+    }
   }
   private retrySingleWindow():Promise<void>{return this.retryDesktop(true);}
   private retrySeparateWindows():Promise<void>{return this.retryDesktop(false,false,true);}
@@ -1041,8 +1087,8 @@ struct RemoteDesktop {
         XComponent({id:'remoteDesktop',type:XComponentType.SURFACE,controller:this.surfaceController})
           .width(this.fitWidth()).height(this.fitHeight()).onAreaChange((_old:Area,area:Area)=>{session.setViewport(vp2px(Number(area.width)),vp2px(Number(area.height)));})
           .scale({x:this.videoTransform().scale,y:this.videoTransform().scale}).translate({x:this.videoTransform().x,y:this.videoTransform().y})
-          .onLoad(()=>{this.surfaceId=this.surfaceController.getXComponentSurfaceId();session.setSurface(this.surfaceId);this.beginOnSurface();})
-          .onDestroy(()=>{if(session.multiMode&&detached.hasPane()){session.clearPrimarySurface(this.surfaceId);session.closeMultiPrimary();}else{session.surfaceDestroyed(this.surfaceId);}this.surfaceId='';this.syncScreenOn();})
+          .onLoad(()=>{this.surfaceId=this.surfaceController.getXComponentSurfaceId();session.setSurface(this.surfaceId);if(!this.maybeResumeMobileDesktop()){this.beginOnSurface();}})
+          .onDestroy(()=>{const surface=this.surfaceId;this.surfaceId='';if(session.multiMode&&detached.hasPane()){session.clearPrimarySurface(surface);session.closeMultiPrimary();}else{session.surfaceDestroyed(surface);}this.syncScreenOn();})
         Text('').width('100%').height('100%').backgroundColor('#00000000').id('touchViewport').accessibilityText('远程桌面输入区域').focusable(true).focusOnTouch(true).defaultFocus(true)
           .onFocus(()=>{this.canvasFocused=true;this.initialCanvasFocusDone=true;this.canvasFocusRestorePending=false;this.canvasFocusEpoch++;this.initialCanvasFocusScheduled=false;this.hardwareGates();}).onBlur(()=>this.canvasBlur()).onKeyPreIme((e:KeyEvent)=>e.keySource===KeySource.Keyboard?this.physicalKey(e):false).onKeyEvent((e:KeyEvent)=>e.keySource===KeySource.JOYSTICK?this.physicalKey(e):false)
           .onFocusAxisEvent((e:FocusAxisEvent)=>this.gamepadAxis(e))
@@ -1076,14 +1122,15 @@ struct RemoteDesktop {
           Text('正在接收所选显示器画面').fontSize(13).fontColor(UiColor.text)
         }.id('pcScreenSwitchStatus').padding(12).borderRadius(12).backgroundColor(UiColor.surface)
           .position({left:this.safeLeft+16,bottom:this.safeBottom+16}).hitTestBehavior(HitTestMode.None)
-      }else if(!this.hasFrame||this.directLockFlow||session.multiMode&&session.primaryScreenId<0){
+      }else if(!this.hasFrame||this.retrying||this.directLockFlow||session.multiMode&&session.primaryScreenId<0){
         Scroll(){Column({space:16}){
-          Text(session.multiMode&&session.primaryScreenId<0&&detached.hasPane()?'显示器已移至独立窗口':this.failureText.length>0?'连接未完成':this.directLockFlow?'正在连接并锁屏':session.hasEstablishedVideo?'等待显示器画面':'正在连接电脑').fontSize(24).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%')
+          Text(this.retrying?'正在重新连接':session.multiMode&&session.primaryScreenId<0&&detached.hasPane()?'显示器已移至独立窗口':this.failureText.length>0?'连接未完成':this.directLockFlow?'正在连接并锁屏':session.hasEstablishedVideo?'等待显示器画面':'正在连接电脑').fontSize(24).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%')
           Text(this.desktopName).fontSize(17).fontColor(UiColor.text).width('100%')
-          Text(session.hasEstablishedVideo?this.centerView.displayText:this.signalText).id('remoteStatus').fontSize(14).fontColor(UiColor.secondary).width('100%')
+          Text(this.retrying&&this.failureText?'正在恢复远控连接':session.hasEstablishedVideo?this.centerView.displayText:this.signalText).id('remoteStatus').fontSize(14).fontColor(UiColor.secondary).width('100%')
           if(session.hasEstablishedVideo&&!this.failureText&&!this.directLockFlow&&!this.railVisible()){Button('选择显示器',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).id('recoverMonitorSelection').width('100%').constraintSize({minHeight:48}).enabled(this.monitorSelectionAvailable()).onClick(()=>this.openMonitors(true))}
-          if(this.failureText.length>0){
-            if(!detached.hasPane()){Button('使用 H.264 重试',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).id('retryH264').width('100%').constraintSize({minHeight:48}).onClick(()=>{this.retryDesktop(false,true);})}
+          if(this.failureText.length>0&&!this.retrying){
+            if(this.ownedDesktop&&!detached.hasPane()){Button('重新连接',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).id('retryConnection').width('100%').constraintSize({minHeight:48}).onClick(()=>{this.retryDesktop(false);})}
+            if(this.ownedDesktop&&offerAvcRetry(session.selectedVideoCodec,this.failureText)&&!detached.hasPane()){Button('使用 H.264 重试',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).id('retryH264').width('100%').constraintSize({minHeight:48}).onClick(()=>{this.retryDesktop(false,true);})}
             if(session.legacyRetryAvailable&&!detached.hasPane()){Button('使用单窗口重试',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).id('retrySingleWindow').width('100%').constraintSize({minHeight:48}).onClick(()=>this.retrySingleWindow())}
             Button('返回设备',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary).id('returnDevices').width('100%').constraintSize({minHeight:48}).onClick(()=>this.leave())
           }else{

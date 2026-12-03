@@ -79,16 +79,18 @@ impl Core {
  fn validate_pending_alias_owner(&mut self){if !self.id.pending_alias_restore.is_empty()&&(self.id.pending_alias_owner.is_empty()||self.account.user_id.is_empty()||self.id.pending_alias_owner!=self.account.user_id){self.id.pending_alias_restore.clear();self.id.pending_alias_owner.clear();self.migration_status="alias_owner_changed".into();}}
  fn headers(&self,method:&str,path:&str,body:&str)->BTreeMap<String,String>{
   let elapsed=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-  let ts=if self.local_kind()==Some("mobile"){elapsed.as_millis().to_string()}else{elapsed.as_secs().to_string()};
-  let mut h:BTreeMap<String,String>=[("x-param-plat",if self.local_kind()==Some("mobile"){"2"}else{"1"}),("x-param-vn","4.42.0.2770"),("x-param-vc","2770"),("x-param-pkgn","com.netease.gameviewer"),("x-param-chn","gwqd"),("x-param-lang","zh-CN"),("x-param-cnt","CN")].into_iter().map(|(k,v)|(k.into(),v.into())).collect();
-  if self.local_kind()==Some("mobile") {
-   for (k,v) in [("x-param-vn","4.45.0"),("x-param-vc","445000"),("x-param-pkgn","com.netease.uuremote"),("x-param-chn","nochannel"),("x-param-rel","prod")] {h.insert(k.into(),v.into());}
+  let mobile = self.local_kind() == Some("mobile");
+  let ts=if mobile{elapsed.as_millis().to_string()}else{elapsed.as_secs().to_string()};
+  // PC uses the tested version/build-code pair from uu-remote-linux #265.
+  let mut h:BTreeMap<String,String>=[("x-param-plat",if mobile{"2"}else{"1"}),("x-param-vn","4.48.4.0"),("x-param-vc","4318"),("x-param-pkgn","com.netease.gameviewer"),("x-param-chn","gwqd"),("x-param-lang","zh-CN"),("x-param-cnt","CN")].into_iter().map(|(k,v)|(k.into(),v.into())).collect();
+  if mobile {
+   for (k,v) in [("x-param-vn",wire::CLIENT_VERSION),("x-param-vc","445000"),("x-param-pkgn","com.netease.uuremote"),("x-param-chn","nochannel"),("x-param-rel","prod")] {h.insert(k.into(),v.into());}
    if let Some(abi)=self.device_profile["cpu"].as_str().filter(|s|!s.is_empty()&&*s!="Unknown"){h.insert("x-param-abi".into(),abi.into());}
   }
   for (k,v) in [("x-param-client-id",&self.id.client_id),("x-param-system-id",&self.id.system_id),("x-param-device-id",&self.id.device_id),("x-param-user-id",&self.account.user_id)]{if !v.is_empty(){h.insert(k.into(),v.clone());}}
   h.insert("x-param-ts".into(),ts);
   let sig=sign(method,path,&h,body);
-  h.insert("X-Param-SIGN".into(),sig);h.insert("Content-Type".into(),"application/json".into());h.insert("Accept".into(),"application/json".into());if self.local_kind()!=Some("mobile"){h.insert("User-Agent".into(),"UURemote/4.42.0 (Windows NT 10.0; Win64; x64)".into());}
+  h.insert("X-Param-SIGN".into(),sig);h.insert("Content-Type".into(),"application/json".into());h.insert("Accept".into(),"application/json".into());if !mobile{h.insert("User-Agent".into(),format!("UURemote/{} (Windows NT 10.0; Win64; x64)",wire::CLIENT_VERSION));}
   if self.logged(){h.insert("Authorization".into(),format!("Bearer {}",self.account.token));h.insert("Cookie".into(),format!("nrd_access_token={}; nrd_csrf_access_token={}",self.account.token,self.account.csrf));h.insert("X-CSRF-TOKEN".into(),self.account.csrf.clone());} h
  }
  fn request(&mut self,kind:&str,path:&str,body:Option<Value>)->Value{
@@ -168,6 +170,26 @@ fn cstring(s:String)->*mut c_char{CString::new(s).unwrap().into_raw()}
 #[no_mangle] pub extern "C" fn s3a_clear(){session::cleanup();let mut c=core().lock().unwrap();c.clear_qr();*c=Core::default();}
 #[no_mangle] pub unsafe extern "C" fn s3a_free(p:*mut c_char){if !p.is_null(){let mut s=CString::from_raw(p).into_bytes();s.zeroize();}}
 #[cfg(test)] mod tests{
+ #[test]
+ fn controller_requests_report_platform_compatible_versions() {
+  let mut core = Core::default();
+  core.device_profile = json!({"deviceType": "2in1"});
+  for kind in ["join", "assist_join"] {
+   let request = core.request(kind, "/test/room", Some(json!({"force_join": false})));
+   let headers = &request["request"]["headers"];
+   assert_eq!(headers["x-param-vn"], "4.48.4.0");
+   assert_eq!(headers["x-param-vc"], "4318");
+   assert_eq!(headers["User-Agent"], "UURemote/4.48.4 (Windows NT 10.0; Win64; x64)");
+  }
+  let request = core.request("devices", "/test/devices", None);
+  assert_eq!(request["request"]["headers"]["x-param-vn"], "4.48.4.0");
+
+  core.device_profile = json!({"deviceType": "phone"});
+  let request = core.request("join", "/test/room", None);
+  assert_eq!(request["request"]["headers"]["x-param-vn"], "4.48.4");
+  assert_eq!(request["request"]["headers"]["x-param-vc"], "445000");
+ }
+
  #[test]
  fn existing_session_requires_registered_identity_before_any_request() {
   let mut core = Core::default();

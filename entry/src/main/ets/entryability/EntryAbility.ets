@@ -63,8 +63,25 @@ export default class EntryAbility extends UIAbility {
     stage.on('windowStageEvent',(event:window.WindowStageEventType)=>{if(event===window.WindowStageEventType.INACTIVE){session.setWindowActive(false);}else if(event===window.WindowStageEventType.ACTIVE){session.setWindowActive(true);}});
     stage.loadContent('pages/Index');
   }
-  onForeground():void {windowPolicy.setScreenForeground(true);windowPolicy.refreshSystemBars();session.setForeground(true,!pcHost.supported);if(pcHost.supported){try{session.setWindowActive(this.mainWindow?.isFocused()===true);}catch(_){session.setWindowActive(false);}}client.resume();}
-  onBackground():void {virtualLibraryLifecycle.suspend();windowPolicy.setScreenForeground(false);if(!detached.hasPane()){session.setForeground(false);}else{session.setWindowActive(false);}client.suspend();if(session.busy&&!pcHost.supported){session.cancel('application_background');}}
+  onForeground():void {
+    windowPolicy.setScreenForeground(true);
+    windowPolicy.refreshSystemBars();
+    if (!pcHost.supported) {
+      session.resumeMobileDesktop(client.resume());
+      return;
+    }
+    session.setForeground(true,false);
+    try{session.setWindowActive(this.mainWindow?.isFocused()===true);}catch(_){session.setWindowActive(false);}
+    client.resume();
+  }
+  onBackground():void {
+    virtualLibraryLifecycle.suspend();
+    windowPolicy.setScreenForeground(false);
+    if (!pcHost.supported) { session.suspendMobileDesktop(); }
+    else if (!detached.hasPane()) { session.setForeground(false); }
+    else { session.setWindowActive(false); }
+    client.suspend();
+  }
   private async installTray():Promise<void> {
     try{const module=await import('../pc/PcTray');if(this.destroyed){return;}
       this.tray=new module.TrayController(this.context,()=>pcHost.stop(),async()=>{if(session.busy){await session.cancel('tray_exit');}});
@@ -76,7 +93,7 @@ export default class EntryAbility extends UIAbility {
     if(this.closeStage){try{this.closeStage.off('windowStageClose',this.closeWindow);}catch(_){}}
     else{try{this.mainWindow?.off('windowWillClose',this.closeWindowAsync);}catch(_){}}
     this.closeStage=undefined;this.mainWindow=undefined;this.hidingWindow=undefined;
-    windowPolicy.setScreenForeground(false);if(session.busy){session.cancel('window_stage_destroyed');}windowPolicy.detach();
+    windowPolicy.setScreenForeground(false);session.setMobileDesktopRoute('');if(session.busy){session.cancel('window_stage_destroyed');}windowPolicy.detach();
   }
   onDestroy():void {this.selectionMonitor();virtualSelection.clear();windowPolicy.setScreenForeground(false);this.destroyed=true;client.suspend();if(session.busy){session.cancel('application_destroyed');}pcHost.dispose();this.tray?.dispose();windowPolicy.detach();}
 }

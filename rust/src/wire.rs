@@ -197,6 +197,7 @@ pub fn offer_copy(sdp:&str)->String {
  use super::*;
  #[test]fn desktop_options_have_observed_flags_and_media_capabilities(){
   let shape=desktop_shape();shape.validate_session().unwrap();let options=shape.connect_options("synthetic-device",false).unwrap();let fields=decode_wire(&options).unwrap();
+  assert!(fields.iter().any(|f|f.number==12&&f.value==WireValue::Bytes(b"4.48.4")));
   assert!(fields.iter().any(|f|f.number==1&&f.value==WireValue::Varint(1)));
   assert!(fields.iter().any(|f|f.number==2&&f.value==WireValue::Varint(u64::MAX)));
   assert!(fields.iter().any(|f|f.number==10&&f.value==WireValue::Varint(OWNED_DESKTOP_CONNECT_TYPE)));
@@ -208,8 +209,10 @@ pub fn offer_copy(sdp:&str)->String {
  #[test]fn echo_and_video_request_are_correlated_protobuf(){assert_eq!(echo_request_seq(&echo_request(7)),Some(7));assert!(echo_matches(&echo_response(99,7),7));assert!(!echo_matches(&echo_response(99,7),99));let msg=request_video_track();let rpc=decode_wire(&msg).unwrap().into_iter().find_map(|f|match(f.number,f.value){(21,WireValue::Bytes(b))=>Some(b),_=>None}).unwrap();assert!(decode_wire(rpc).unwrap().iter().any(|f|matches!((f.number,&f.value),(15,WireValue::Bytes(b))if b.is_empty())));}
  #[test]fn sent_offer_uses_real_crlf_and_idempotent_attributes(){let s="v=0\r\na=group:BUNDLE 0 1 2\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=sctp-port:5000\r\n";let out=offer_copy(s);assert!(out.contains("a=x-uuremote-quic\r\na=group:BUNDLE"));assert!(out.contains("a=sctp-port:5000\r\na=max-message-size:262144\r\n"));assert!(!out.contains("\\r\\n"));assert_eq!(offer_copy(&out),out);}
 }
+pub(crate) const CLIENT_VERSION: &str = "4.48.4";
 pub fn desktop_shape()->Shape {
- let mut shape:Shape=serde_json::from_str(r#"{"capture_type":1,"platform":3,"client_version":"4.42.0","width":1280,"height":720,"fps":30,"chroma":1,"decoders":[{"fps":30,"codec":1,"width":1280,"height":720,"chroma":1}],"display_modes":[[1280,720,30]],"displays":[{"id":1,"fps":30,"type":0,"hdr":0}],"codecs":[{"video_codec":1,"chroma_sampling":1,"codec_impl":34,"bit_depth":8,"width":1280,"height":720}],"feature_flag":[[1,6],[2,2],[3,1],[4,2],[6,2],[7,2],[9,1]]}"#).unwrap();
+ let mut shape:Shape=serde_json::from_str(r#"{"capture_type":1,"platform":3,"client_version":"","width":1280,"height":720,"fps":30,"chroma":1,"decoders":[{"fps":30,"codec":1,"width":1280,"height":720,"chroma":1}],"display_modes":[[1280,720,30]],"displays":[{"id":1,"fps":30,"type":0,"hdr":0}],"codecs":[{"video_codec":1,"chroma_sampling":1,"codec_impl":34,"bit_depth":8,"width":1280,"height":720}],"feature_flag":[[1,6],[2,2],[3,1],[4,2],[6,2],[7,2],[9,1]]}"#).unwrap();
+ shape.client_version=CLIENT_VERSION.into();
  // Local physical display and decoder envelope describe different capabilities.
  if let Some((w,h,hz))=*LOCAL_DISPLAY.lock().unwrap(){shape.width=w;shape.height=h;shape.display_modes=vec![[w,h,hz]];for d in &mut shape.displays{d.fps=hz;}}
  #[cfg(target_env="ohos")] unsafe {
