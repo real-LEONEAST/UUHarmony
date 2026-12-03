@@ -240,10 +240,10 @@ impl UUAuthClient {
 
         let mut param_map = BTreeMap::new();
         param_map.insert("x-param-plat".into(), "1".into());
-        // Use the compatibility baseline adopted upstream in #195 / v0.2.60.
+        // Match the reported version and build-code combination from upstream #265.
         // The feature bitmap continues to describe the capabilities of this host.
         let (version, code, user_agent) = if cfg!(target_env = "ohos") {
-            ("4.45.0.4318", "4318", "UURemote/4.45.0.4318 (Windows NT 10.0; Win64; x64)")
+            ("4.48.4.0", "4318", "UURemote/4.48.4 (Windows NT 10.0; Win64; x64)")
         } else {
             ("4.42.0.2770", "2770", "UURemote/4.42.0 (Windows NT 10.0; Win64; x64)")
         };

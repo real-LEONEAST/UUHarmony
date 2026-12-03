@@ -50,7 +50,7 @@ export class OfficialKeyLibrary {
    id=JSON.parse(identityText) as Identity;account=JSON.parse(accountText) as Account;identityText='';accountText='';
    const safe=(value:string):boolean=>typeof value==='string'&&value.length>0&&value.length<=2048&&!/[\x00-\x20\x7f]/.test(value);
    if(!safe(id.client_id)||!safe(id.device_id)||!safe(account.user_id)||!safe(account.token)||!safe(account.csrf)||(id.system_id&&!safe(id.system_id))){result.message='当前登录资料不可用';return result;}
-   headers={'x-param-plat':'2','x-param-vn':'4.45.0','x-param-vc':'445000','x-param-pkgn':'com.netease.uuremote','x-param-chn':'nochannel','x-param-lang':'zh-CN','x-param-cnt':'CN','x-param-rel':'prod','x-param-client-id':id.client_id,'x-param-device-id':id.device_id,'x-param-user-id':account.user_id,'x-param-ts':Date.now().toString()};
+   headers={'x-param-plat':'2','x-param-vn':'4.48.4','x-param-vc':'445000','x-param-pkgn':'com.netease.uuremote','x-param-chn':'nochannel','x-param-lang':'zh-CN','x-param-cnt':'CN','x-param-rel':'prod','x-param-client-id':id.client_id,'x-param-device-id':id.device_id,'x-param-user-id':account.user_id,'x-param-ts':Date.now().toString()};
    if(id.system_id){headers['x-param-system-id']=id.system_id;}
    const params=Object.keys(headers).sort().map((key:string):string=>key+'='+headers[key]).join('&');const enc=new util.TextEncoder();
    const key=await cryptoFramework.createSymKeyGenerator('HMAC').convertKey({data:enc.encodeInto(SIGN_KEY)});const mac=cryptoFramework.createMac('SHA256');await mac.init(key);await mac.update({data:enc.encodeInto('GET'+ENDPOINT+params)});const digest=await mac.doFinal();let signature='';digest.data.forEach((b:number)=>{signature+=b.toString(16).padStart(2,'0');});digest.data.fill(0);
