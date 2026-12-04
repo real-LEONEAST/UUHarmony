@@ -16,9 +16,12 @@ use tokio::{
     time::{timeout, timeout_at, Instant},
 };
 
-const MAX_CONNECTIONS: usize = 128;
-const STREAM_QUEUE: usize = 64;
-const INBOUND_BYTES: usize = 16 * 1024 * 1024;
+#[path = "rules.rs"] mod rules;
+use rules::RuleTable;
+
+const MAX_CONNECTIONS: usize = 256; // per listener
+const STREAM_QUEUE: usize = 128; // per TCP stream
+const INBOUND_BYTES: usize = 32 * 1024 * 1024; // across all rules on this channel
 const READ_CHUNK: usize = 16 * 1024;
 const HALF_CLOSE_IDLE: Duration = Duration::from_secs(30);
 const LOCAL_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -44,29 +47,7 @@ struct Ingress {
 }
 
 impl Ingress {
-    fn new() -> Self {
-        Self {
-            routes: Mutex::new(HashMap::new()),
-            budget: Arc::new(Semaphore::new(INBOUND_BYTES)),
-            failure: watch::channel(None).0,
-        }
-    }
-
-    async fn receive(&self, message: &[u8]) -> bool {
-        let frame = match decode(message) {
-            Ok(Some(frame)) => frame,
-            Ok(None) => return false,
-            Err(error) => {
-                self.failure.send_if_modified(|current| {
-                    if current.is_some() {
-                        return false;
-                    }
-                    *current = Some(error);
-                    true
-                });
-                return true;
-            }
-        };
+    async fn deliver(&self, frame: Frame) {
         let route = self.routes.lock().unwrap().get(&frame.stream).cloned();
         if let Some(route) = route {
             // Waiting here backpressures the ordered SCTP reader. Bound queued payloads
@@ -78,7 +59,6 @@ impl Ingress {
                 }
             }
         }
-        true
     }
 }
 
@@ -232,7 +212,7 @@ async fn finish_half(
 #[cfg(target_env = "ohos")]
 mod rtc {
     use super::*;
-    use super::super::{protocol::encode, BoundMapping};
+    use super::super::{protocol::encode_for, BoundMapping};
     use bytes::Bytes;
     use serde_json::{json, Value};
     use tokio::{sync::oneshot, task::JoinHandle, time::sleep};
@@ -241,7 +221,7 @@ mod rtc {
         peer_connection::{peer_connection_state::RTCPeerConnectionState, RTCPeerConnection},
     };
 
-    const MAX_BUFFERED: usize = 4 * 1024 * 1024;
+    const MAX_BUFFERED: usize = 8 * 1024 * 1024;
     const SEND_TIMEOUT: Duration = Duration::from_secs(10);
     const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -263,7 +243,9 @@ mod rtc {
     }
 
     pub struct MappingChannel {
-        ingress: Mutex<Option<Arc<Ingress>>>,
+        rules: RuleTable,
+        budget: Arc<Semaphore>,
+        send_order: Arc<tokio::sync::Mutex<()>>,
         next_stream: AtomicU64,
         link: watch::Sender<Link>,
     }
@@ -301,7 +283,7 @@ mod rtc {
                 fail_link(&signal, reason.into());
                 Box::pin(async {})
             }));
-            Arc::new(Self { ingress: Mutex::new(None), next_stream: AtomicU64::new(1), link })
+            Arc::new(Self { rules: RuleTable::default(), budget: Arc::new(Semaphore::new(INBOUND_BYTES)), send_order: Arc::new(tokio::sync::Mutex::new(())), next_stream: AtomicU64::new(1), link })
         }
 
         pub fn observe_echo(&self) {
@@ -313,15 +295,12 @@ mod rtc {
         }
 
         pub async fn receive(&self, message: &[u8]) -> bool {
-            let ingress = self.ingress.lock().unwrap().clone();
-            match ingress {
-                Some(ingress) => ingress.receive(message).await,
-                None => false,
-            }
+            self.rules.receive(message).await
         }
     }
 
     pub struct ActiveMapping {
+        rule: u32,
         stop: Option<oneshot::Sender<()>>,
         worker: JoinHandle<()>,
         status: Arc<Mutex<Status>>,
@@ -334,14 +313,14 @@ mod rtc {
             file: &Arc<RTCDataChannel>,
             mapping_only: bool,
         ) -> Result<Self, &'static str> {
+            let rule = bound.rule_id();
             let listener = TcpListener::from_std(bound.listener).map_err(|_| "port_mapping_listener_register_failed")?;
-            let ingress = Arc::new(Ingress::new());
-            *channel.ingress.lock().unwrap() = Some(ingress.clone());
+            let ingress = channel.rules.register(rule, channel.budget.clone())?;
             let channel = channel.clone();
             let (stop, mut cancelled) = oneshot::channel();
             let status = Arc::new(Mutex::new(Status { state: "connecting", ..Status::default() }));
             let report = status.clone();
-            let relay = Arc::new(WebRtcRelay { file: file.clone(), order: tokio::sync::Mutex::new(()) });
+            let relay = Arc::new(WebRtcRelay { rule, file: file.clone(), order: channel.send_order.clone() });
             let worker = tokio::spawn(async move {
                 let mut active = JoinSet::new();
                 let mut ready = channel.link.subscribe();
@@ -374,13 +353,13 @@ mod rtc {
                     }
                 }
                 let streams = std::mem::take(&mut *ingress.routes.lock().unwrap());
-                *channel.ingress.lock().unwrap() = None;
+                channel.rules.remove(rule);
                 if relay.file.ready_state() == RTCDataChannelState::Open {
                     let cleanup = timeout(STOP_TIMEOUT, async {
                         for stream in streams.keys() {
                             relay.send(*stream, Kind::Fin, &[]).await?;
                         }
-                        if mapping_only {
+                        if mapping_only && channel.rules.empty() {
                             while relay.file.ready_state() == RTCDataChannelState::Open && relay.file.buffered_amount().await != 0 {
                                 sleep(Duration::from_millis(5)).await;
                             }
@@ -400,13 +379,13 @@ mod rtc {
                     status.state = "idle";
                 }
             });
-            Ok(Self { stop: Some(stop), worker, status })
+            Ok(Self { rule, stop: Some(stop), worker, status })
         }
 
         pub fn snapshot(&self) -> Value {
             let status = self.status.lock().unwrap();
             json!({
-                "state": status.state, "activeConnections": status.active, "lastError": status.error,
+                "ruleId": self.rule, "state": status.state, "activeConnections": status.active, "lastError": status.error,
                 "bytesSent": status.bytes_sent, "bytesReceived": status.bytes_received,
             })
         }
@@ -420,8 +399,9 @@ mod rtc {
     }
 
     struct WebRtcRelay {
+        rule: u32,
         file: Arc<RTCDataChannel>,
-        order: tokio::sync::Mutex<()>,
+        order: Arc<tokio::sync::Mutex<()>>,
     }
 
     impl Relay for WebRtcRelay {
@@ -431,7 +411,7 @@ mod rtc {
                 while self.file.ready_state() == RTCDataChannelState::Open {
                     // FIN is small and must be queued behind any outstanding DATA.
                     if kind == Kind::Fin || self.file.buffered_amount().await <= MAX_BUFFERED {
-                        return self.file.send(&Bytes::from(encode(stream, kind, payload)))
+                        return self.file.send(&Bytes::from(encode_for(self.rule, stream, kind, payload)))
                             .await.map(|_| ()).map_err(|error| format!("Port mapping send: {error}"));
                     }
                     sleep(Duration::from_millis(5)).await;
@@ -448,42 +428,44 @@ pub use rtc::{ActiveMapping, MappingChannel};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::protocol::encode;
+    use super::super::protocol::{encode, encode_for};
     use tokio::task::JoinHandle;
 
-    struct TestRelay(mpsc::UnboundedSender<Frame>);
+    struct TestRelay(mpsc::UnboundedSender<Frame>, u32);
 
     impl Relay for TestRelay {
         async fn send(&self, stream: u64, kind: Kind, payload: &[u8]) -> Result<(), String> {
-            self.0.send(Frame { stream, kind, payload: payload.to_vec() })
+            self.0.send(Frame { rule: self.1, stream, kind, payload: payload.to_vec() })
                 .map_err(|_| "test peer closed".into())
         }
     }
 
     struct Mapping {
         addr: std::net::SocketAddr,
-        ingress: Arc<Ingress>,
+        rules: Arc<RuleTable>,
+        id: u32,
         status: Arc<Mutex<Status>>,
         from_viewer: mpsc::UnboundedReceiver<Frame>,
         worker: JoinHandle<()>,
     }
 
     impl Mapping {
-        async fn start() -> Self {
+        async fn start() -> Self { Self::on_rules(Arc::new(RuleTable::default()), 1).await }
+        async fn on_rules(rules: Arc<RuleTable>, id: u32) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let ingress = Arc::new(Ingress::new());
+            let ingress = rules.register(id, Arc::new(Semaphore::new(INBOUND_BYTES))).unwrap();
             let status = Arc::new(Mutex::new(Status::default()));
             let (sender, from_viewer) = mpsc::unbounded_channel();
             let routes = ingress.clone();
             let stats = status.clone();
             let worker = tokio::spawn(async move {
                 forward_connections(
-                    &listener, &Arc::new(TestRelay(sender)), Arc::from(&b"{}"[..]), &routes,
+                    &listener, &Arc::new(TestRelay(sender, id)), Arc::from(&b"{}"[..]), &routes,
                     &mut JoinSet::new(), &AtomicU64::new(1), &stats,
                 ).await.unwrap();
             });
-            Self { addr, ingress, status, from_viewer, worker }
+            Self { addr, rules, id, status, from_viewer, worker }
         }
 
         async fn receive(&mut self, kind: Kind) -> Frame {
@@ -493,7 +475,7 @@ mod tests {
         }
 
         async fn send(&self, stream: u64, kind: Kind, payload: &[u8]) {
-            assert!(self.ingress.receive(&encode(stream, kind, payload)).await);
+            assert!(self.rules.receive(&encode_for(self.id, stream, kind, payload)).await);
         }
 
         async fn open(&mut self) -> (TcpStream, u64) {
@@ -507,6 +489,7 @@ mod tests {
     impl Drop for Mapping {
         fn drop(&mut self) {
             self.worker.abort();
+            self.rules.remove(self.id);
         }
     }
 
@@ -567,22 +550,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rule_accepts_128_connections_and_backpressures_the_next_accept() {
-        assert_eq!(MAX_CONNECTIONS, 128);
+    async fn rule_accepts_256_connections_and_backpressures_the_next_accept() {
+        assert_eq!(MAX_CONNECTIONS, 256);
         let mut mapping = Mapping::start().await;
         let mut clients = Vec::new();
-        for _ in 0..128 {
+        for _ in 0..MAX_CONNECTIONS {
             clients.push(mapping.open().await);
         }
         let (mut first, stream) = clients.pop().unwrap();
         let _waiting = TcpStream::connect(mapping.addr).await.unwrap();
         assert!(timeout(Duration::from_millis(50), mapping.from_viewer.recv()).await.is_err());
-        assert_eq!(mapping.status.lock().unwrap().active, 128);
+        assert_eq!(mapping.status.lock().unwrap().active, 256);
         first.shutdown().await.unwrap();
         mapping.send(stream, Kind::Fin, &[]).await;
         assert_eq!(mapping.receive(Kind::Fin).await.stream, stream);
-        assert_eq!(mapping.receive(Kind::Syn).await.stream, 129);
+        assert_eq!(mapping.receive(Kind::Syn).await.stream, 257);
         assert!(mapping.status.lock().unwrap().error.is_empty());
+    }
+
+    #[tokio::test]
+    async fn simultaneous_listeners_demux_and_stop_independently() {
+        let rules = Arc::new(RuleTable::default());
+        let mut a = Mapping::on_rules(rules.clone(), 1).await;
+        let mut b = Mapping::on_rules(rules.clone(), 2).await;
+        let (mut ca, sa) = a.open().await;
+        let (mut cb, sb) = b.open().await;
+        assert_eq!(sa, sb); // exercise overlapping stream IDs on different rules
+        assert!(rules.register(1, Arc::new(Semaphore::new(INBOUND_BYTES))).is_err());
+        a.send(sa, Kind::Data, b"a").await;
+        b.send(sb, Kind::Data, b"b").await;
+        assert_eq!(ca.read_u8().await.unwrap(), b'a');
+        assert_eq!(cb.read_u8().await.unwrap(), b'b');
+        drop(a);
+        assert!(rules.receive(&encode_for(1, sa, Kind::Data, b"stale")).await);
+        b.send(sb, Kind::Data, b"c").await;
+        assert_eq!(cb.read_u8().await.unwrap(), b'c');
     }
 
     #[tokio::test]
@@ -616,14 +618,15 @@ mod tests {
 
     #[tokio::test]
     async fn full_receive_queue_pauses_the_ordered_reader_and_resumes_without_dropping() {
-        let ingress = Ingress::new();
+        let rules = RuleTable::default();
+        let ingress = rules.register(1, Arc::new(Semaphore::new(INBOUND_BYTES))).unwrap();
         let (tx, mut rx) = mpsc::channel(STREAM_QUEUE);
         ingress.routes.lock().unwrap().insert(1, tx);
         for value in 0..STREAM_QUEUE {
-            assert!(ingress.receive(&encode(1, Kind::Data, &[value as u8])).await);
+            assert!(rules.receive(&encode(1, Kind::Data, &[value as u8])).await);
         }
         let final_packet = encode(1, Kind::Data, &[255]);
-        let waiting = ingress.receive(&final_packet);
+        let waiting = rules.receive(&final_packet);
         tokio::pin!(waiting);
         assert!(timeout(Duration::from_millis(50), &mut waiting).await.is_err());
         assert_eq!(rx.recv().await.unwrap().frame.payload, [0]);

@@ -1,3 +1,4 @@
+import { PortMappingOptions } from './PortMappingRules';
 import { RtpDiagnostics, logRtpDiagnostics } from './RtpDiagnostics';
 import { MultiVideoClient, MultiSnapshot } from './MultiVideoClient';
 import { windowsUnlockStatus, windowsUnlockEnroll, windowsUnlockSetEnabled, windowsUnlockDelete, windowsUnlockUse } from 'libs3c.so';
@@ -17,8 +18,7 @@ import { invoke, startVideo, stopVideo, hardStopVideo, videoStatus, videoMetrics
 import { MobileDesktopReturn, recoverableDesktopFailure, remoteFailureMessage } from './RemoteConnectionModel';
 interface TabletWireEvent {type:string;points:TabletPoint[];}
 export interface TerminalCommand {action:string;confirmed?:boolean;text?:string;cols?:number;rows?:number;session?:number;sessionToken?:number;cursor?:number;limit?:number;streamEpoch?:number|string;}
-export interface PortMappingOptions {localPort:number;remoteHost:string;remotePort:number;}
-export interface PortMappingStatus {state:string;activeConnections:number;lastError:string;bytesSent?:number;bytesReceived?:number;}
+export interface PortMappingStatus {ruleId:number;state:string;activeConnections:number;lastError:string;bytesSent?:number;bytesReceived?:number;}
 interface PrivacyWallpaperCommand {op:string;deviceKey:string;action:string;selectedType:string;presetId:string;}
 interface SocketOpen {status:number;message:string;}
 interface DisplayAction {action:string;id?:number;confirmed?:boolean;}
@@ -31,11 +31,11 @@ interface Reply { assistFallback?:boolean; signal?:Status; actions?:Action[]; pe
 interface VideoState {ready?:boolean;codec?:number;running?:boolean;released?:boolean;rendered?:number;decoded?:number;submitted?:number;width?:number;height?:number;error?:number;phase?:string;failureStage?:string|null;systemCode?:number|null;failureKind?:string|null;firstAccessUnit?:boolean;firstSps?:boolean;firstPps?:boolean;firstIdr?:boolean;codecName?:string;hardware?:boolean;reusable?:boolean;}
 interface PortraitFrameStatus {screenId:number;width:number;height:number;seq:number;sent:boolean;ack:boolean|null;error:string|null;fallback:boolean;renderWidth?:number|null;renderHeight?:number|null;exactOutput?:boolean|null;withinBudget?:boolean|null;aspectCompatible?:boolean|null;}
 interface LegacyCaptureCounters {epoch:number;packets:number;padding:number;payloadBytes:number;completeAus:number;accepted:number;queueRejected:number;noPicture:number;profileRejected:number;timestampRejected:number;oversizeRejected:number;otherNalRejected:number;metadataRejected:number;reassemblyPli:number;}
-interface PeerReply {portMapping?:PortMappingStatus;connectionInfo?:ConnectionInfo|null;rtpDiagnostics?:RtpDiagnostics;legacyCapture?:LegacyCaptureCounters|null;portraitSettings?:PortraitFrameStatus[];touchSupport?:number;touchQueryExhausted?:boolean;fileChannelOpen?:boolean;controlOpen?:boolean;echoReceived?:boolean;echoSent?:boolean;videoRequested?:boolean;mediaPackets?:number;accessUnits?:number;inputSent?:number;mediaError?:boolean; offer?:string; candidates?:Object[]; error?:string; iceState?:string;dtlsState?:string;connectionState?:string;answered?:boolean;closed?:boolean;weakReleased?:boolean;tracksObserved?:number;dataChannelsOpen?:number; }
+interface PeerReply {portMapping?:PortMappingStatus;portMappings?:PortMappingStatus[];stopped?:boolean;connectionInfo?:ConnectionInfo|null;rtpDiagnostics?:RtpDiagnostics;legacyCapture?:LegacyCaptureCounters|null;portraitSettings?:PortraitFrameStatus[];touchSupport?:number;touchQueryExhausted?:boolean;fileChannelOpen?:boolean;controlOpen?:boolean;echoReceived?:boolean;echoSent?:boolean;videoRequested?:boolean;mediaPackets?:number;accessUnits?:number;inputSent?:number;mediaError?:boolean; offer?:string; candidates?:Object[]; error?:string; iceState?:string;dtlsState?:string;connectionState?:string;answered?:boolean;closed?:boolean;weakReleased?:boolean;tracksObserved?:number;dataChannelsOpen?:number; }
 interface EmptyIceConfig {iceServers:string[];}
 interface FileDiagnostic {state?:string;error?:string;sentMessages?:number;correlatedAcks?:number;entries?:Object[];}
 interface Candidate { candidate:string;sdpMid:string;sdpMLineIndex:number; }
-interface Command {op:string;multiVideo?:boolean;renderSlot?:number;videoGeneration?:number;watch?:boolean;filesOnly?:boolean;catalogOnly?:boolean;lockOnly?:boolean;terminalOnly?:boolean;portMapping?:PortMappingOptions;connectId?:string;connectCode?:string;legacy?:boolean;offerDelayMs?:number;text?:string;base64?:string;nowMs?:number;deviceKey?:string;confirmed?:boolean;id?:number;httpStatus?:number;body?:string;sdp?:string;candidate?:Object;config?:Object;event?:Object;viewerWidth?:number;viewerHeight?:number;viewerRefresh?:number;collectDiagnostics?:boolean;}
+interface Command {op:string;ruleId?:number;multiVideo?:boolean;renderSlot?:number;videoGeneration?:number;watch?:boolean;filesOnly?:boolean;catalogOnly?:boolean;lockOnly?:boolean;terminalOnly?:boolean;portMapping?:PortMappingOptions;connectId?:string;connectCode?:string;legacy?:boolean;offerDelayMs?:number;text?:string;base64?:string;nowMs?:number;deviceKey?:string;confirmed?:boolean;id?:number;httpStatus?:number;body?:string;sdp?:string;candidate?:Object;config?:Object;event?:Object;viewerWidth?:number;viewerHeight?:number;viewerRefresh?:number;collectDiagnostics?:boolean;}
 export interface WindowsUnlockReply {ok?:boolean;available?:boolean;enrolled?:boolean;enabled?:boolean;submissionAllowed?:boolean;reenrollmentRequired?:boolean;reason?:string;error?:string;sent?:boolean;}
 class SessionClient {
   multi:MultiVideoClient|undefined=undefined;
@@ -130,83 +130,88 @@ class SessionClient {
 
   filesOnly:boolean=false;catalogOnly:boolean=false;lockOnly:boolean=false;terminalOnly:boolean=false;
   private portMappingOptions:PortMappingOptions|undefined=undefined;
-  private borrowedMappingOptions:PortMappingOptions|undefined=undefined;
-  private mappingStatus:PortMappingStatus={state:'idle',activeConnections:0,lastError:''};
+  private mappingRules:Map<number,PortMappingOptions>=new Map();
+  private mappingStates:Map<number,PortMappingStatus>=new Map();
+  private mappingReady:boolean=false;
   private mappingObservers:Set<(status:PortMappingStatus)=>void>=new Set<(status:PortMappingStatus)=>void>();
   private get dataOnly():boolean{return this.filesOnly||this.catalogOnly||this.lockOnly||this.terminalOnly||!!this.portMappingOptions;}
   observePortMapping(fn:(status:PortMappingStatus)=>void):()=>void {
     this.mappingObservers.add(fn);
-    if(this.mappingOptions){fn(this.mappingStatus);}
+    this.mappingStates.forEach((status:PortMappingStatus)=>{if(this.mappingRules.has(status.ruleId)){fn(status);}});
     return ()=>{this.mappingObservers.delete(fn);};
   }
-  get mappingOptions():PortMappingOptions|undefined {return this.portMappingOptions||this.borrowedMappingOptions;}
   canReusePortMapping(deviceKey:string):boolean {
-    return this.busy&&!this.closing&&!this.detailOwner&&!this.dataOnly&&this.peer&&this.answered&&
-      this.controlOpen&&this.controlEcho&&this.fileChannelOpen&&/^[a-f0-9]{64}$/.test(deviceKey)&&
-      deviceKey===this.selected&&!this.isHarmonyTarget();
+    return this.busy&&!this.closing&&!this.detailOwner&&this.peer&&this.answered&&
+      (this.portMappingOptions!==undefined?this.mappingReady:!this.dataOnly&&this.controlOpen&&this.controlEcho&&this.fileChannelOpen)&&
+      /^[a-f0-9]{64}$/.test(deviceKey)&&deviceKey===this.selected&&!this.isHarmonyTarget();
   }
   private publishMapping(status:PortMappingStatus):void {
-    if(status.state===this.mappingStatus.state&&status.activeConnections===this.mappingStatus.activeConnections&&
-      status.lastError===this.mappingStatus.lastError&&status.bytesSent===this.mappingStatus.bytesSent&&
-      status.bytesReceived===this.mappingStatus.bytesReceived){return;}
-    this.mappingStatus=status;
+    const old=this.mappingStates.get(status.ruleId);
+    if(old&&status.state===old.state&&status.activeConnections===old.activeConnections&&status.lastError===old.lastError&&status.bytesSent===old.bytesSent&&status.bytesReceived===old.bytesReceived){return;}
+    this.mappingStates.set(status.ruleId,status);
     this.mappingObservers.forEach((fn:(status:PortMappingStatus)=>void)=>fn(status));
   }
   async joinPortMappingConfirmed(deviceKey:string,options:PortMappingOptions):Promise<boolean> {
     if(this.closing||this.detailOwner||!this.foreground||!this.windowActive||deviceKey!==this.selected||this.isHarmonyTarget()||
-      this.mappingOptions){return false;}
+      this.mappingRules.has(options.ruleId)||!Number.isInteger(options.ruleId)||options.ruleId<1){return false;}
+    if(this.busy&&!this.canReusePortMapping(deviceKey)){return false;}
+    this.mappingRules.set(options.ruleId,options);
+    this.publishMapping({ruleId:options.ruleId,state:'connecting',activeConnections:0,lastError:''});
     if(this.busy){
-      if(!this.canReusePortMapping(deviceKey)){return false;}
       const run=this.epoch;
-      this.borrowedMappingOptions=options;
-      this.publishMapping({state:'connecting',activeConnections:0,lastError:''});
+      let started:boolean=false;
       this.chain=this.chain.then(async()=>{
         if(run!==this.epoch||this.closing){return;}
         const result=await this.peerCommand({op:'port_mapping_start',deviceKey:deviceKey,confirmed:true,portMapping:options});
         if(run!==this.epoch||this.closing){return;}
-        if(result.portMapping){this.publishMapping(result.portMapping);return;}
-        this.borrowedMappingOptions=undefined;
-        this.publishMapping({state:'error',activeConnections:0,lastError:result.error||'port_mapping_start_failed'});
+        if(result.portMapping){this.publishMapping(result.portMapping);started=true;return;}
+        this.mappingRules.delete(options.ruleId);
+        this.publishMapping({ruleId:options.ruleId,state:'error',activeConnections:0,lastError:result.error||'port_mapping_start_failed'});
       }).catch(()=>{
         if(run!==this.epoch||this.closing){return;}
-        this.borrowedMappingOptions=undefined;
-        this.publishMapping({state:'error',activeConnections:0,lastError:'port_mapping_start_failed'});
+        this.mappingRules.delete(options.ruleId);
+        this.publishMapping({ruleId:options.ruleId,state:'error',activeConnections:0,lastError:'port_mapping_start_failed'});
       });
       await this.chain;
-      return true;
+      if(!started&&run===this.epoch&&this.portMappingOptions&&!this.mappingRules.size&&!this.closing){await this.cancel('user_cancel');}
+      return started;
     }
     this.portMappingOptions=options;
-    this.publishMapping({state:'connecting',activeConnections:0,lastError:''});
+    this.mappingReady=false;
     await this.joinConfirmed(deviceKey);
-    return true;
+    return this.busy&&!this.closing&&this.mappingRules.has(options.ruleId);
   }
-  async stopPortMapping():Promise<void> {
-    if(this.portMappingOptions){await this.cancel('user_cancel');return;}
-    if(!this.borrowedMappingOptions){return;}
+  async stopPortMapping(ruleId?:number,deviceKey?:string):Promise<void> {
+    if(deviceKey!==undefined&&deviceKey!==this.selected){return;}
+    if(ruleId===undefined&&this.portMappingOptions){await this.cancel('user_cancel');return;}
     const run=this.epoch;
     this.chain=this.chain.then(async()=>{
-      if(run===this.epoch&&!this.closing&&this.borrowedMappingOptions){await this.stopBorrowedMapping();}
+      if(run!==this.epoch||this.closing){return;}
+      const ids=ruleId===undefined?Array.from(this.mappingRules.keys()):[ruleId];
+      for(const id of ids){await this.stopMappingRule(id,run);}
     });
     await this.chain;
   }
-  private async stopBorrowedMapping():Promise<void> {
-    const run=this.epoch;
+  private async stopMappingRule(id:number,run:number):Promise<void> {
+    if(run!==this.epoch||this.closing||!this.mappingRules.has(id)){return;}
+    const old=this.mappingStates.get(id);
+    if(this.portMappingOptions&&this.mappingRules.size===1){await this.cancel(old?.state==='error'?old.lastError||'port_mapping_disconnected':'user_cancel');return;}
     try{
-      const result=await this.peerCommand({op:'port_mapping_stop'});
+      const result=await this.peerCommand({op:'port_mapping_stop',ruleId:id});
       if(run!==this.epoch||this.closing){return;}
-      if(result.error){throw new Error(result.error);}
-      const previous=this.mappingStatus;
-      const status:PortMappingStatus=result.portMapping||{
-        state:previous.state==='error'?'error':'idle',activeConnections:0,lastError:previous.lastError,
-        bytesSent:previous.bytesSent,bytesReceived:previous.bytesReceived
-      };
-      this.borrowedMappingOptions=undefined;
-      this.publishMapping(status);
-    }catch(_){
+      if(!result.stopped){throw new Error('port_mapping_stop_failed');}
+      this.mappingRules.delete(id);
+      this.publishMapping({ruleId:id,state:old?.state==='error'?'error':'idle',activeConnections:0,lastError:old?.lastError||'',bytesSent:old?.bytesSent,bytesReceived:old?.bytesReceived});
+      this.mappingStates.delete(id);
+    }catch(_){if(run===this.epoch&&!this.closing){this.publishMapping({ruleId:id,state:old?.state||'listening',activeConnections:old?.activeConnections||0,lastError:'port_mapping_stop_failed'});}}
+  }
+  private async pollMappings(rows:PortMappingStatus[],run:number):Promise<void>{
+    for(const row of rows){
+      if(!this.mappingRules.has(row.ruleId)){continue;}
+      if(row.state==='listening'){this.mappingReady=true;}
+      this.publishMapping(row);
+      if(row.state==='error'){await this.stopMappingRule(row.ruleId,run);}
       if(run!==this.epoch||this.closing){return;}
-      const status=this.mappingStatus;
-      this.publishMapping({state:status.state,activeConnections:status.activeConnections,lastError:'port_mapping_stop_failed',
-        bytesSent:status.bytesSent,bytesReceived:status.bytesReceived});
     }
   }
   async joinTerminalConfirmed(deviceKey:string):Promise<void>{if(this.busy||this.closing||this.detailOwner||!this.foreground||!this.windowActive||deviceKey!==this.selected){return;}this.terminalOnly=true;await this.joinConfirmed(deviceKey);}
@@ -578,7 +583,7 @@ class SessionClient {
     }catch(_){if(run===this.epoch){await this.cancel('join_transport_failure');}}
   }
   private startTimer(run:number):void {if(this.timer>=0){clearInterval(this.timer);}this.timer=setInterval(()=>{if(run!==this.epoch||this.closing){return;}
-    const ready=this.portMappingOptions?this.mappingStatus.state==='listening':this.filesOnly?this.filesReady:this.controlOpen;
+    const ready=this.portMappingOptions?this.mappingReady:this.filesOnly?this.filesReady:this.controlOpen;
     if(!ready&&Date.now()-this.began>45000){this.cancel('handshake_deadline');return;}
     if(this.pollingRun===run){return;}this.pollingRun=run;
     this.enqueue({op:'signal_tick'},run);
@@ -587,17 +592,11 @@ class SessionClient {
       const collectDiagnostics=!this.portMappingOptions&&!this.multi&&this.inputPending===0&&Date.now()-this.lastRtpDiagnosticAt>=1500;
       if(collectDiagnostics){this.lastRtpDiagnosticAt=Date.now();}
       const p=await this.peerCommand({op:'peer_poll',collectDiagnostics:collectDiagnostics});if(run!==this.epoch||this.closing){return;}if(p.error){await this.cancel(p.error);return;}
+      if(p.portMappings){await this.pollMappings(p.portMappings,run);}
+      if(run!==this.epoch||this.closing){return;}
       if(this.portMappingOptions){
-        if(!p.portMapping){await this.cancel('port_mapping_status_unavailable');return;}
-        this.publishMapping(p.portMapping);
-        if(p.portMapping.state==='error'){await this.cancel(p.portMapping.lastError||'port_mapping_disconnected');return;}
-        await this.sendCandidates(p.candidates||[],run);
-        return;
-      }
-      if(this.borrowedMappingOptions&&p.portMapping){
-        this.publishMapping(p.portMapping);
-        if(p.portMapping.state==='error'){await this.stopBorrowedMapping();}
-        if(run!==this.epoch||this.closing){return;}
+        if(!p.portMappings){await this.cancel('port_mapping_status_unavailable');return;}
+        await this.sendCandidates(p.candidates||[],run);return;
       }
       center.updateConnection(p.connectionInfo);
       this.portraitStatus=p.portraitSettings||[];this.logLegacyCapture(p.legacyCapture);if(!this.multi&&p.rtpDiagnostics){logRtpDiagnostics(p.rtpDiagnostics);}
@@ -743,7 +742,6 @@ class SessionClient {
     if(this.multi&&reason!=='user_cancel'&&reason!=='user_disconnect'){this.legacyRetryAvailable=true;}
     this.clearAssistance();
     const portMapping=!!this.portMappingOptions;
-    const borrowedMapping=!!this.borrowedMappingOptions;
     if(!portMapping){try{micNative.stop();}catch(_){}}
     this.closing=true;
     const target=this.selected,account=client.view.wallpaperAccountKey||'';
@@ -778,12 +776,12 @@ class SessionClient {
       if(!portMapping){try{cleanupOk=this.videoSettled&&(JSON.parse(videoStatus()) as VideoState).reusable!==false;}catch(_){}}
       this.endedHiddenRoom=this.primaryClosedWithSibling;this.primaryClosedWithSibling=false;
       this.answered=false;this.answerAt=0;this.controlOpenedAt=0;this.legacyEverFrame=false;this.localCandidates=0;this.remoteCandidates=0;this.lastPeer='';this.closing=false;this.filesOnly=false;this.catalogOnly=false;this.lockOnly=false;this.terminalOnly=false;this.portMappingOptions=undefined;
-      this.borrowedMappingOptions=undefined;
-      if(portMapping||borrowedMapping){
-        const status=this.mappingStatus;
-        this.publishMapping({state:normal?'idle':'error',activeConnections:0,lastError:normal?status.lastError:reason,
-          bytesSent:status.bytesSent,bytesReceived:status.bytesReceived});
-      }
+      this.mappingReady=false;
+      this.mappingRules.forEach((rule:PortMappingOptions)=>{
+        const status=this.mappingStates.get(rule.ruleId);
+        this.publishMapping({ruleId:rule.ruleId,state:normal?'idle':'error',activeConnections:0,lastError:normal?'':reason,bytesSent:status?.bytesSent,bytesReceived:status?.bytesReceived});
+      });
+      this.mappingRules.clear();this.mappingStates.clear();
       // Notify page observers only after the terminal room state is visible.
       if(!portMapping&&account&&/^[a-f0-9]{64}$/.test(target)&&(reason==='user_disconnect'||reason==='user_cancel')){
         this.lastEndedDevice=target;this.lastEndedAccount=account;this.lastEndedUntil=Date.now()+35000;

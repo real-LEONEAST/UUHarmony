@@ -141,7 +141,7 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
  }
  match op {
   "port_mapping_start"=>{
-   if v["confirmed"]!=true || !c.logged() || !l.signal.active() || l.capture_type!=1 {
+   if v["confirmed"]!=true || !c.logged() || !l.signal.active() || !matches!(l.capture_type, 1 | PORT_MAPPING) {
     return err("port_mapping_desktop_required");
    }
    let Some(room)=l.leave.as_ref().filter(|room|room.accepted && room.owner==c.account.user_id && room.client==c.id.client_id)
@@ -149,18 +149,22 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
    let Some(dev)=l.targets.iter().find(|dev|v["deviceKey"].is_string() && dev["key"]==v["deviceKey"] &&
        dev["device_id"].as_str()==Some(&room.device) && dev["platform"]==1)
     else{return err("port_mapping_device_mismatch")};
-   if l.borrowed_mapping { return err("port_mapping_already_active"); }
    let bound=match bind_port_mapping(c,dev,&v["portMapping"]){Ok(bound)=>bound,Err(reply)=>return reply};
    #[cfg(target_env="ohos")]
    {
     let result=crate::peer::attach_mapping(bound);
-    l.borrowed_mapping=result["portMapping"].is_object();
+    if l.capture_type==1 && result["portMapping"].is_object(){l.borrowed_mapping=true;}
     result
    }
    #[cfg(not(target_env="ohos"))]
    { drop(bound); err("port_mapping_peer_unavailable") }
   },
-  "port_mapping_stop"=>l.stop_port_mapping(),
+  "port_mapping_stop"=>{
+    if let Some(id)=v.get("ruleId") {
+      let result=crate::peer::call(json!({"op":"peer_port_mapping_stop","ruleId":id}));
+      if result["remaining"]==0{l.borrowed_mapping=false;} result
+    }else{l.stop_port_mapping()}
+  },
   "privacy_wallpaper_request"=>{
    // The one-use selection is consumed by join; use the authenticated active
    // desktop binding for settings made after the connection has been opened.

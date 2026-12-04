@@ -13,6 +13,7 @@ pub const CAPTURE_TYPE: u32 = 9;
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Config {
+    rule_id: u32,
     local_port: u16,
     remote_host: String,
     remote_port: u16,
@@ -21,6 +22,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            rule_id: 1,
             local_port: 16768,
             remote_host: "127.0.0.1".into(),
             remote_port: 6768,
@@ -39,6 +41,7 @@ impl Config {
         {
             return Err("invalid_remote_host");
         }
+        if config.rule_id == 0 { return Err("invalid_rule_id"); }
         if config.local_port == 0 || config.remote_port == 0 {
             return Err("invalid_port_mapping_port");
         }
@@ -90,6 +93,9 @@ pub struct BoundMapping {
     config: Config,
 }
 
+#[cfg(target_env = "ohos")]
+impl BoundMapping { pub fn rule_id(&self) -> u32 { self.config.rule_id } }
+
 #[cfg(any(target_env = "ohos", test))]
 mod protocol {
     use crate::{
@@ -100,10 +106,9 @@ mod protocol {
     use serde_json::Value;
 
     const MESSAGE_FIELD: u32 = 27;
-    // Stock Windows answers with session_id 1. This viewer uses a single rule.
+    // Stock Windows answers with session_id 1; rule and stream identify the forwarding socket.
     const SESSION_ID: u64 = 1;
-    const RULE_ID: u64 = 1;
-    pub(super) const MAX_FRAME_SIZE: usize = 256 * 1024; // SCTP max-message-size, including the envelope.
+    pub(super) const MAX_FRAME_SIZE: usize = 512 * 1024; // Local receive limit including envelope.
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     #[repr(u64)]
@@ -117,15 +122,19 @@ mod protocol {
 
     #[derive(Debug, PartialEq, Eq)]
     pub(super) struct Frame {
+        pub rule: u32,
         pub stream: u64,
         pub kind: Kind,
         pub payload: Vec<u8>,
     }
 
-    pub(super) fn encode(stream: u64, kind: Kind, payload: &[u8]) -> Vec<u8> {
+    #[cfg(test)]
+    pub(super) fn encode(stream: u64, kind: Kind, payload: &[u8]) -> Vec<u8> { encode_for(1, stream, kind, payload) }
+
+    pub(super) fn encode_for(rule: u32, stream: u64, kind: Kind, payload: &[u8]) -> Vec<u8> {
         let mut frame = Vec::new();
         wire::int(1, SESSION_ID, &mut frame);
-        wire::int(2, RULE_ID, &mut frame);
+        wire::int(2, u64::from(rule), &mut frame);
         wire::int(3, stream, &mut frame);
         if kind != Kind::Syn {
             wire::int(4, kind as u64, &mut frame);
@@ -156,7 +165,7 @@ mod protocol {
                 _ => {}
             }
         }
-        if session != SESSION_ID || rule != RULE_ID {
+        if session != SESSION_ID || rule == 0 || rule > u32::MAX as u64 {
             return Ok(None);
         }
         if stream == 0 {
@@ -170,7 +179,7 @@ mod protocol {
             4 => Kind::DataAck,
             _ => return Err(format!("Unknown port mapping frame type {kind}")),
         };
-        Ok(Some(Frame { stream, kind, payload: payload.to_vec() }))
+        Ok(Some(Frame { rule: rule as u32, stream, kind, payload: payload.to_vec() }))
     }
 
     #[derive(Deserialize)]
@@ -284,18 +293,23 @@ mod tests {
         assert!(decode(&wire::envelope(12, 27, &wrong_route)).unwrap().is_none());
         wrong_route[1] = 1;
         wrong_route[3] = 2;
-        assert!(decode(&wire::envelope(12, 27, &wrong_route)).unwrap().is_none());
+        assert_eq!(decode(&wire::envelope(12, 27, &wrong_route)).unwrap().unwrap().rule, 2);
         assert!(decode(&wire::envelope(12, 27, &body[..body.len() - 1])).is_err());
     }
 
     #[test]
-    fn decodes_up_to_the_negotiated_limit_and_reports_an_oversized_frame() {
-        let payload = vec![0xa5; 256 * 1024 - 64];
-        let frame = decode(&encode(300, Kind::Data, &payload)).unwrap().unwrap();
-        assert_eq!(frame.payload, payload);
-        let oversized = encode(300, Kind::Data, &[0; 256 * 1024]);
+    fn decodes_exactly_512_kib_including_envelope_and_rejects_one_more_byte() {
+        let limit = 512 * 1024;
+        let overhead = encode(300, Kind::Data, &vec![0; limit]).len() - limit;
+        let mut payload = vec![0xa5; limit - overhead];
+        let message = encode(300, Kind::Data, &payload);
+        assert_eq!(message.len(), limit);
+        assert_eq!(decode(&message).unwrap().unwrap().payload, payload);
+        payload.push(0);
+        let oversized = encode(300, Kind::Data, &payload);
+        assert_eq!(oversized.len(), limit + 1);
         assert_eq!(decode(&oversized), Err(format!(
-            "Port mapping frame is {} bytes (limit 262144)", oversized.len()
+            "Port mapping frame is {} bytes (limit 524288)", oversized.len()
         )));
     }
 

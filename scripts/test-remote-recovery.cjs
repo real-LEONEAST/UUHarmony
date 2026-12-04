@@ -188,8 +188,8 @@ test('first-frame timeout starts at CONTROL open and failed transports do not of
 });
 
 test('stopping a borrowed port mapping leaves the active desktop connected', async () => {
-  const options = { localPort: 16768, remoteHost: '127.0.0.1', remotePort: 6768 };
-  const status = { state: 'listening', activeConnections: 0, lastError: '', bytesSent: 5, bytesReceived: 1024 };
+  const options = { ruleId: 1, localPort: 16768, remoteHost: '127.0.0.1', remotePort: 6768 };
+  const status = { ruleId: 1, state: 'listening', activeConnections: 0, lastError: '', bytesSent: 5, bytesReceived: 1024 };
   const { session, calls } = setup(command => {
     if (command.op === 'port_mapping_start') return { portMapping: status };
     if (command.op === 'port_mapping_stop') return { stopped: true, portMapping: { ...status, state: 'idle' } };
@@ -210,6 +210,38 @@ test('stopping a borrowed port mapping leaves the active desktop connected', asy
   assert.equal(updates.at(-1).state, 'idle');
   assert.equal(updates.at(-1).bytesReceived, 1024);
 });
+
+for (const standalone of [false, true]) {
+  test(`rules share one ${standalone ? 'mapping' : 'desktop'} room; a conflict or stop is isolated`, async () => {
+    const a={ruleId:1,localPort:16001,remoteHost:'127.0.0.1',remotePort:6001};
+    const b={...a,ruleId:2,localPort:16002,remotePort:6002};
+    const running=new Map();
+    const {session,calls}=setup(cmd=>{
+      if(cmd.op==='port_mapping_start'){
+        if([...running.values()].some(rule=>rule.localPort===cmd.portMapping.localPort))return {error:'bind conflict'};
+        running.set(cmd.portMapping.ruleId,cmd.portMapping);
+        return {portMapping:{ruleId:cmd.portMapping.ruleId,state:'listening',activeConnections:0,lastError:''}};
+      }
+      if(cmd.op==='port_mapping_stop'){running.delete(cmd.ruleId);return {stopped:true,remaining:running.size};}
+    });
+    Object.assign(session,{peer:true,controlEcho:true,answered:true,fileChannelOpen:true});
+    if(standalone){
+      session.busy=false;
+      session.joinConfirmed=async()=>{session.busy=true;running.set(a.ruleId,a);await session.pollMappings([{ruleId:1,state:'listening',activeConnections:0,lastError:''}],session.generation);};
+    }
+    assert.equal(await session.joinPortMappingConfirmed(key,a),true);
+    assert.equal(await session.joinPortMappingConfirmed(key,b),true);
+    assert.equal(await session.joinPortMappingConfirmed(key,{...a,ruleId:3}),false);
+    assert.deepEqual([...running.keys()],[1,2]);
+    await session.stopPortMapping(1);
+    assert.deepEqual([...running.keys()],[2]);
+    assert.equal(session.busy,true);
+    assert.equal(await session.joinPortMappingConfirmed(key,a),true);
+    await session.stopPortMapping(2);
+    assert.deepEqual([...running.keys()],[1]);
+    assert.ok(calls.every(cmd=>cmd.op==='port_mapping_start'||cmd.op==='port_mapping_stop'));
+  });
+}
 
 for (const [httpStatus, apiCode, sendFallback] of [[200, 0, false], [200, 1, true], [503, 0, true]]) {
   test(`a standalone mapping waits for room clear HTTP ${httpStatus} API ${apiCode} before closing`, async () => {
