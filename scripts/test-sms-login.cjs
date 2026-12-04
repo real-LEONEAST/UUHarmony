@@ -106,6 +106,11 @@ test('the code field follows the code lifetime, not the resend cooldown', () => 
   assert.match(indexPage, /验证码已过期，请重新获取/);
 });
 
+test('an invalid first registration response unlocks the send button', () => {
+  assert.equal(model.smsSendEnabled('registering', phone, 0), false);
+  assert.equal(model.smsSendEnabled('invalid_response', phone, 0), true);
+});
+
 test('the displayed number is the one the core will verify', () => {
   // The masked number comes from the auth snapshot, so the UI cannot show an edited
   // input while the request carries a different number.

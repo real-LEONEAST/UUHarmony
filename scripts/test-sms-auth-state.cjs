@@ -31,7 +31,7 @@ const CLOSED = ['challenge', 'rate_limited', 'expired', 'attempts_exhausted', 'i
   'already_signed_in', 'unavailable', 'off', 'idle', 'registering', 'sending'];
 
 // Load the real client plus the real UI model into one context.
-function load({ verify = 'success', devices = 'ok' } = {}) {
+function load({ verify = 'success', devices = 'ok', verifyResponse = null } = {}) {
   const state = {
     view: baseView(),
     seq: 0,
@@ -97,6 +97,7 @@ function load({ verify = 'success', devices = 'ok' } = {}) {
         state.view.smsMaskedPhone = MASKED;
         state.view.smsRetryAfterSec = 60;
       } else if (kind === 'sms_verify') {
+        state.verifyResponse = { httpStatus: command.httpStatus, body: command.body };
         if (verify === 'challenge' || verify === 'rate_limited') {
           state.view.smsState = verify;
           state.view.smsMessage = verify === 'challenge' ? '需要人机或安全校验，请改用扫码登录' : '请求过于频繁，请稍后手动重试';
@@ -154,6 +155,10 @@ function load({ verify = 'success', devices = 'ok' } = {}) {
             if (kind === 'sms_verify') {
               // What the page would render at the moment the verification is in flight.
               state.observed.push({ needs: client.smsLoginNeedsDevices(), loggedIn: client.view.loggedIn });
+              if (verifyResponse) {
+                resolve(verifyResponse);
+                return;
+              }
             }
             resolve({ responseCode: 200, result: JSON.stringify({ code: 0 }) });
           });
@@ -229,6 +234,15 @@ test('a 429 on verification cools down and spends the code', async () => {
   assert.equal(httpPosts.length, posts, 'neither path may repeat the limited transaction');
   assert.equal(state.verifyCount, 1);
   assert.equal(state.sendCount, 1);
+});
+
+test('an oversized SMS response keeps the HTTP status for the core', async () => {
+  const verifyResponse = { responseCode: 429, result: '<html>' + 'x'.repeat(1048576) + '</html>' };
+  const { client, state } = load({ verify: 'rate_limited', verifyResponse });
+  await beginAndSend(client);
+  assert.equal(await client.smsSubmit(CODE), false);
+  assert.deepEqual(state.verifyResponse, { httpStatus: 429, body: '' });
+  assert.equal(client.view.smsState, 'rate_limited');
 });
 
 test('an ordinary error code still allows a hand correction', async () => {

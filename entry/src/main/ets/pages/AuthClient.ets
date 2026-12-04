@@ -338,8 +338,11 @@ class AuthClient {
       if (run !== this.epoch) { return undefined; }
       hilog.info(0x0303, 'UUS3C', 'request=%{public}s http=%{public}d elapsed_ms=%{public}d', req.kind, response.responseCode, Date.now() - started);
       const body = typeof response.result === 'string' ? response.result : '';
-      if (body.length > 1048576) { return await this.command({ op: 'network_error', id: req.id, timeout: false }); }
-      return await this.command({ op: 'response', id: req.id, httpStatus: response.responseCode, body: body });
+      const oversized = body.length > 1048576;
+      if (oversized && req.kind !== 'sms_code' && req.kind !== 'sms_verify') {
+        return await this.command({ op: 'network_error', id: req.id, timeout: false });
+      }
+      return await this.command({ op: 'response', id: req.id, httpStatus: response.responseCode, body: oversized ? '' : body });
     } catch (error) {
       if (run !== this.epoch) { return undefined; }
       const code = (error as BusinessError).code;

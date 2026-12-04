@@ -471,7 +471,7 @@ async fn open(c:RTCConfiguration,files_only:bool,catalog_only:bool,lock_only:boo
    let st = st.clone();
    let mapping = mapping.clone();
    Box::pin(async move {
-    if mapping.receive(&message.data).await || mapping_only || lock_only || terminal_only { return; }
+    if mapping.receive(&message.data) || mapping_only || lock_only || terminal_only { return; }
     let outgoing = st.files.lock().unwrap().on_packet(3, &message.data, now_ms()).unwrap_or_default();
     let channels = channels.iter().filter_map(|c| c.upgrade()).collect::<Vec<_>>();
     if channels.len() == 5 { send_files(&st, &channels, outgoing).await; }

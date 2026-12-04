@@ -174,7 +174,7 @@ impl SmsLogin {
             "rate_limited" => "请求过于频繁，请稍后手动重试",
             "challenge" => "需要人机或安全校验，请改用扫码登录",
             "network_error" => "网络请求失败或超时，请手动重试",
-            "invalid_response" => "登录响应缺少必要字段，未登录",
+            "invalid_response" => "服务器响应无效或缺少必要字段，请手动重试",
             _ => "本构建未启用短信验证码登录",
         }
     }
@@ -305,13 +305,19 @@ impl Core {
 
     /// A failed registration ends the attempt without keeping the phone number.
     /// Returns whether the current `init` reply belonged to an SMS attempt.
-    pub(super) fn sms_registration_failed(&mut self, status: i64) -> bool {
+    pub(super) fn sms_registration_failed(&mut self, status: i64, invalid_response: bool) -> bool {
         if !self.sms.send_after_init { return false; }
         self.sms.forget_secrets();
-        // A transport failure carries no server decision, so an immediate manual retry
-        // stays possible; a refused registration keeps the cooldown it already armed.
-        if status == 0 { self.sms.cooldown_until = None; }
-        self.sms.state = if status == 0 || status >= 500 { "network_error" } else if status == 429 { "rate_limited" } else { "rejected" };
+        // A failed transport or unusable registration reply can be retried immediately.
+        // Keep the cooldown for an explicit server rejection or rate limit.
+        if status != 429 && (status == 0 || invalid_response) { self.sms.cooldown_until = None; }
+        self.sms.state = match status {
+            0 => "network_error",
+            429 => "rate_limited",
+            _ if invalid_response => "invalid_response",
+            500.. => "network_error",
+            _ => "rejected",
+        };
         self.state = "sms_login".into();
         self.message = "此鸿蒙设备注册未完成，请稍后手动重试".into();
         true
@@ -357,15 +363,16 @@ impl Core {
         let Some(step) = self.sms.inflight else { return self.reply(None); };
         if step != kind { return self.reply(None); }
         self.sms.inflight = None;
-        let Some(body) = body else { self.sms.clear_secret(); self.sms.state = "network_error"; return self.reply(None); };
-        let code = body["code"].as_i64().unwrap_or(-1);
+        let policy_state = match status {
+            401 | 403 => Some("challenge"),
+            429 => Some("rate_limited"),
+            _ if body.is_some_and(challenges_human) => Some("challenge"),
+            _ => None,
+        };
+        let code = body.and_then(|body| body["code"].as_i64()).unwrap_or(-1);
         self.last_code = code;
-        let challenge = status == 401 || status == 403 || challenges_human(body);
-        // A challenge or a limit ends this verification: the code is spent, the number is
-        // dropped and the resend gate is armed, so the same limited transaction cannot be
-        // repeated. Success, server errors and transport failures keep their own handling.
-        if challenge { self.sms_close("challenge"); return self.reply(None); }
-        if status == 429 { self.sms_close("rate_limited"); return self.reply(None); }
+        if let Some(state) = policy_state { self.sms_close(state); return self.reply(None); }
+        let Some(body) = body else { self.sms.clear_secret(); self.sms.state = "network_error"; return self.reply(None); };
         if status >= 500 { if kind == "sms_code" { self.sms.clear_secret(); } self.sms.state = "network_error"; return self.reply(None); }
         match kind {
             "sms_code" => {
@@ -412,8 +419,7 @@ impl Core {
     /// End the current SMS transaction: no number, no live code, and a policy cooldown so
     /// the limited or challenged attempt cannot be repeated immediately.
     fn sms_close(&mut self, state: &'static str) {
-        self.sms.clear_secret();
-        self.sms.code_deadline = None;
+        self.sms.forget_secrets();
         self.sms.cooldown_until = Some(Instant::now() + Duration::from_millis(COOLDOWN_MS));
         self.sms.state = state;
     }
@@ -873,6 +879,34 @@ mod tests {
     }
 
     #[test]
+    fn invalid_first_registration_responses_allow_an_immediate_manual_retry() {
+        for body in [Value::Null, json!(""), json!("{broken"), json!("null"),
+            json!(r#"{"code":0,"data":{}}"#), json!(r#"{"code":0,"data":{"device_id":""}}"#)] {
+            let mut c = core_with_provider();
+            c.id.device_id.clear();
+            c.call(json!({"op":"sms_begin"}));
+            let first = send_code(&mut c);
+            assert_eq!(first["request"]["kind"], "init");
+            assert_eq!(first["view"]["smsState"], "registering");
+
+            let failed = c.call(json!({"op":"response","id":first["request"]["id"],"httpStatus":200,"body":body}));
+            assert_eq!(failed["view"]["authMode"], "sms");
+            assert_eq!(failed["view"]["smsState"], "invalid_response");
+            assert_eq!(failed["view"]["smsRetryAfterSec"], 0);
+            assert_eq!(failed["view"]["smsMaskedPhone"], "");
+            assert!(failed["request"].is_null() && c.pending.is_none());
+            assert!(c.sms.phone.is_empty() && !c.sms.send_after_init && c.sms.inflight.is_none());
+
+            let retry = send_code(&mut c);
+            assert_eq!(retry["request"]["kind"], "init");
+            assert_ne!(retry["request"]["id"], first["request"]["id"]);
+            assert_eq!(retry["view"]["smsState"], "registering");
+            let registered = answered(&mut c, 200, json!({"code":0,"data":{"device_id":"server-device"}}));
+            assert_eq!(registered["request"]["kind"], "sms_code");
+        }
+    }
+
+    #[test]
     fn qr_login_state_machine_is_unchanged_and_needs_no_provider() {
         let mut c = core_without_provider();
         assert_eq!(c.call(json!({"op":"begin"}))["request"]["kind"], "init");
@@ -940,7 +974,7 @@ mod tests {
     fn a_rate_limit_on_verify_cools_down_and_spends_the_code() {
         let mut c = core_with_provider();
         submitted_once(&mut c);
-        let limited = answered(&mut c, 429, json!({"code":0}));
+        let limited = answered(&mut c, 429, json!({"code":0,"data":{"need_captcha":true}}));
         assert!(!c.logged());
         assert_eq!(limited["view"]["smsState"], "rate_limited");
         assert_eq!(limited["view"]["smsCodeExpiresInSec"], 0);
@@ -954,6 +988,39 @@ mod tests {
         c.call(json!({"op":"sms_begin"}));
         assert!(c.call(json!({"op":"sms_submit","code":CODE,"confirmed":true}))["request"].is_null());
         assert!(c.call(json!({"op":"sms_send","phone":PHONE,"confirmed":true}))["request"].is_null());
+    }
+
+    #[test]
+    fn non_json_sms_responses_enforce_http_challenges_and_rate_limits() {
+        for (status, state, guidance) in [(401, "challenge", "扫码登录"),
+            (403, "challenge", "扫码登录"), (429, "rate_limited", "请求过于频繁")] {
+            for body in ["", "<!doctype html><title>Gateway response</title>"] {
+                for step in ["sms_code", "sms_verify"] {
+                    let mut c = core_with_provider();
+                    let request = if step == "sms_verify" {
+                        submitted_once(&mut c)
+                    } else {
+                        c.call(json!({"op":"sms_begin"}));
+                        send_code(&mut c)
+                    };
+                    assert_eq!(request["request"]["kind"], step);
+                    let started = Instant::now();
+                    c.sms.cooldown_until = Some(started);
+                    let closed = c.call(json!({"op":"response","id":request["request"]["id"],"httpStatus":status,"body":body}));
+                    let cooldown = Duration::from_secs(60);
+                    assert!((started + cooldown..=Instant::now() + cooldown).contains(&c.sms.cooldown_until.unwrap()));
+                    assert_eq!(closed["view"]["httpStatus"], status);
+                    assert_eq!(closed["view"]["apiCode"], -1);
+                    assert_eq!(closed["view"]["smsState"], state);
+                    assert!(closed["view"]["smsMessage"].as_str().unwrap().contains(guidance));
+                    assert_eq!(closed["view"]["smsCodeExpiresInSec"], 0);
+                    assert_eq!(closed["view"]["smsMaskedPhone"], "");
+                    assert!(c.pending.is_none() && c.sms.inflight.is_none());
+                    assert!(c.call(json!({"op":"sms_submit","code":CODE,"confirmed":true}))["request"].is_null());
+                    assert!(send_code(&mut c)["request"].is_null());
+                }
+            }
+        }
     }
 
     /// An ordinary error code is not a challenge: the live code stays usable so the user

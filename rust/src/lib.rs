@@ -124,7 +124,8 @@ impl Core {
    "response"=>self.response(v),
    "network_error"=>{if self.pending.as_ref().map(|p|p.0)!=v["id"].as_u64(){return self.reply(None);}
      if self.pending.as_ref().is_some_and(|p|matches!(p.1.as_str(),"sms_code"|"sms_verify")){self.pending=None;return self.sms_transport_error(v["timeout"]==true);}
-     if self.pending.as_ref().is_some_and(|p|p.1=="init")&&self.sms_registration_failed(0){self.pending=None;return self.reply(None);}if self.pending.as_ref().is_some_and(|p|p.1=="unbind_device"){return self.read_back_device_removal();}self.interrupt_device_removal();if self.manual_name_pending.is_some()&&self.pending.as_ref().is_some_and(|p|p.1=="rename_manual"||p.1=="devices"){self.manual_name_pending=None;self.manual_name_status="unconfirmed".into();}if self.pending.as_ref().is_some_and(|p|matches!(p.1.as_str(),"init_migrate"|"restore_migration_alias")){if self.pending.as_ref().is_some_and(|p|p.1=="init_migrate"){self.migration_diagnostic=if v["timeout"]==true{"timeout"}else{"network_error"}.into();self.migration_http=0;self.migration_api=-1;}self.migration_status=if self.pending.as_ref().is_some_and(|p|p.1=="init_migrate"){"failed"}else{"alias_restore_failed"}.into();self.migration_alias=None;return self.request("devices","/api/v1/device/list",None)}if self.pending.as_ref().is_some_and(|p|p.1=="rename_self"){self.name_sync_pending=None;self.name_sync_status="network_error".into();return self.request("devices","/api/v1/device/list",None)} if self.pending.as_ref().is_some_and(|p|p.1=="devices"){self.devices_refresh_failed=true;}self.pending=None;self.state="network_error".into();self.message=if v["timeout"].as_bool()==Some(true){"请求超时（不表示二维码或凭据失效）"}else{"网络请求失败，请手动重试"}.into();self.reply(None)},
+     if self.pending.as_ref().is_some_and(|p|p.1=="init")&&self.sms_registration_failed(0,false){self.pending=None;return self.reply(None);}
+     if self.pending.as_ref().is_some_and(|p|p.1=="unbind_device"){return self.read_back_device_removal();}self.interrupt_device_removal();if self.manual_name_pending.is_some()&&self.pending.as_ref().is_some_and(|p|p.1=="rename_manual"||p.1=="devices"){self.manual_name_pending=None;self.manual_name_status="unconfirmed".into();}if self.pending.as_ref().is_some_and(|p|matches!(p.1.as_str(),"init_migrate"|"restore_migration_alias")){if self.pending.as_ref().is_some_and(|p|p.1=="init_migrate"){self.migration_diagnostic=if v["timeout"]==true{"timeout"}else{"network_error"}.into();self.migration_http=0;self.migration_api=-1;}self.migration_status=if self.pending.as_ref().is_some_and(|p|p.1=="init_migrate"){"failed"}else{"alias_restore_failed"}.into();self.migration_alias=None;return self.request("devices","/api/v1/device/list",None)}if self.pending.as_ref().is_some_and(|p|p.1=="rename_self"){self.name_sync_pending=None;self.name_sync_status="network_error".into();return self.request("devices","/api/v1/device/list",None)} if self.pending.as_ref().is_some_and(|p|p.1=="devices"){self.devices_refresh_failed=true;}self.pending=None;self.state="network_error".into();self.message=if v["timeout"].as_bool()==Some(true){"请求超时（不表示二维码或凭据失效）"}else{"网络请求失败，请手动重试"}.into();self.reply(None)},
    "cancel"=>{self.interrupt_device_removal();self.pending=None;self.clear_qr();self.state=if self.logged(){"signed_in"}else{"cancelled"}.into();self.message="已取消请求，网络资源已释放".into();self.reply(None)},
    "logout"=>{self.sms_forget_all();self.pending=None;self.manual_name_pending=None;self.manual_name_status.clear();self.id.pending_alias_restore.clear();self.id.pending_alias_owner.clear();self.clear_qr();self.account=Account::default();self.account_label.zeroize();self.clear_device_list();self.state="signed_out".into();self.message="已退出本应用，凭据已从安全存储删除".into();self.reply(None)},
    _=>self.reply(None)
@@ -146,11 +147,38 @@ impl Core {
   if Some(rid)!=v["id"].as_u64(){self.pending=Some((rid,kind));return self.reply(None)}
   if kind=="devices"{self.devices_refresh_failed=true;}
   let status=v["httpStatus"].as_i64().unwrap_or(0);self.last_http=status;
-  // SMS steps parse their own body and never fall through the QR/device branches below.
-  if matches!(kind.as_str(),"sms_code"|"sms_verify"){let parsed=v["body"].as_str().filter(|s|s.len()<=1024*1024).and_then(|s|serde_json::from_str::<Value>(s).ok());return self.sms_response(&kind,status,parsed.as_ref());}
-  let Some(raw)=v["body"].as_str().filter(|s|s.len()<=1024*1024)else{if kind=="unbind_device"{return self.read_back_device_removal();}self.interrupt_device_removal();if kind=="init_migrate"{self.migration_diagnostic="invalid_response_size".into();self.migration_http=status;self.migration_api=-1;self.migration_status="failed".into();return self.request("devices","/api/v1/device/list",None)}if self.manual_name_pending.is_some(){self.manual_name_pending=None;self.manual_name_status="unconfirmed".into();}return self.error("invalid_response_size")};
-  let Ok(body)=serde_json::from_str::<Value>(raw)else{if kind=="unbind_device"{return self.read_back_device_removal();}self.interrupt_device_removal();if kind=="init_migrate"{self.migration_diagnostic="invalid_json".into();self.migration_http=status;self.migration_api=-1;self.migration_status="failed".into();return self.request("devices","/api/v1/device/list",None)}if self.manual_name_pending.is_some(){self.manual_name_pending=None;self.manual_name_status="unconfirmed".into();}return self.error("invalid_json_response")};let code=body["code"].as_i64().unwrap_or(-1);self.last_code=code;
-  if kind=="init"&&(status!=200||code!=0)&&self.sms_registration_failed(status){return self.reply(None)}
+   let raw = v["body"].as_str().filter(|s| s.len() <= 1024 * 1024);
+   let body = raw.and_then(|s| serde_json::from_str::<Value>(s).ok());
+   // SMS send and verify can handle HTTP policy responses without a JSON body.
+   if matches!(kind.as_str(), "sms_code" | "sms_verify") {
+    return self.sms_response(&kind, status, body.as_ref());
+   }
+   let Some(body) = body else {
+    if kind == "init" && self.sms_registration_failed(status, true) {
+     self.last_code = -1;
+     return self.reply(None);
+    }
+    if kind == "unbind_device" { return self.read_back_device_removal(); }
+    self.interrupt_device_removal();
+    if kind == "init_migrate" {
+     self.migration_diagnostic = if raw.is_some() { "invalid_json" } else { "invalid_response_size" }.into();
+     self.migration_http = status;
+     self.migration_api = -1;
+     self.migration_status = "failed".into();
+     return self.request("devices", "/api/v1/device/list", None);
+    }
+    if self.manual_name_pending.is_some() {
+     self.manual_name_pending = None;
+     self.manual_name_status = "unconfirmed".into();
+    }
+    return self.error(if raw.is_some() { "invalid_json_response" } else { "invalid_response_size" });
+   };
+   let api_code = body["code"].as_i64();
+   let code = api_code.unwrap_or(-1);
+   self.last_code = code;
+   if kind == "init" && (status != 200 || code != 0) && self.sms_registration_failed(status, api_code.is_none()) {
+    return self.reply(None);
+   }
   if kind=="init_migrate"{self.migration_validation=if status==422{migration_diagnostic::validation_metadata(&body)}else{String::new()};self.migration_http=status;self.migration_api=code;self.migration_diagnostic=if status!=200{"http_error"}else if code!=0{"api_error"}else if !body["data"]["device_id"].as_str().is_some_and(|s|!s.is_empty()){ "missing_device_id" }else{"accepted"}.into();}
   if code==1120 || status==401 {self.manual_name_pending=None;self.manual_name_status="unconfirmed".into();let after_migration=matches!(kind.as_str(),"devices"|"restore_migration_alias")&&matches!(self.migration_status.as_str(),"readback_pending"|"alias_restore_failed");self.account=Account::default();self.account_label.zeroize();self.clear_device_list();self.clear_qr();self.state="expired".into();if after_migration{self.migration_status="needs_relogin".into();self.message="设备类型更新请求已接受，但账号登录已失效，请重新扫码登录后确认设备类型".into();}else{self.message="登录无效或已过期，请重新扫码登录".into();}return self.reply(None)}
   if kind=="unbind_device" {
@@ -170,7 +198,18 @@ impl Core {
   let d=&body["data"];
   match kind.as_str(){
    "clear_control"=>{self.state="signed_in".into();self.message="已提交断开请求，正在重新读取状态".into();self.devices_refresh_failed=true;self.reply(None)},
-   "init"=>{let Some(id)=d["device_id"].as_str().filter(|s|!s.is_empty())else{return self.error("missing_device_id")};self.id.device_id=id.into();self.id.registered_kind=self.local_kind().unwrap_or("").into();self.id.reported_name=self.device_profile["name"].as_str().unwrap_or("").into();self.id.reported_name_owner.clear();if let Some(reply)=self.sms_after_registration(){return reply}self.generate()},
+   "init" => {
+    let Some(id) = d["device_id"].as_str().filter(|s| !s.is_empty()) else {
+     if self.sms_registration_failed(status, true) { return self.reply(None); }
+     return self.error("missing_device_id");
+    };
+    self.id.device_id = id.into();
+    self.id.registered_kind = self.local_kind().unwrap_or("").into();
+    self.id.reported_name = self.device_profile["name"].as_str().unwrap_or("").into();
+    self.id.reported_name_owner.clear();
+    if let Some(reply) = self.sms_after_registration() { return reply; }
+    self.generate()
+   },
    "init_migrate"=>{let Some(id)=d["device_id"].as_str().filter(|s|!s.is_empty())else{self.migration_status="failed".into();self.migration_alias=None;return self.request("devices","/api/v1/device/list",None)};self.migration_status="readback_pending".into();let changed=id!=self.id.device_id;if changed{self.id.previous_mobile_device_id=self.id.device_id.clone();}self.id.device_id=id.into();self.id.registered_kind=self.local_kind().unwrap_or("").into();if changed&&!self.account.user_id.is_empty()&&self.migration_alias_owner==self.account.user_id{if let Some(alias)=self.migration_alias.take(){self.id.pending_alias_owner=self.account.user_id.clone();self.id.pending_alias_restore=alias.clone();self.alias_restore_attempts+=1;let escaped=id.bytes().map(|b|if b.is_ascii_alphanumeric()||b"-._~".contains(&b){(b as char).to_string()}else{format!("%{b:02X}")}).collect::<String>();return self.request("restore_migration_alias",&format!("/api/v1/device/{escaped}"),Some(json!({"alias":alias})));}}self.migration_alias=None;self.request("devices","/api/v1/device/list",None)},
    "generate"=>{let Some(url)=d["qrcode_jump_url"].as_str().filter(|s|!s.is_empty()&&s.len()<4096&&!s.contains('\0'))else{return self.error("missing_qr_url")};let Some(t)=d.get("status_query_ticket").or_else(||d.get("token")).and_then(Value::as_str).filter(|s|!s.is_empty()&&s.len()<=8192&&!s.contains('\0'))else{return self.error("missing_status_ticket")};self.accept_qr(url,t);self.state="waiting_scan".into();self.message="请用官方 UU 远程手机应用扫码并确认".into();self.reply(None)},
    "poll"=>{match d["status"].as_i64(){Some(1)|Some(2)=>{self.last=d["status"].as_i64().unwrap();self.state=if self.last==2{"scanned"}else{"waiting_scan"}.into();self.message=if self.last==2{"已扫码，请在官方手机应用确认登录"}else{"等待官方手机应用扫码"}.into();self.reply(None)},Some(0)|Some(3)=>{self.clear_qr();self.state="qr_expired".into();self.message="二维码已失效，请手动刷新二维码后重新扫码".into();self.reply(None)},Some(4)=>{self.last=4;self.state="exchanging".into();self.message="用户已确认，正在完成登录".into();self.request("exchange","/api/v1/login/by_qrcode",Some(json!({"token":self.ticket,"qrcode_jump_url":self.qr})))},_=>self.error("unexpected_qr_status")}},

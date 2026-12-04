@@ -2,7 +2,7 @@
 use super::*;
 
 /// Demultiplex a shared FILE channel by rule before looking up the stream.
-/// Waiting on a socket never holds the routing table lock.
+/// Dispatch finishes synchronously so the ordered reader can advance to the next message.
 #[derive(Default)]
 pub(super) struct RuleTable { rules: Mutex<HashMap<u32, Arc<Ingress>>> }
 impl RuleTable {
@@ -15,13 +15,13 @@ impl RuleTable {
     }
     pub(super) fn remove(&self, id: u32) { self.rules.lock().unwrap().remove(&id); }
     pub(super) fn empty(&self) -> bool { self.rules.lock().unwrap().is_empty() }
-    pub(super) async fn receive(&self, message: &[u8]) -> bool {
+    pub(super) fn receive(&self, message: &[u8]) -> bool {
         if self.empty() { return false; }
         match decode(message) {
             Ok(None) => false,
             Ok(Some(frame)) => {
                 let ingress = self.rules.lock().unwrap().get(&frame.rule).cloned();
-                if let Some(ingress) = ingress { ingress.deliver(frame).await; }
+                if let Some(ingress) = ingress { ingress.deliver(frame); }
                 true
             }
             Err(error) => {

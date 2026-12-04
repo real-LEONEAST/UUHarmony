@@ -11,7 +11,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore},
+    sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore},
     task::JoinSet,
     time::{timeout, timeout_at, Instant},
 };
@@ -21,6 +21,7 @@ use rules::RuleTable;
 
 const MAX_CONNECTIONS: usize = 256; // per listener
 const STREAM_QUEUE: usize = 128; // per TCP stream
+const STREAM_INBOUND_BYTES: usize = 8 * 1024 * 1024; // includes the frame being written
 const INBOUND_BYTES: usize = 32 * 1024 * 1024; // across all rules on this channel
 const READ_CHUNK: usize = 16 * 1024;
 const HALF_CLOSE_IDLE: Duration = Duration::from_secs(30);
@@ -37,26 +38,48 @@ struct Status {
 
 struct QueuedFrame {
     frame: Frame,
-    _budget: OwnedSemaphorePermit,
+    _budget: (OwnedSemaphorePermit, OwnedSemaphorePermit),
+}
+
+struct StreamRoute {
+    frames: mpsc::Sender<QueuedFrame>,
+    budget: Arc<Semaphore>,
+    overload: Option<oneshot::Sender<&'static str>>,
+}
+
+impl StreamRoute {
+    fn enqueue(&self, frame: Frame, channel_budget: &Arc<Semaphore>) -> Result<(), &'static str> {
+        use mpsc::error::TrySendError;
+
+        let slot = match self.frames.try_reserve() {
+            Ok(slot) => slot,
+            Err(TrySendError::Closed(_)) => return Ok(()),
+            Err(TrySendError::Full(_)) => return Err("Port mapping receive queue full"),
+        };
+        let bytes = frame.payload.len() as u32;
+        let stream_budget = self.budget.clone().try_acquire_many_owned(bytes)
+            .map_err(|_| "Port mapping stream receive budget exhausted")?;
+        let channel_budget = channel_budget.clone().try_acquire_many_owned(bytes)
+            .map_err(|_| "Port mapping channel receive budget exhausted")?;
+        slot.send(QueuedFrame { frame, _budget: (stream_budget, channel_budget) });
+        Ok(())
+    }
 }
 
 struct Ingress {
-    routes: Mutex<HashMap<u64, mpsc::Sender<QueuedFrame>>>,
+    routes: Mutex<HashMap<u64, StreamRoute>>,
     budget: Arc<Semaphore>,
     failure: watch::Sender<Option<String>>,
 }
 
 impl Ingress {
-    async fn deliver(&self, frame: Frame) {
-        let route = self.routes.lock().unwrap().get(&frame.stream).cloned();
-        if let Some(route) = route {
-            // Waiting here backpressures the ordered SCTP reader. Bound queued payloads
-            // across the rule as well as the number of frames per socket.
-            tokio::select! {
-                _ = route.closed() => {}
-                Ok(budget) = self.budget.clone().acquire_many_owned(frame.payload.len() as u32) => {
-                    let _ = route.send(QueuedFrame { frame, _budget: budget }).await;
-                }
+    fn deliver(&self, frame: Frame) {
+        let mut routes = self.routes.lock().unwrap();
+        let Some(route) = routes.get_mut(&frame.stream).filter(|route| route.overload.is_some()) else { return; };
+        if let Err(reason) = route.enqueue(frame, &self.budget) {
+            // Keep the route until its worker has sent FIN or the rule cleans it up.
+            if let Some(overload) = route.overload.take() {
+                let _ = overload.send(reason);
             }
         }
     }
@@ -82,12 +105,21 @@ async fn forward_connections(
                 let (socket, _) = accepted.map_err(|error| format!("Port mapping accept: {error}"))?;
                 let stream = next_stream.fetch_add(1, Ordering::Relaxed);
                 let (frames, receive) = mpsc::channel(STREAM_QUEUE);
-                ingress.routes.lock().unwrap().insert(stream, frames);
+                let (overload, overloaded) = oneshot::channel();
+                ingress.routes.lock().unwrap().insert(stream, StreamRoute {
+                    frames,
+                    budget: Arc::new(Semaphore::new(STREAM_INBOUND_BYTES)),
+                    overload: Some(overload),
+                });
                 let stats = status.clone();
                 let relay = relay.clone();
                 let syn = syn.clone();
                 streams.spawn(async move {
-                    let result = forward_stream(&*relay, stream, socket, receive, &syn, &stats).await;
+                    let result = tokio::select! {
+                        biased;
+                        reason = overloaded => Err(reason.unwrap_or("Port mapping stream closed").into()),
+                        result = forward_stream(&*relay, stream, socket, receive, &syn, &stats) => result,
+                    };
                     let closed = relay.send(stream, Kind::Fin, &[]).await;
                     (stream, result.and(closed))
                 });
@@ -215,7 +247,7 @@ mod rtc {
     use super::super::{protocol::encode_for, BoundMapping};
     use bytes::Bytes;
     use serde_json::{json, Value};
-    use tokio::{sync::oneshot, task::JoinHandle, time::sleep};
+    use tokio::{task::JoinHandle, time::sleep};
     use webrtc::{
         data_channel::{data_channel_state::RTCDataChannelState, RTCDataChannel},
         peer_connection::{peer_connection_state::RTCPeerConnectionState, RTCPeerConnection},
@@ -294,8 +326,8 @@ mod rtc {
             fail_link(&self.link, "Port mapping CONTROL echo send failed".into());
         }
 
-        pub async fn receive(&self, message: &[u8]) -> bool {
-            self.rules.receive(message).await
+        pub fn receive(&self, message: &[u8]) -> bool {
+            self.rules.receive(message)
         }
     }
 
@@ -428,7 +460,7 @@ pub use rtc::{ActiveMapping, MappingChannel};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::protocol::{encode, encode_for};
+    use super::super::protocol::encode_for;
     use tokio::task::JoinHandle;
 
     struct TestRelay(mpsc::UnboundedSender<Frame>, u32);
@@ -450,11 +482,13 @@ mod tests {
     }
 
     impl Mapping {
-        async fn start() -> Self { Self::on_rules(Arc::new(RuleTable::default()), 1).await }
-        async fn on_rules(rules: Arc<RuleTable>, id: u32) -> Self {
+        async fn start() -> Self {
+            Self::on_rules(Arc::new(RuleTable::default()), 1, Arc::new(Semaphore::new(INBOUND_BYTES))).await
+        }
+        async fn on_rules(rules: Arc<RuleTable>, id: u32, budget: Arc<Semaphore>) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let ingress = rules.register(id, Arc::new(Semaphore::new(INBOUND_BYTES))).unwrap();
+            let ingress = rules.register(id, budget).unwrap();
             let status = Arc::new(Mutex::new(Status::default()));
             let (sender, from_viewer) = mpsc::unbounded_channel();
             let routes = ingress.clone();
@@ -474,14 +508,14 @@ mod tests {
             frame
         }
 
-        async fn send(&self, stream: u64, kind: Kind, payload: &[u8]) {
-            assert!(self.rules.receive(&encode_for(self.id, stream, kind, payload)).await);
+        fn send(&self, stream: u64, kind: Kind, payload: &[u8]) {
+            assert!(self.rules.receive(&encode_for(self.id, stream, kind, payload)));
         }
 
         async fn open(&mut self) -> (TcpStream, u64) {
             let client = TcpStream::connect(self.addr).await.unwrap();
             let stream = self.receive(Kind::Syn).await.stream;
-            self.send(stream, Kind::SynAck, br#"{"ok":true}"#).await;
+            self.send(stream, Kind::SynAck, br#"{"ok":true}"#);
             (client, stream)
         }
     }
@@ -503,8 +537,8 @@ mod tests {
         assert!(timeout(Duration::from_millis(50), mapping.from_viewer.recv()).await.is_err());
 
         let expected = vec![0x5a; 192 * 1024];
-        mapping.send(stream, Kind::Data, &expected).await;
-        mapping.send(stream, Kind::Fin, &[]).await;
+        mapping.send(stream, Kind::Data, &expected);
+        mapping.send(stream, Kind::Fin, &[]);
         let mut actual = Vec::new();
         timeout(Duration::from_secs(5), client.read_to_end(&mut actual)).await.unwrap().unwrap();
         assert_eq!(actual, expected);
@@ -519,8 +553,8 @@ mod tests {
     async fn remote_fin_shuts_down_only_the_local_write_half() {
         let mut mapping = Mapping::start().await;
         let (mut client, stream) = mapping.open().await;
-        mapping.send(stream, Kind::Data, b"response").await;
-        mapping.send(stream, Kind::Fin, &[]).await;
+        mapping.send(stream, Kind::Data, b"response");
+        mapping.send(stream, Kind::Fin, &[]);
         let mut response = Vec::new();
         timeout(Duration::from_secs(5), client.read_to_end(&mut response)).await.unwrap().unwrap();
         assert_eq!(response, b"response");
@@ -562,7 +596,7 @@ mod tests {
         assert!(timeout(Duration::from_millis(50), mapping.from_viewer.recv()).await.is_err());
         assert_eq!(mapping.status.lock().unwrap().active, 256);
         first.shutdown().await.unwrap();
-        mapping.send(stream, Kind::Fin, &[]).await;
+        mapping.send(stream, Kind::Fin, &[]);
         assert_eq!(mapping.receive(Kind::Fin).await.stream, stream);
         assert_eq!(mapping.receive(Kind::Syn).await.stream, 257);
         assert!(mapping.status.lock().unwrap().error.is_empty());
@@ -571,19 +605,20 @@ mod tests {
     #[tokio::test]
     async fn simultaneous_listeners_demux_and_stop_independently() {
         let rules = Arc::new(RuleTable::default());
-        let mut a = Mapping::on_rules(rules.clone(), 1).await;
-        let mut b = Mapping::on_rules(rules.clone(), 2).await;
+        let budget = Arc::new(Semaphore::new(INBOUND_BYTES));
+        let mut a = Mapping::on_rules(rules.clone(), 1, budget.clone()).await;
+        let mut b = Mapping::on_rules(rules.clone(), 2, budget.clone()).await;
         let (mut ca, sa) = a.open().await;
         let (mut cb, sb) = b.open().await;
         assert_eq!(sa, sb); // exercise overlapping stream IDs on different rules
-        assert!(rules.register(1, Arc::new(Semaphore::new(INBOUND_BYTES))).is_err());
-        a.send(sa, Kind::Data, b"a").await;
-        b.send(sb, Kind::Data, b"b").await;
+        assert!(rules.register(1, budget).is_err());
+        a.send(sa, Kind::Data, b"a");
+        b.send(sb, Kind::Data, b"b");
         assert_eq!(ca.read_u8().await.unwrap(), b'a');
         assert_eq!(cb.read_u8().await.unwrap(), b'b');
         drop(a);
-        assert!(rules.receive(&encode_for(1, sa, Kind::Data, b"stale")).await);
-        b.send(sb, Kind::Data, b"c").await;
+        assert!(rules.receive(&encode_for(1, sa, Kind::Data, b"stale")));
+        b.send(sb, Kind::Data, b"c");
         assert_eq!(cb.read_u8().await.unwrap(), b'c');
     }
 
@@ -604,8 +639,8 @@ mod tests {
         }
         timeout(Duration::from_secs(10), async {
             for stream in streams {
-                mapping.send(stream, Kind::Data, &vec![stream as u8; 72 * 1024]).await;
-                mapping.send(stream, Kind::Fin, &[]).await;
+                mapping.send(stream, Kind::Data, &vec![stream as u8; 72 * 1024]);
+                mapping.send(stream, Kind::Fin, &[]);
             }
             while let Some(result) = clients.join_next().await {
                 result.unwrap();
@@ -617,24 +652,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn full_receive_queue_pauses_the_ordered_reader_and_resumes_without_dropping() {
-        let rules = RuleTable::default();
-        let ingress = rules.register(1, Arc::new(Semaphore::new(INBOUND_BYTES))).unwrap();
-        let (tx, mut rx) = mpsc::channel(STREAM_QUEUE);
-        ingress.routes.lock().unwrap().insert(1, tx);
-        for value in 0..STREAM_QUEUE {
-            assert!(rules.receive(&encode(1, Kind::Data, &[value as u8])).await);
+    async fn full_receive_queue_only_closes_its_stream_and_keeps_file_dispatch_live() {
+        let rules = Arc::new(RuleTable::default());
+        let budget = Arc::new(Semaphore::new(INBOUND_BYTES));
+        let mut first = Mapping::on_rules(rules.clone(), 1, budget.clone()).await;
+        let mut second = Mapping::on_rules(rules.clone(), 2, budget).await;
+        let (mut slow_client, slow) = first.open().await;
+        let (mut same_rule_client, same_rule) = first.open().await;
+        let (mut other_rule_client, other_rule) = second.open().await;
+
+        // Drain nothing while dispatching this burst on the current-thread runtime.
+        for _ in 0..=STREAM_QUEUE {
+            first.send(slow, Kind::Data, b"queued");
         }
-        let final_packet = encode(1, Kind::Data, &[255]);
-        let waiting = rules.receive(&final_packet);
-        tokio::pin!(waiting);
-        assert!(timeout(Duration::from_millis(50), &mut waiting).await.is_err());
-        assert_eq!(rx.recv().await.unwrap().frame.payload, [0]);
-        assert!(timeout(Duration::from_secs(5), waiting).await.unwrap());
-        for value in 1..STREAM_QUEUE {
-            assert_eq!(rx.recv().await.unwrap().frame.payload, [value as u8]);
+        let file_reply = crate::file_protocol::rpc(1, true, 1, b"");
+        assert!(!rules.receive(&file_reply)); // FILE must pass this packet to its file handler.
+        first.send(same_rule, Kind::Data, b"a");
+        second.send(other_rule, Kind::Data, b"b");
+
+        timeout(Duration::from_secs(2), async {
+            assert_eq!(same_rule_client.read_u8().await.unwrap(), b'a');
+            assert_eq!(other_rule_client.read_u8().await.unwrap(), b'b');
+            assert_eq!(first.receive(Kind::Fin).await.stream, slow);
+            assert_eq!(slow_client.read(&mut [0]).await.unwrap(), 0);
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_stream_cannot_exhaust_the_shared_receive_budget() {
+        let rules = Arc::new(RuleTable::default());
+        let budget = Arc::new(Semaphore::new(INBOUND_BYTES));
+        let mut first = Mapping::on_rules(rules.clone(), 1, budget.clone()).await;
+        let mut second = Mapping::on_rules(rules, 2, budget.clone()).await;
+        let (mut slow_client, slow) = first.open().await;
+        slow_client.write_all(b"ready").await.unwrap();
+        assert_eq!(first.receive(Kind::Data).await.stream, slow);
+        let (mut client, stream) = second.open().await;
+
+        let payload = vec![0x5a; 256 * 1024];
+        let before = budget.available_permits();
+        for _ in 0..=STREAM_INBOUND_BYTES / payload.len() {
+            first.send(slow, Kind::Data, &payload);
         }
-        assert_eq!(rx.recv().await.unwrap().frame.payload, [255]);
-        assert!(ingress.failure.borrow().is_none());
+        assert_eq!(budget.available_permits(), before - STREAM_INBOUND_BYTES);
+        second.send(stream, Kind::Data, b"b");
+
+        timeout(Duration::from_secs(2), async {
+            assert_eq!(client.read_u8().await.unwrap(), b'b');
+            assert_eq!(first.receive(Kind::Fin).await.stream, slow);
+        }).await.unwrap();
+        assert_eq!(budget.available_permits(), INBOUND_BYTES);
     }
 }
