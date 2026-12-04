@@ -199,7 +199,7 @@ export class RemoteFiles {
       const file=this.output;const directory=this.outputDirectory;
       if(file===undefined||!directory||this.localOffset!==this.status.total||(await fileIo.stat(file)).size!==this.status.total){throw new Error('download_save_size_mismatch');}
       await fileIo.fsync(file);this.current(run);await fileIo.close(file);this.output=undefined;this.current(run);
-      const fingerprint=filesNative.finishTemporary(directory.fd,this.temporaryName,this.destinationName);
+      const fingerprint: string = filesNative.finishTemporary(directory.fd,this.temporaryName,this.destinationName);
       this.temporaryName='';
       await this.record(this.status,'complete',this.destinationFolder,fingerprint,this.destinationBranch);
       await this.command({op:'download_saved',generation:this.status.generation,task:this.status.task},run);

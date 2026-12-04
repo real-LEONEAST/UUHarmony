@@ -104,7 +104,10 @@ impl Shape {
                 bytes(6,&value,&mut out);
             }
         }
-        int(8,self.platform.into(),&mut out); bytes(9,device.as_bytes(),&mut out); int(10,if self.capture_type==1&&!multi {OWNED_DESKTOP_CONNECT_TYPE}else{2},&mut out);
+        int(8,self.platform.into(),&mut out); bytes(9,device.as_bytes(),&mut out);
+        let connect_type = if self.capture_type == crate::port_mapping::CAPTURE_TYPE
+            || (self.capture_type == 1 && !multi) { OWNED_DESKTOP_CONNECT_TYPE } else { 2 };
+        int(10,connect_type,&mut out);
         if self.capture_type==1 {
             let mut flags=Vec::new(); for [field,version] in &self.feature_flag { if *field!=8 {int((*field).into(),(*version).into(),&mut flags);} }
             if clipboard{int(8,3,&mut flags);}
@@ -191,7 +194,7 @@ pub fn offer_copy(sdp:&str)->String {
  if !sdp.contains("a=x-uuremote-quic") {if let Some(i)=sdp.find("a=group:BUNDLE"){sdp.insert_str(i,"a=x-uuremote-quic\r\n");}}
  if sdp.contains("a=max-message-size:"){return sdp}
  let eol=if sdp.contains("\r\n"){"\r\n"}else{"\n"};let mut out=String::new();
- for line in sdp.split_inclusive('\n'){out.push_str(line);if line.trim_end().starts_with("a=sctp-port:"){out.push_str("a=max-message-size:262144");out.push_str(eol);}}out
+ for line in sdp.split_inclusive('\n'){out.push_str(line);if line.trim_end().starts_with("a=sctp-port:"){out.push_str("a=max-message-size:524288");out.push_str(eol);}}out
 }
 #[cfg(test)]mod desktop_tests {
  use super::*;
@@ -207,7 +210,7 @@ pub fn offer_copy(sdp:&str)->String {
   assert_eq!(streamer["control_id"],header["app_control_id"]);assert_eq!(streamer["device_capability"]["ice_id"],"");assert_eq!(streamer["device_capability"]["video_codec_capability"][0]["video_codec"],1);
  }
  #[test]fn echo_and_video_request_are_correlated_protobuf(){assert_eq!(echo_request_seq(&echo_request(7)),Some(7));assert!(echo_matches(&echo_response(99,7),7));assert!(!echo_matches(&echo_response(99,7),99));let msg=request_video_track();let rpc=decode_wire(&msg).unwrap().into_iter().find_map(|f|match(f.number,f.value){(21,WireValue::Bytes(b))=>Some(b),_=>None}).unwrap();assert!(decode_wire(rpc).unwrap().iter().any(|f|matches!((f.number,&f.value),(15,WireValue::Bytes(b))if b.is_empty())));}
- #[test]fn sent_offer_uses_real_crlf_and_idempotent_attributes(){let s="v=0\r\na=group:BUNDLE 0 1 2\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=sctp-port:5000\r\n";let out=offer_copy(s);assert!(out.contains("a=x-uuremote-quic\r\na=group:BUNDLE"));assert!(out.contains("a=sctp-port:5000\r\na=max-message-size:262144\r\n"));assert!(!out.contains("\\r\\n"));assert_eq!(offer_copy(&out),out);}
+ #[test]fn sent_offer_uses_real_crlf_and_idempotent_attributes(){let s="v=0\r\na=group:BUNDLE 0 1 2\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=sctp-port:5000\r\n";let out=offer_copy(s);assert!(out.contains("a=x-uuremote-quic\r\na=group:BUNDLE"));assert!(out.contains("a=sctp-port:5000\r\na=max-message-size:524288\r\n"));assert!(!out.contains("\\r\\n"));assert_eq!(offer_copy(&out),out);}
 }
 pub(crate) const CLIENT_VERSION: &str = "4.48.4";
 pub fn desktop_shape()->Shape {

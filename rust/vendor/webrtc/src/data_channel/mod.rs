@@ -28,11 +28,8 @@ use crate::sctp_transport::RTCSctpTransport;
 use crate::stats::stats_collector::StatsCollector;
 use crate::stats::{DataChannelStats, StatsReportType};
 
-/// message size limit for Chromium
-// uu-remote-linux patch: receive messages up to the advertised a=max-message-size (libwebrtc's
-// 262144 default). The upstream u16::MAX buffer breaks the channel on larger messages, and the
-// official viewer sends port-mapping frames bigger than 64 KB.
-const DATA_CHANNEL_BUFFER_SIZE: usize = 262_144;
+// Local receive capacity advertised by UUHarmony. This does not increase a peer's send/receive limits.
+const DATA_CHANNEL_BUFFER_SIZE: usize = 512 * 1024;
 
 pub type OnMessageHdlrFn = Box<
     dyn (FnMut(DataChannelMessage) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>)

@@ -91,6 +91,8 @@ impl Core {
     }
     pub(super) fn suspend_auth(&mut self) -> Value {
         self.interrupt_device_removal();
+        // A backgrounded SMS attempt drops its phone number and any in-flight step.
+        self.sms_abandon();
         self.pending = None;
         self.suspended = true;
         if !self.expire_qr_at(now_ms()) && self.qr_live_at(now_ms()) {

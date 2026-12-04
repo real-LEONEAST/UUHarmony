@@ -5,6 +5,7 @@
     "pages/RemoteDesktop",
     "pages/Terminal",
     "pages/TerminalHub",
+    "pages/PortMapping",
     "pages/PcShare",
     "pages/Assistance",
     "pages/FileTransfer",

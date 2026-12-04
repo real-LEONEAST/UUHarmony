@@ -176,7 +176,7 @@ export class MultiVideoClient {
         if (this.slots.has(slot) || !surface) {
             throw new Error('renderer_slot_unavailable');
         }
-        const generation = reserveVideoSlot(slot);
+        const generation: number = reserveVideoSlot(slot);
         if (generation <= 0) {
             throw new Error('renderer_reservation_failed');
         }

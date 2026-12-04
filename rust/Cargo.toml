@@ -29,6 +29,9 @@ webrtc = "=0.10.1"
 x509-parser = "=0.15.1"
 tokio = { version = "=1.53.2", features = ["full"] }
 
+[dev-dependencies]
+tokio = { version = "=1.53.2", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
 [patch.crates-io]
 webrtc = { path = "vendor/webrtc" }
 webrtc-ice = { path = "vendor/webrtc-ice" }
