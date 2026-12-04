@@ -294,7 +294,15 @@ struct Devices {
   private moreIcon(tool:string):Resource{return tool==='files'?$r('app.media.device_files'):tool==='watch'?$r('app.media.device_eye'):$r('app.media.device_grid');}
   private clearNotice():void{if(this.lockNoticeTimer>=0){clearTimeout(this.lockNoticeTimer);this.lockNoticeTimer=-1;}this.message='';}
   private showResult(result:string):void{this.clearNotice();const notice=lockResultNotice(result);if(notice){this.message=notice;const key=this.selectedKey;this.lockNoticeTimer=setTimeout(()=>{if(this.selectedKey===key){this.message='';}this.lockNoticeTimer=-1;},3500);}else{this.message=result;}}
-  private action(card:DeviceCard,tool:string):void{this.clearNotice();if(tool==='terminal'&&card.platformLabel==='Windows'){this.openTerminalHub(card);}else if(tool==='more'){this.more(card);}else if(tool==='files'){this.openFiles(card);}else if(tool==='watch'){this.connect(card,'watch');}else if(tool==='lock_now'){this.requestDetailSession(card,true);}else if(tool!=='wake'){this.connect(card,tool);}}
+  private action(card:DeviceCard,tool:string):void{this.clearNotice();if(tool==='terminal'&&card.platformLabel==='Windows'){this.openTerminalHub(card);}else if(tool==='port_mapping'){this.openPortMapping(card);}else if(tool==='more'){this.more(card);}else if(tool==='files'){this.openFiles(card);}else if(tool==='watch'){this.connect(card,'watch');}else if(tool==='lock_now'){this.requestDetailSession(card,true);}else if(tool!=='wake'){this.connect(card,tool);}}
+  private async openPortMapping(card:DeviceCard):Promise<void>{
+    if(!this.visible||!pcHost.supported||!this.ready(card)||card.platformLabel!=='Windows'){return;}
+    this.navigating=true;
+    try{
+      await this.getUIContext().getRouter().pushUrl({url:'pages/PortMapping',params:{deviceKey:card.key,deviceName:card.name}});
+    }catch(_){this.message='暂时无法打开端口映射。';}
+    finally{this.navigating=false;}
+  }
   private async openTerminalHub(card:DeviceCard):Promise<void>{
     if(!this.visible||this.navigating||this.confirming||this.sharing||session.busy||session.isClosing||!this.view.loggedIn){return;}
     this.closeDetailSession();this.navigating=true;
@@ -472,6 +480,9 @@ struct Devices {
         this.actionRow(card,$r('app.media.device_files'),'文件传输','','files')
         this.actionRow(card,$r('app.media.device_eye'),'观看模式','','watch')
         this.actionRow(card,$r('app.media.device_grid'),'终端',card.platformLabel==='Windows'?'普通终端、Codex':'','terminal')
+        if(pcHost.supported&&card.platformLabel==='Windows'&&!card.current){
+          this.actionRow(card,$r('app.media.device_grid'),'端口映射','','port_mapping')
+        }
         this.actionRow(card,$r('app.media.device_grid'),'更多','','more')
         if(card.category==='computer'&&card.platformLabel==='Windows'){PinnedApplications({deviceKey:card.key,deviceName:card.name,ready:this.ready(card),launch:(id:string,name:string)=>this.connect(card,'app-'+id,name)})}
         if(!card.connectable){UiSecondaryButton({label:'刷新设备状态',onAction:()=>this.refresh()})}

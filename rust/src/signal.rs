@@ -11,7 +11,7 @@ pub struct SignalCore {
  offer_delay:u64,ack_at:u64,offer_elapsed:u64,pending_peer:Option<Value>,
  text_frames:u64,binary_headers:u64,unknown_frames:u64,events:u64,unknown_events:u64,unknown_soac:u64,
  binary:Option<Binary>,early:VecDeque<Value>,
- opened:bool,connected:bool,ack:bool,app_match:bool,ice_changed:bool,remote_differs:bool,
+ opened:bool,connected:bool,ack:bool,app_match:bool,ice_changed:bool,remote_differs:bool,mapping_disconnect_pending:bool,
  pings:u64,attachments:u64,answers:u64,remote_candidates:u64,offers:u64,local_candidates:u64,ignored:u64,
 }
 struct Binary { ack:Option<u64>,value:Value,count:usize,parts:Vec<String>,bytes:usize }
@@ -24,7 +24,18 @@ impl SignalCore {
  fn view(&self)->Value{json!({"state":self.state,"message":self.message,"engineOpen":self.opened,"socketConnected":self.connected,"controlAck":self.ack,"appControlIdMatches":self.app_match,"serverIceReassigned":self.ice_changed,"remoteClientDiffersFromLocal":self.remote_differs,"pings":self.pings,"attachments":self.attachments,"answers":self.answers,"remoteCandidates":self.remote_candidates,"offers":self.offers,"localCandidates":self.local_candidates,"ignoredRoutesOrAcks":self.ignored,"offerDelayMs":self.offer_delay,"offerElapsedMs":self.offer_elapsed,"textFrames":self.text_frames,"binaryHeaders":self.binary_headers,"unknownFrames":self.unknown_frames,"events":self.events,"unknownEvents":self.unknown_events,"unknownSoac":self.unknown_soac})}
  fn reply(&self,actions:Vec<Value>)->Value{json!({"signal":self.view(),"actions":actions})}
  fn wipe(&mut self){for s in [&mut self.app,&mut self.ice,&mut self.proposed,&mut self.remote,&mut self.local,&mut self.device]{s.zeroize();}self.shape=None;self.binary=None;self.pending_peer=None;self.early.clear();}
- fn end(&mut self,state:&str,reason:&str)->Value{let active=self.active();self.state=state.into();self.message=reason.into();self.wipe();self.reply(if active{vec![text("41".into()),json!({"kind":"close"})]}else{vec![]})}
+ fn end(&mut self,state:&str,reason:&str)->Value{
+  let active=self.active();
+  self.state=state.into();self.message=reason.into();self.wipe();
+  let close=json!({"kind":"close"});
+  if active && self.capture_type==crate::port_mapping::CAPTURE_TYPE && state!="cancelled" {
+   // Give session cancellation a chance to confirm the room clear before sending 41.
+   self.mapping_disconnect_pending=true;
+   return self.reply(vec![close]);
+  }
+  let pending=std::mem::take(&mut self.mapping_disconnect_pending);
+  self.reply(if active||pending{vec![text("41".into()),close]}else{vec![]})
+ }
  fn fail(&mut self,s:&str)->Value{self.end("failed",s)}
  pub(crate) fn active(&self)->bool{matches!(self.state.as_str(),"engine_wait"|"socket_wait"|"control_wait"|"offer_wait"|"ready")}
  pub fn start(&mut self,room:Value,client:&str,device:&str,now_ms:u64)->Value{
@@ -33,11 +44,17 @@ impl SignalCore {
   let allowed=url.starts_with("wss://")||url=="ws://127.0.0.1:18763";
   if !allowed||url.len()>4096||url.chars().any(char::is_control)||url.contains('@')||url.contains('?')||url.contains('#')||token.is_empty()||token.len()>8192||token.chars().any(char::is_control)||device.len()>1024{return self.fail("invalid_room_transport")}
   let (Ok(app),Ok(ice))=(random_id(true),random_id(false))else{return self.fail("secure_random_failed")};
-  self.multi_video=room["multi_video"]==true;self.capture_type=match room["capture_type"].as_u64(){Some(5)=>5,Some(7)=>7,Some(8)=>8,_=>1};
+  self.multi_video=room["multi_video"]==true;self.capture_type=match room["capture_type"].as_u64(){Some(5)=>5,Some(7)=>7,Some(8)=>8,Some(9)=>crate::port_mapping::CAPTURE_TYPE,_=>1};
   let mut shape=crate::wire::desktop_shape();
   let Some(client_type)=room["client_type"].as_u64().filter(|v|[2,3].contains(v)) else{return self.fail("local_device_type_unknown")};
   shape.platform=client_type as u32;
   if let Some(a)=room["decoder_envelope"].as_array().filter(|a|a.len()==5){let(Some(w),Some(h),Some(codec))=(a[0].as_u64().filter(|n|(2..=8192).contains(n)),a[1].as_u64().filter(|n|(2..=8192).contains(n)),a[2].as_u64().filter(|n|[1,2].contains(n)))else{return self.fail("primary_decoder_not_ready")};if codec==2&&a[3].as_u64().and_then(|n|u32::try_from(n).ok()).and_then(crate::nal_policy::hevc_fmtp).is_none(){return self.fail("hevc_level_unverified")}let Some(fps)=a[4].as_u64().filter(|n|(1..=60).contains(n))else{return self.fail("primary_decoder_not_ready")};shape.decoders=vec![crate::wire::Decoder{fps:fps as u32,codec:codec as u32,width:w as u32,height:h as u32,chroma:1}];shape.codecs=vec![crate::wire::Codec{video_codec:codec as u32,chroma_sampling:1,codec_impl:if codec==1{Some(34)}else{None},bit_depth:8,width:w as u32,height:h as u32}];}else if self.multi_video{return self.fail("primary_decoder_not_ready")}
+  if self.capture_type == crate::port_mapping::CAPTURE_TYPE {
+   shape.decoders.clear();
+   shape.display_modes.clear();
+   shape.displays.clear();
+   shape.codecs.clear();
+  }
   self.shape=Some(shape);
   self.offer_delay=room["offer_delay_ms"].as_u64().unwrap_or(0).min(3000);
   self.app=app;self.ice=ice.clone();self.proposed=ice;self.local=client.into();self.device=device.into();self.timeout=room["ws_connect_timeout_ms"].as_u64().unwrap_or(12000).clamp(1000,12000);self.ping_window=45000;self.state="engine_wait".into();self.message="waiting_for_engine_open".into();
@@ -147,7 +164,41 @@ impl Drop for SignalCore{fn drop(&mut self){self.wipe()}}
  }
  #[test]fn hevc_room_advertises_only_started_codec(){let mut s=SignalCore::default();let room=json!({"client_type":3,"token":"synthetic","signaling_list":["ws://127.0.0.1:18763"],"multi_video":true,"decoder_envelope":[1600,2560,2,180,60]});s.start(room,"local","device",100);s.call(json!({"op":"signal_text","text":"0{\"sid\":\"s\",\"pingInterval\":4000,\"pingTimeout\":3000}"}));let r=s.call(json!({"op":"signal_text","text":"40"}));let sent=B64.decode(r["actions"][1]["base64"].as_str().unwrap()).unwrap();let cap=crate::file_protocol::blob(&sent[1..],4).unwrap();assert_eq!(crate::file_protocol::uint(cap,1),60);assert_eq!(crate::file_protocol::uint(cap,2),2);assert_eq!(crate::file_protocol::uint(cap,3),1600);assert_eq!(crate::file_protocol::uint(cap,4),2560);let control:Value=serde_json::from_str(r["actions"][0]["text"].as_str().unwrap().strip_prefix("451-11").unwrap()).unwrap();let streamer:Value=serde_json::from_str(control[1]["streamer_data"].as_str().unwrap()).unwrap();let list=streamer["device_capability"]["video_codec_capability"].as_array().unwrap();assert_eq!(list.len(),1);assert_eq!(list[0]["video_codec"],2);assert_eq!(list[0]["chroma_sampling"],1);assert!(list[0].get("codec_impl").is_none());}
  #[test]fn multi_handshake_uses_one_validated_decoder_snapshot(){let mut s=SignalCore::default();let room=json!({"client_type":3,"token":"synthetic","signaling_list":["ws://127.0.0.1:18763"],"multi_video":true,"decoder_envelope":[2560,2560,1,51,30]});s.start(room,"local","device",100);s.call(json!({"op":"signal_text","text":"0{\"sid\":\"s\",\"pingInterval\":4000,\"pingTimeout\":3000}"}));let r=s.call(json!({"op":"signal_text","text":"40"}));let sent=B64.decode(r["actions"][1]["base64"].as_str().unwrap()).unwrap();let cap=crate::file_protocol::blob(&sent[1..],4).unwrap();assert_eq!(crate::file_protocol::uint(cap,3),2560);assert_eq!(crate::file_protocol::uint(cap,4),2560);let control:Value=serde_json::from_str(r["actions"][0]["text"].as_str().unwrap().strip_prefix("451-11").unwrap()).unwrap();let streamer:Value=serde_json::from_str(control[1]["streamer_data"].as_str().unwrap()).unwrap();assert_eq!(streamer["device_capability"]["video_codec_capability"][0]["width"],2560);assert_eq!(streamer["device_capability"]["video_codec_capability"][0]["height"],2560);s.call(json!({"op":"signal_cancel"}));assert!(s.shape.is_none());}
- #[test]fn data_modes_send_official_capture_types_in_control_attachment(){for capture in [5,7,8]{let mut s=SignalCore::default();s.start(json!({"client_type":3,"token":"synthetic","signaling_list":["ws://127.0.0.1:18763"],"capture_type":capture}),"synthetic-local","synthetic-device",100);s.call(json!({"op":"signal_text","text":"0{\"sid\":\"s\",\"pingInterval\":4000,\"pingTimeout\":3000}"}));let r=s.call(json!({"op":"signal_text","text":"40{\"sid\":\"socket\"}"}));let sent=B64.decode(r["actions"][1]["base64"].as_str().unwrap()).unwrap();assert_eq!(sent[0],4);assert_eq!(crate::file_protocol::uint(&sent[1..],1),capture);assert!(crate::file_protocol::blob(&sent[1..],11).is_none());if capture==7{assert!(crate::file_protocol::blob(&sent[1..],3).is_none());}}}
+ #[test]
+ fn data_modes_send_official_capture_types_in_control_attachment() {
+  for capture in [5, 7, 8, 9] {
+   let mut s = SignalCore::default();
+   s.start(json!({"client_type":3,"token":"synthetic","signaling_list":["ws://127.0.0.1:18763"],"capture_type":capture}),
+    "synthetic-local", "synthetic-device", 100);
+   s.call(json!({"op":"signal_text","text":"0{\"sid\":\"s\",\"pingInterval\":4000,\"pingTimeout\":3000}"}));
+   let r = s.call(json!({"op":"signal_text","text":"40{\"sid\":\"socket\"}"}));
+   let sent = B64.decode(r["actions"][1]["base64"].as_str().unwrap()).unwrap();
+   assert_eq!(sent[0], 4);
+   let options = &sent[1..];
+   assert_eq!(crate::file_protocol::uint(options, 1), capture);
+   assert!(crate::file_protocol::blob(options, 11).is_none());
+   if capture == 7 || capture == 9 {
+    assert!(crate::file_protocol::blob(options, 3).is_none());
+   }
+   if capture == 9 {
+    assert!(crate::file_protocol::blob(options, 4).is_none());
+   }
+   assert_eq!(crate::file_protocol::uint(options, 10), if capture == 9 { 1 } else { 2 });
+  }
+ }
+
+ #[test]
+ fn standalone_mapping_signal_timeout_defers_disconnect_until_session_cancel() {
+  let mut s=SignalCore::default();
+  s.start(json!({"client_type":3,"token":"synthetic","signaling_list":["wss://synthetic.invalid"],
+   "capture_type":crate::port_mapping::CAPTURE_TYPE}),"local","device",100);
+  let timed_out=s.call(json!({"op":"signal_tick","nowMs":12100}));
+  assert_eq!(timed_out["signal"]["state"],"timed_out");
+  assert_eq!(timed_out["actions"],json!([{"kind":"close"}]));
+  let cancelled=s.call(json!({"op":"signal_cancel"}));
+  assert_eq!(cancelled["actions"][0]["text"],"41");
+  assert_eq!(s.call(json!({"op":"signal_cancel"}))["actions"],json!([]));
+ }
 
  fn start()->SignalCore{let mut s=SignalCore::default();s.start(json!({"client_type":3,"token":"synthetic","signaling_list":["ws://127.0.0.1:18763"],"offer_delay_ms":0}),"synthetic-local","synthetic-device",100);s}
  fn connected()->SignalCore{let mut s=start();assert_eq!(s.call(json!({"op":"signal_text","text":"0{\"sid\":\"s\",\"pingInterval\":4000,\"pingTimeout\":3000}"}))["actions"][0]["text"],"40");let r=s.call(json!({"op":"signal_text","text":"40{\"sid\":\"socket\"}"}));assert!(r["actions"][0]["text"].as_str().unwrap().starts_with("451-11["));let sent=B64.decode(r["actions"][1]["base64"].as_str().unwrap()).unwrap();assert_eq!(sent[0],4);assert_eq!(&sent[1..],options("synthetic-device"));s}

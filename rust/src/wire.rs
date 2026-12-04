@@ -104,7 +104,10 @@ impl Shape {
                 bytes(6,&value,&mut out);
             }
         }
-        int(8,self.platform.into(),&mut out); bytes(9,device.as_bytes(),&mut out); int(10,if self.capture_type==1&&!multi {OWNED_DESKTOP_CONNECT_TYPE}else{2},&mut out);
+        int(8,self.platform.into(),&mut out); bytes(9,device.as_bytes(),&mut out);
+        let connect_type = if self.capture_type == crate::port_mapping::CAPTURE_TYPE
+            || (self.capture_type == 1 && !multi) { OWNED_DESKTOP_CONNECT_TYPE } else { 2 };
+        int(10,connect_type,&mut out);
         if self.capture_type==1 {
             let mut flags=Vec::new(); for [field,version] in &self.feature_flag { if *field!=8 {int((*field).into(),(*version).into(),&mut flags);} }
             if clipboard{int(8,3,&mut flags);}

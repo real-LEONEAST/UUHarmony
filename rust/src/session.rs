@@ -1,8 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::*;
+use crate::port_mapping::{BoundMapping, Config as PortMappingConfig, CAPTURE_TYPE as PORT_MAPPING};
 use crate::signal::SignalCore;
 #[derive(Default)]
-struct Lab { client_type:Option<u32>,multi_video:bool,decoder_envelope:Option<(u32,u32,u32,u32,u32)>,capture_type:u32, signal:SignalCore, desktop:crate::unlock_binding::BoundDesktop, targets:Vec<Value>, selected:Option<String>, offline:bool, offer_delay:u64, assist_fallback:bool, assist_v2:bool, leave:Option<RoomLeave> }
+struct Lab { client_type:Option<u32>,multi_video:bool,decoder_envelope:Option<(u32,u32,u32,u32,u32)>,capture_type:u32, signal:SignalCore, desktop:crate::unlock_binding::BoundDesktop, targets:Vec<Value>, selected:Option<String>, offline:bool, offer_delay:u64, assist_fallback:bool, assist_v2:bool, leave:Option<RoomLeave>, port_mapping:Option<BoundMapping>, borrowed_mapping:bool }
+impl Lab {
+ fn stop_port_mapping(&mut self) -> Value {
+  self.port_mapping = None;
+  let borrowed = std::mem::take(&mut self.borrowed_mapping);
+  if self.capture_type == PORT_MAPPING || borrowed {
+   return crate::peer::call(json!({"op":"peer_port_mapping_stop"}));
+  }
+  json!({"stopped":true})
+ }
+
+ fn prepare_session_close(&mut self) {
+  if self.capture_type == PORT_MAPPING {
+   // Release any reserved listener. The peer stops active forwarding after room clear.
+   self.port_mapping = None;
+  } else {
+   self.stop_port_mapping();
+  }
+ }
+}
 fn session_client_type(c:&Core)->Result<u32,&'static str>{match c.local_kind(){Some("mobile")=>Ok(2),Some("pc")=>Ok(3),_=>Err("local_device_type_unknown")}}
 fn decoder_envelope(v:&Value,multi:bool)->Result<(u32,u32,u32,u32,u32),&'static str>{
  #[cfg(target_env="ohos")] {
@@ -51,6 +71,17 @@ fn harmony_host(dev:&Value)->bool {
         os.eq_ignore_ascii_case("HarmonyOS") || os.to_ascii_lowercase().starts_with("harmonyos ")
     })
 }
+fn bind_port_mapping(c: &Core, dev: &Value, options: &Value) -> Result<BoundMapping, Value> {
+ if session_client_type(c) != Ok(3) || c.suspended || harmony_host(dev) {
+  return Err(err("port_mapping_requires_pc_and_windows"));
+ }
+ let config = PortMappingConfig::parse(options).map_err(err)?;
+ config.bind().map_err(|error| {
+  let mut reply = err(&error.to_string());
+  reply["osError"] = json!(error.source.raw_os_error());
+  reply
+ })
+}
 fn segment(s:&str)->String{s.bytes().map(|b|if b.is_ascii_alphanumeric()||b"-._~".contains(&b){(b as char).to_string()}else{format!("%{b:02X}")}).collect()}
 fn join_data(status:u64,b:&Value)->Result<Value,&'static str>{
  if b["code"]==2002{return Err("remote_session_busy")}
@@ -68,6 +99,14 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
     match op {
       "peer_start" => {
         let mut l=lab().lock().unwrap();
+        if l.capture_type == PORT_MAPPING {
+          if !c.logged() || !l.signal.active() { return err("port_mapping_room_required"); }
+          let Some(mapping) = l.port_mapping.take() else { return err("port_mapping_listener_required"); };
+          #[cfg(target_env="ohos")]
+          return crate::peer::start_mapping(v, mapping);
+          #[cfg(not(target_env="ohos"))]
+          { drop(mapping); return err("port_mapping_peer_unavailable"); }
+        }
         if v["filesOnly"]!=true&&v["catalogOnly"]!=true&&v["lockOnly"]!=true&&v["terminalOnly"]!=true&&l.decoder_envelope.is_none(){return err("primary_decoder_not_ready")}
         l.desktop.peer_start(&v["config"]);
         let mut request=v;
@@ -95,11 +134,33 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
  }
  let mut l=lab().lock().unwrap();
  if op.starts_with("signal_"){
+    let was_active = l.signal.active();
     let result=l.signal.call(v);
-    if l.signal.active(){l.desktop.observe_signal(&result)}else{l.desktop=Default::default()}
+    if l.signal.active(){l.desktop.observe_signal(&result)}else{l.desktop=Default::default();if was_active{l.prepare_session_close();}}
     return result
  }
  match op {
+  "port_mapping_start"=>{
+   if v["confirmed"]!=true || !c.logged() || !l.signal.active() || l.capture_type!=1 {
+    return err("port_mapping_desktop_required");
+   }
+   let Some(room)=l.leave.as_ref().filter(|room|room.accepted && room.owner==c.account.user_id && room.client==c.id.client_id)
+    else{return err("port_mapping_desktop_required")};
+   let Some(dev)=l.targets.iter().find(|dev|v["deviceKey"].is_string() && dev["key"]==v["deviceKey"] &&
+       dev["device_id"].as_str()==Some(&room.device) && dev["platform"]==1)
+    else{return err("port_mapping_device_mismatch")};
+   if l.borrowed_mapping { return err("port_mapping_already_active"); }
+   let bound=match bind_port_mapping(c,dev,&v["portMapping"]){Ok(bound)=>bound,Err(reply)=>return reply};
+   #[cfg(target_env="ohos")]
+   {
+    let result=crate::peer::attach_mapping(bound);
+    l.borrowed_mapping=result["portMapping"].is_object();
+    result
+   }
+   #[cfg(not(target_env="ohos"))]
+   { drop(bound); err("port_mapping_peer_unavailable") }
+  },
+  "port_mapping_stop"=>l.stop_port_mapping(),
   "privacy_wallpaper_request"=>{
    // The one-use selection is consumed by join; use the authenticated active
    // desktop binding for settings made after the connection has been opened.
@@ -143,10 +204,13 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
    let mut r=c.request("assist_join",path,Some(json!({"connect_id":id,"connect_code":code})));r["request"]["timeoutMs"]=json!(12000);r
   },
   "join"=>{
+   let mapping = v.get("portMapping");
+   let tool_roles = ["filesOnly","catalogOnly","lockOnly","terminalOnly"].iter().filter(|k|v[**k]==true).count();
+   let data_only = tool_roles > 0 || mapping.is_some();
    // Data-only entry points have no desktop Surface or viewer display yet.
-   if v["filesOnly"]!=true&&v["catalogOnly"]!=true&&v["lockOnly"]!=true&&v["terminalOnly"]!=true&&v.get("viewerWidth").is_some(){if let Err(e)=crate::wire::local_display(v["viewerWidth"].as_u64().unwrap_or(0),v["viewerHeight"].as_u64().unwrap_or(0),v["viewerRefresh"].as_u64().unwrap_or(0)){return err(e)}}
+   if !data_only&&v.get("viewerWidth").is_some(){if let Err(e)=crate::wire::local_display(v["viewerWidth"].as_u64().unwrap_or(0),v["viewerHeight"].as_u64().unwrap_or(0),v["viewerRefresh"].as_u64().unwrap_or(0)){return err(e)}}
    if v["confirmed"]!=true{return err("explicit_device_confirmation_required")}
-   if ["filesOnly","catalogOnly","lockOnly","terminalOnly"].iter().filter(|k|v[**k]==true).count()>1{return err("conflicting_session_roles")}
+   if tool_roles + usize::from(mapping.is_some()) > 1 || (mapping.is_some() && v["multiVideo"]==true){return err("conflicting_session_roles")}
    if !c.logged(){return err("authentication_required")}
    if let Some((_,kind))=&c.pending{return err(if kind=="join"||kind=="assist_join"{"join_request_pending"}else{"auth_busy"})}
    if l.signal.active(){return err("session_already_active")}
@@ -155,15 +219,22 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
    if v["deviceKey"].as_str()!=Some(key){return err("selection_confirmation_mismatch")}
    let Some(dev)=l.targets.iter().find(|d|d["key"]==key&&allowed(d,&c.id.device_id,&c.id.previous_mobile_device_id))else{return err("device_no_longer_online")};
    let client_type=match session_client_type(c){Ok(t)=>t,Err(e)=>return err(e)};
-   let multi=v["multiVideo"]==true&&v["filesOnly"]!=true&&v["lockOnly"]!=true&&v["terminalOnly"]!=true&&v["catalogOnly"]!=true;
-   let decoder=if v["filesOnly"]!=true&&v["lockOnly"]!=true&&v["terminalOnly"]!=true&&v["catalogOnly"]!=true{match decoder_envelope(&v,multi){Ok(d)=>Some(d),Err(e)=>return err(e)}}else{None};
+   let multi=v["multiVideo"]==true&&!data_only;
+   let decoder=if !data_only{match decoder_envelope(&v,multi){Ok(d)=>Some(d),Err(e)=>return err(e)}}else{None};
+   let port_mapping = if let Some(options) = mapping {
+    match bind_port_mapping(c, dev, options) {
+     Ok(bound) => Some(bound),
+     Err(reply) => return reply,
+    }
+   } else { None };
    let path=format!("/api/v1/room/join/by_device/{}",segment(dev["device_id"].as_str().unwrap()));
    let leave=RoomLeave{device:dev["device_id"].as_str().unwrap().into(),client:c.id.client_id.clone(),owner:c.account.user_id.clone(),accepted:false,participant:None};
-   l.desktop=if v["watch"]==false && v["filesOnly"]!=true && v["catalogOnly"]!=true && v["lockOnly"]!=true&&v["terminalOnly"]!=true {
+   l.desktop=if v["watch"]==false && !data_only {
      crate::unlock_binding::BoundDesktop::for_device(c,key)
    }else{Default::default()};
    l.leave=Some(leave);
-   l.client_type=Some(client_type);l.multi_video=multi;l.decoder_envelope=decoder;l.capture_type=if v["filesOnly"]==true||v["lockOnly"]==true{5}else if v["catalogOnly"]==true{7}else if v["terminalOnly"]==true{8}else{1};
+   l.capture_type=if port_mapping.is_some(){PORT_MAPPING}else if v["filesOnly"]==true||v["lockOnly"]==true{5}else if v["catalogOnly"]==true{7}else if v["terminalOnly"]==true{8}else{1};
+   l.port_mapping=port_mapping;l.client_type=Some(client_type);l.multi_video=multi;l.decoder_envelope=decoder;
    l.offer_delay=v["offerDelayMs"].as_u64().unwrap_or(0).min(3000);
    l.selected=None;let mut r=c.request("join",&path,Some(json!({"force_join":false})));r["request"]["timeoutMs"]=json!(12000);r
   },
@@ -173,10 +244,29 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
    if kind=="assist_join"&&l.assist_v2&&matches!(v["httpStatus"].as_u64(),Some(404|405)){c.pending=None;l.client_type=None;l.assist_fallback=true;return json!({"assistFallback":true})}
    c.pending=None;c.last_http=v["httpStatus"].as_i64().unwrap_or(0);
    let b=serde_json::from_str::<Value>(v["body"].as_str().filter(|s|s.len()<=1048576).unwrap_or("")).unwrap_or(Value::Null);c.last_code=b["code"].as_i64().unwrap_or(-1);
-   if c.last_code==1120||c.last_http==401{l.client_type=None;l.leave=None;c.account=Account::default();l.targets.clear();return err("authentication_expired")}
-   match join_data(c.last_http as u64,&b){Ok(mut room)=>{if let Some(leave)=l.leave.as_mut(){leave.accepted=true;}room["client_type"]=json!(l.client_type.take());room["multi_video"]=json!(l.multi_video);room["decoder_envelope"]=json!(l.decoder_envelope);room["offer_delay_ms"]=json!(l.offer_delay);room["capture_type"]=json!(if l.capture_type==0{1}else{l.capture_type});let mut out=l.signal.start(room,&c.id.client_id,&c.id.device_id,now(&v));out["joinHttp"]=json!(c.last_http);out["joinCode"]=json!(c.last_code);out["joinPassed"]=json!(true);out},Err(e)=>{l.client_type=None;l.leave=None;l.decoder_envelope=None;let mut out=err(e);out["joinHttp"]=json!(c.last_http);out["joinCode"]=json!(c.last_code);out}}
+   if c.last_code==1120||c.last_http==401{l.stop_port_mapping();l.client_type=None;l.leave=None;c.account=Account::default();l.targets.clear();return err("authentication_expired")}
+   match join_data(c.last_http as u64,&b){
+    Ok(mut room)=>{
+     if let Some(leave)=l.leave.as_mut(){leave.accepted=true;}
+     room["client_type"]=json!(l.client_type.take());
+     room["multi_video"]=json!(l.multi_video);
+     room["decoder_envelope"]=json!(l.decoder_envelope);
+     room["offer_delay_ms"]=json!(l.offer_delay);
+     room["capture_type"]=json!(if l.capture_type==0{1}else{l.capture_type});
+     let mut out=l.signal.start(room,&c.id.client_id,&c.id.device_id,now(&v));
+     if l.capture_type==PORT_MAPPING&&!l.signal.active(){
+      l.port_mapping=None;
+      out["error"]=out["signal"]["message"].clone();
+     }
+     out["joinHttp"]=json!(c.last_http);out["joinCode"]=json!(c.last_code);out["joinPassed"]=json!(true);out
+    },
+    Err(e)=>{
+     l.port_mapping=None;l.client_type=None;l.leave=None;l.decoder_envelope=None;
+     let mut out=err(e);out["joinHttp"]=json!(c.last_http);out["joinCode"]=json!(c.last_code);out
+    }
+   }
   },
-  "session_cancel"=>{l.client_type=None;l.desktop=Default::default();l.decoder_envelope=None;let leave=l.leave.take().and_then(|room|room.request(c));if c.pending.as_ref().is_some_and(|(_,k)|["join","assist_join"].contains(&k.as_str())){c.pending=None;}l.assist_fallback=false;l.selected=None;let mut result=l.signal.call(json!({"op":"signal_cancel"}));if let Some(request)=leave{result["leaveRequest"]=request;c.devices_refresh_failed=true;}result},
+  "session_cancel"=>{l.prepare_session_close();l.client_type=None;l.desktop=Default::default();l.decoder_envelope=None;let leave=l.leave.take().and_then(|room|room.request(c));if c.pending.as_ref().is_some_and(|(_,k)|["join","assist_join"].contains(&k.as_str())){c.pending=None;}l.assist_fallback=false;l.selected=None;let mut result=l.signal.call(json!({"op":"signal_cancel"}));if let Some(request)=leave{result["leaveRequest"]=request;c.devices_refresh_failed=true;}result},
   "response"=>{
    let devices=c.pending.as_ref().is_some_and(|(id,k)|k=="devices"&&Some(*id)==v["id"].as_u64());
    let incoming=if devices{v["body"].as_str().filter(|s|s.len()<=1048576).and_then(|s|serde_json::from_str::<Value>(s).ok()).and_then(|b|b["data"]["my_binded_devices"].as_array().filter(|a|a.len()<=512).cloned()).unwrap_or_default()}else{Vec::new()};
@@ -190,9 +280,9 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
     }).collect();
     if !l.selected.as_ref().is_some_and(|key|l.targets.iter().any(|d|d["key"]==key.as_str()&&allowed(d,&c.id.device_id,&c.id.previous_mobile_device_id))){l.selected=None;}
    } else if devices { l.selected=None; }
-   if !c.logged(){l.leave=None;l.desktop=Default::default();l.targets.clear();l.selected=None;}r
+   if !c.logged(){l.stop_port_mapping();l.leave=None;l.desktop=Default::default();l.targets.clear();l.selected=None;}r
   },
-  "logout"=>{l.leave=None;l.desktop=Default::default();l.targets.clear();l.selected=None;c.call(v)},
+  "logout"=>{l.stop_port_mapping();l.leave=None;l.desktop=Default::default();l.targets.clear();l.selected=None;c.call(v)},
   _=>c.call(v)
  }
 }
@@ -292,6 +382,86 @@ pub fn cleanup(){let _=crate::peer::call(json!({"op":"peer_close"}));let mut l=l
  fn core()->Core{let mut c=Core::default();c.accept_device_profile(&json!({"name":"synthetic","deviceType":"pc"}));c.id.client_id="synthetic-install".into();c.id.device_id="synthetic-viewer".into();c.account=Account{token:"synthetic-token".into(),csrf:"synthetic-csrf".into(),user_id:"synthetic-user".into()};c}
  fn select(c:&mut Core,key:&str){assert_eq!(dispatch(c,json!({"op":"select_device","deviceKey":key}))["selectionValid"],true);}
  fn join(c:&mut Core,key:&str)->Value{dispatch(c,json!({"op":"join","deviceKey":key,"confirmed":true}))}
+ #[test]
+ fn standalone_mapping_binds_before_join_and_clears_only_its_own_room_on_cancel() {
+  use std::net::{Ipv4Addr, TcpListener};
+  let _scenario = TEST_LAB_SCENARIO.lock().unwrap_or_else(|e| e.into_inner());
+  *lab().lock().unwrap() = Lab::default();
+  let mut c = core();
+  let key = refresh(&mut c);
+  select(&mut c, &key);
+  let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+  let addr = occupied.local_addr().unwrap();
+  let request = json!({
+   "op":"join","deviceKey":key,"confirmed":true,"viewerWidth":0,
+   "portMapping":{"localPort":addr.port()}
+  });
+  let blocked = dispatch(&mut c, request.clone());
+  assert!(blocked["error"].as_str().unwrap().starts_with(&format!("bind {addr}: ")));
+  assert!(blocked["osError"].is_number());
+  assert!(c.pending.is_none());
+  drop(occupied);
+
+  let mut conflicting = request.clone();
+  conflicting["filesOnly"] = json!(true);
+  assert_eq!(dispatch(&mut c, conflicting)["error"], "conflicting_session_roles");
+  let issued = dispatch(&mut c, request);
+  assert!(issued["request"].is_object());
+  assert_eq!(lab().lock().unwrap().capture_type, PORT_MAPPING);
+  assert!(TcpListener::bind(addr).is_err());
+  let accepted = dispatch(&mut c,json!({"op":"join_response","id":issued["request"]["id"],"httpStatus":200,
+   "body":json!({"code":0,"data":{"token":"synthetic-room","signaling_list":["wss://synthetic.invalid"],
+     "report_token":"synthetic","report_url":"https://synthetic.invalid"}}).to_string()}));
+  assert_eq!(accepted["joinPassed"],true);
+  let dev=json!({"device_id":"synthetic-repeat","platform":1,"name":"Synthetic repeat","status":"CONNECTED",
+   "participants_info":[{"device_id":"other-viewer","client_id":"other-session"},
+     {"device_id":"synthetic-viewer","client_id":"mapping/session"}]});
+  c.pending=Some((9001,"devices".into()));
+  dispatch(&mut c,json!({"op":"response","id":9001,"httpStatus":200,
+   "body":json!({"code":0,"data":{"my_binded_devices":[dev]}}).to_string()}));
+  let ended = dispatch(&mut c, json!({"op":"session_cancel"}));
+  assert_eq!(ended["leaveRequest"]["url"],format!("{BASE}/api/v1/room/clear/synthetic-repeat/mapping%2Fsession"));
+  assert_eq!(ended["leaveRequest"]["participantBinding"],"registered_device");
+  assert_eq!(ended["actions"][0]["text"], "41");
+  assert!(TcpListener::bind(addr).is_ok());
+  assert!(c.pending.is_none());
+  assert!(dispatch(&mut c, json!({"op":"session_cancel"}))["leaveRequest"].is_null());
+  *lab().lock().unwrap() = Lab::default();
+ }
+ #[cfg(not(target_env="ohos"))]
+ #[test]
+ fn borrowed_mapping_requires_the_same_accepted_desktop_and_preserves_its_room() {
+  let _scenario = TEST_LAB_SCENARIO.lock().unwrap_or_else(|e| e.into_inner());
+  *lab().lock().unwrap() = Lab::default();
+  let mut c = core();
+  let key = refresh(&mut c);
+  select(&mut c, &key);
+  let desktop = join(&mut c, &key);
+  let mut attach = json!({"op":"port_mapping_start","deviceKey":key,"confirmed":true,"portMapping":{}});
+  assert_eq!(dispatch(&mut c,attach.clone())["error"],"port_mapping_desktop_required");
+  let accepted = dispatch(&mut c,json!({"op":"join_response","id":desktop["request"]["id"],"httpStatus":200,
+   "body":json!({"code":0,"data":{"token":"synthetic-room","signaling_list":["wss://synthetic.invalid"],
+     "report_token":"synthetic","report_url":"https://synthetic.invalid"}}).to_string()}));
+  assert_eq!(accepted["joinPassed"],true);
+  attach["deviceKey"]=json!("other");
+  assert_eq!(dispatch(&mut c,attach.clone())["error"],"port_mapping_device_mismatch");
+  attach["deviceKey"]=json!(key);
+  attach["portMapping"]["localPort"]=json!(0);
+  assert_eq!(dispatch(&mut c,attach)["error"],"invalid_port_mapping_port");
+  lab().lock().unwrap().borrowed_mapping=true;
+  let stopped=dispatch(&mut c,json!({"op":"port_mapping_stop"}));
+  assert!(stopped["leaveRequest"].is_null());
+  assert!(stopped["actions"].is_null());
+  {
+   let lab=lab().lock().unwrap();
+   assert!(!lab.borrowed_mapping);
+   assert!(lab.signal.active());
+   assert!(lab.leave.as_ref().unwrap().accepted);
+  }
+  let ended=dispatch(&mut c,json!({"op":"session_cancel"}));
+  assert_eq!(ended["leaveRequest"]["url"],format!("{BASE}/api/v1/room/clear/synthetic-repeat/synthetic-install"));
+  *lab().lock().unwrap()=Lab::default();
+ }
  #[test]fn room_client_type_follows_validated_device_profile_and_cancel(){
   let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());*lab().lock().unwrap()=Lab::default();
   let mut c=core();let key=refresh(&mut c);

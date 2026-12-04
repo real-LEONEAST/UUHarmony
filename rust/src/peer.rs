@@ -5,6 +5,7 @@ use serde_json::{json,Value};
 use base64::{Engine,engine::general_purpose::STANDARD};
 use webrtc::track::track_local::{TrackLocalWriter,track_local_static_rtp::TrackLocalStaticRTP};
 use crate::input::{InputEvent,InputState};
+use crate::port_mapping::{ActiveMapping, BoundMapping, MappingChannel};
 use std::{sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,AtomicU64,Ordering}},time::{Duration,Instant}};
 use tokio::{runtime::Runtime,sync::{mpsc,watch},task::JoinHandle};
 use webrtc::{api::{APIBuilder,media_engine::MediaEngine,setting_engine::SettingEngine},peer_connection::{RTCPeerConnection,configuration::RTCConfiguration,policy::ice_transport_policy::RTCIceTransportPolicy,sdp::session_description::RTCSessionDescription},ice_transport::{ice_server::RTCIceServer,ice_candidate::RTCIceCandidateInit},data_channel::{RTCDataChannel,data_channel_init::RTCDataChannelInit,data_channel_state::RTCDataChannelState},rtp_transceiver::{rtp_codec::{RTPCodecType,RTCRtpCodecParameters,RTCRtpCodecCapability,RTCRtpHeaderExtensionCapability},rtp_transceiver_direction::RTCRtpTransceiverDirection,RTCRtpTransceiverInit}};
@@ -22,7 +23,7 @@ struct PortraitAttempt {
     ack_since: Option<Instant>,
     fallback: bool,
 }
-struct Peer {direct_switch_active:bool,codec:u32,manual_scale_screens:crate::multistream::ManualScale,portrait_attempts:std::collections::BTreeMap<u32,PortraitAttempt>,multi_video:bool,initial_display_restores:usize,initial_display_failures:usize,identity_scope:Option<String>,identity_status:Mutex<Option<identity::Status>>,unlock_generation:Option<u64>,files_only:bool,catalog_only:bool,lock_only:bool,terminal_only:bool,microphone_track:Arc<TrackLocalStaticRTP>,microphone_sequence:u16,microphone_origin:u32,pc:Arc<RTCPeerConnection>,channels:Vec<Arc<RTCDataChannel>>,rx:mpsc::Receiver<Value>,early:Vec<RTCIceCandidateInit>,answered:bool,state:Arc<Observed>,overflow:Arc<AtomicU64>,readers:Arc<Mutex<Vec<JoinHandle<()>>>>,video_readers:Arc<Mutex<[Vec<(u64,JoinHandle<()>)>;3]>>,stop:watch::Sender<bool>,processor:JoinHandle<()>,input:InputState,touch_active:bool,touch_screen:Option<u64>,touch_sequence:u64,touch_query_attempts:u8,touch_query_last:Option<Instant>,pointer_screen:Option<u64>,anchor_after_switch:bool,watch:bool,began:Instant}
+struct Peer {port_mapping:Option<ActiveMapping>,mapping_only:bool,mapping_channel:Arc<MappingChannel>,direct_switch_active:bool,codec:u32,manual_scale_screens:crate::multistream::ManualScale,portrait_attempts:std::collections::BTreeMap<u32,PortraitAttempt>,multi_video:bool,initial_display_restores:usize,initial_display_failures:usize,identity_scope:Option<String>,identity_status:Mutex<Option<identity::Status>>,unlock_generation:Option<u64>,files_only:bool,catalog_only:bool,lock_only:bool,terminal_only:bool,microphone_track:Arc<TrackLocalStaticRTP>,microphone_sequence:u16,microphone_origin:u32,pc:Arc<RTCPeerConnection>,channels:Vec<Arc<RTCDataChannel>>,rx:mpsc::Receiver<Value>,early:Vec<RTCIceCandidateInit>,answered:bool,state:Arc<Observed>,overflow:Arc<AtomicU64>,readers:Arc<Mutex<Vec<JoinHandle<()>>>>,video_readers:Arc<Mutex<[Vec<(u64,JoinHandle<()>)>;3]>>,stop:watch::Sender<bool>,processor:JoinHandle<()>,input:InputState,touch_active:bool,touch_screen:Option<u64>,touch_sequence:u64,touch_query_attempts:u8,touch_query_last:Option<Instant>,pointer_screen:Option<u64>,anchor_after_switch:bool,watch:bool,began:Instant}
 struct Worker {rt:Runtime,peer:Option<Peer>}
 static WORKER:OnceLock<Mutex<Worker>>=OnceLock::new();
 #[cfg(feature="rtp-diagnostics")]
@@ -278,9 +279,11 @@ fn config(v:&Value)->Result<RTCConfiguration,&'static str>{
  let relay=match v.get("force_relay"){Some(Value::Bool(b))=>*b,None=>false,_=>return Err("invalid_relay_policy")};if relay&&!servers.iter().any(|s|s.urls.iter().any(|u|u.starts_with("turn:")||u.starts_with("turns:"))){return Err("relay_without_turn")}
  Ok(RTCConfiguration{ice_servers:servers,ice_transport_policy:if relay{RTCIceTransportPolicy::Relay}else{RTCIceTransportPolicy::All},..Default::default()})
 }
-async fn open(c:RTCConfiguration,files_only:bool,catalog_only:bool,lock_only:bool,terminal_only:bool,multi_video:bool,codec:u32,level:u32,decoder_width:u32,decoder_height:u32,decoder_fps:u32)->Result<(Peer,String),&'static str>{
+async fn open(c:RTCConfiguration,files_only:bool,catalog_only:bool,lock_only:bool,terminal_only:bool,multi_video:bool,codec:u32,level:u32,decoder_width:u32,decoder_height:u32,decoder_fps:u32,port_mapping:Option<BoundMapping>)->Result<(Peer,String),&'static str>{
  if terminal_only&&(files_only||catalog_only||lock_only||multi_video){return Err("conflicting_session_roles")}
- let data_only=files_only||catalog_only||lock_only||terminal_only;
+ let mapping_only=port_mapping.is_some();
+ if mapping_only&&(files_only||catalog_only||lock_only||terminal_only||multi_video){return Err("conflicting_session_roles")}
+ let data_only=files_only||catalog_only||lock_only||terminal_only||mapping_only;
  let mut settings=SettingEngine::default();settings.set_network_types(vec![webrtc::ice::network_type::NetworkType::Udp4]);settings.set_ice_multicast_dns_mode(webrtc::ice::mdns::MulticastDnsMode::Disabled);
  let mut engine=MediaEngine::default();
  let hevc_fmtp=if codec==2{Some(crate::nal_policy::hevc_fmtp(level).ok_or("hevc_level_unverified")?)}else{None};let video_mime=if codec==2{"video/H265"}else{"video/H264"};let video_fmtp=hevc_fmtp.as_deref().unwrap_or(crate::wire::H264_FMTP);let video_pt=if codec==2{96}else{102};
@@ -389,17 +392,99 @@ async fn open(c:RTCConfiguration,files_only:bool,catalog_only:bool,lock_only:boo
   let microphone_transceiver=pc.add_transceiver_from_track(microphone_track.clone(),Some(RTCRtpTransceiverInit{direction:RTCRtpTransceiverDirection::Sendrecv,send_encodings:vec![]})).await.map_err(|_|"microphone_transceiver_failed")?;
   let sender=microphone_transceiver.sender().await;let mut stopped=stop.subscribe();let feedback=tokio::spawn(async move{loop{tokio::select!{r=sender.read_rtcp()=>{if r.is_err(){break}},_=stopped.changed()=>break}}});readers.lock().unwrap().push(feedback);}
   for name in crate::wire::CHANNELS{channels.push(pc.create_data_channel(name,Some(RTCDataChannelInit{ordered:Some(true),..Default::default()})).await.map_err(|_|"channel_create_failed")?);}
-  let control=&channels[0];let weak=Arc::downgrade(control);let st=state.clone();control.on_open(Box::new(move||{let weak=weak.clone();let st=st.clone();Box::pin(async move{if let Some(c)=weak.upgrade(){if c.send(&bytes::Bytes::from(crate::wire::echo_request(1))).await.is_ok(){st.echo_sent.store(true,Ordering::Release);}if !data_only&&c.send(&bytes::Bytes::from(crate::wire::request_video_track())).await.is_ok(){st.video_requested.store(true,Ordering::Release);}}})}));
-  let weak=Arc::downgrade(control);let st=state.clone();let file_channels=channels.iter().map(Arc::downgrade).collect::<Vec<_>>();control.on_message(Box::new(move|m|{let weak=weak.clone();let st=st.clone();let file_channels=file_channels.clone();Box::pin(async move{st.messages.fetch_add(1,Ordering::Relaxed);if let Some(value)=crate::tablet_wire::support_touch(&m.data){st.touch_support.store(if value{2}else{1},Ordering::Release);}st.microphone.lock().unwrap().observe(&m.data);st.catalog.lock().unwrap().observe(&m.data);st.center.lock().unwrap().observe(&m.data);st.terminal_privacy.lock().unwrap().observe(&m.data);st.advanced.lock().unwrap().observe(&m.data);if multi_video{let d=st.advanced.lock().unwrap().snapshot();{let mut multi=st.multi.lock().unwrap();multi.observe(&m.data,&d);for(slot,generation,epoch)in multi.lanes(){unsafe{s5_video_slot_begin_epoch(slot,generation,epoch)}}}}let outgoing=if lock_only||terminal_only{vec![]}else{st.files.lock().unwrap().on_packet(0,&m.data,now_ms()).unwrap_or_default()};let live_channels=file_channels.iter().filter_map(|c|c.upgrade()).collect::<Vec<_>>();if live_channels.len()==5{send_files(&st,&live_channels,outgoing).await;}if crate::wire::echo_matches(&m.data,1){st.echo.store(true,Ordering::Release);}if let Some(seq)=crate::wire::echo_request_seq(&m.data){if let Some(c)=weak.upgrade(){let _=c.send(&bytes::Bytes::from(crate::wire::echo_response(1_000_000+seq,seq))).await;}}})}));
+  let control = &channels[0];
+  let file = &channels[crate::file_protocol::FILE];
+  let mapping_channel = MappingChannel::register(&pc, control, file);
+  let weak = Arc::downgrade(control);
+  let st = state.clone();
+  let mapping = mapping_channel.clone();
+  control.on_open(Box::new(move || {
+   Box::pin(async move {
+    if let Some(control) = weak.upgrade() {
+     let echo = bytes::Bytes::from(crate::wire::echo_request(1));
+     if matches!(tokio::time::timeout(Duration::from_secs(5), control.send(&echo)).await, Ok(Ok(_))) {
+      st.echo_sent.store(true, Ordering::Release);
+     } else if mapping_only {
+      mapping.echo_failed();
+     }
+     if !data_only && control.send(&bytes::Bytes::from(crate::wire::request_video_track())).await.is_ok() {
+      st.video_requested.store(true, Ordering::Release);
+     }
+    }
+   })
+  }));
+  let weak = Arc::downgrade(control);
+  let st = state.clone();
+  let mapping = mapping_channel.clone();
+  let file_channels = channels.iter().map(Arc::downgrade).collect::<Vec<_>>();
+  control.on_message(Box::new(move |message| {
+   let weak = weak.clone();
+   let st = st.clone();
+   let mapping = mapping.clone();
+   let file_channels = file_channels.clone();
+   Box::pin(async move {
+    let data = &message.data;
+    if crate::wire::echo_matches(data, 1) {
+     st.echo.store(true, Ordering::Release);
+     mapping.observe_echo();
+    }
+    if let (Some(seq), Some(control)) = (crate::wire::echo_request_seq(data), weak.upgrade()) {
+     let echo = bytes::Bytes::from(crate::wire::echo_response(seq.wrapping_add(1_000_000), seq));
+     let _ = tokio::time::timeout(Duration::from_secs(5), control.send(&echo)).await;
+    }
+    if mapping_only { return; }
+    st.messages.fetch_add(1, Ordering::Relaxed);
+    if let Some(value) = crate::tablet_wire::support_touch(data) {
+     st.touch_support.store(if value { 2 } else { 1 }, Ordering::Release);
+    }
+    st.microphone.lock().unwrap().observe(data);
+    st.catalog.lock().unwrap().observe(data);
+    st.center.lock().unwrap().observe(data);
+    st.terminal_privacy.lock().unwrap().observe(data);
+    st.advanced.lock().unwrap().observe(data);
+    if multi_video {
+     let diagnostics = st.advanced.lock().unwrap().snapshot();
+     let mut multi = st.multi.lock().unwrap();
+     multi.observe(data, &diagnostics);
+     for (slot, generation, epoch) in multi.lanes() {
+      unsafe { s5_video_slot_begin_epoch(slot, generation, epoch) }
+     }
+    }
+    let outgoing = if lock_only || terminal_only { vec![] } else {
+     st.files.lock().unwrap().on_packet(0, data, now_ms()).unwrap_or_default()
+    };
+    let live_channels = file_channels.iter().filter_map(|c| c.upgrade()).collect::<Vec<_>>();
+    if live_channels.len() == 5 { send_files(&st, &live_channels, outgoing).await; }
+   })
+  }));
+  if !mapping_only {
   // Stock Windows returns FTP replies and download RPCs on TEXT, while other
   // hosts use FILE/CONTROL. Route all three through the same correlated state.
   let text=channels[1].clone();let weak_text=Arc::downgrade(&text);let file_channels=channels.iter().map(Arc::downgrade).collect::<Vec<_>>();let st=state.clone();text.on_message(Box::new(move|m|{let weak=weak_text.clone();let st=st.clone();let file_channels=file_channels.clone();Box::pin(async move{if let Some(value)=crate::tablet_wire::support_touch(&m.data){st.touch_support.store(if value{2}else{1},Ordering::Release);}st.files.lock().unwrap().observe_metadata(&m.data);let outgoing=if lock_only||terminal_only{vec![]}else{st.files.lock().unwrap().on_packet(1,&m.data,now_ms()).unwrap_or_default()};let live_channels=file_channels.iter().filter_map(|c|c.upgrade()).collect::<Vec<_>>();if live_channels.len()==5{send_files(&st,&live_channels,outgoing).await;}st.catalog.lock().unwrap().observe(&m.data);st.microphone.lock().unwrap().observe(&m.data);st.center.lock().unwrap().observe(&m.data);st.terminal_privacy.lock().unwrap().observe(&m.data);st.advanced.lock().unwrap().observe(&m.data);if multi_video{let d=st.advanced.lock().unwrap().snapshot();{let mut multi=st.multi.lock().unwrap();multi.observe(&m.data,&d);for(slot,generation,epoch)in multi.lanes(){unsafe{s5_video_slot_begin_epoch(slot,generation,epoch)}}}}let replies=if lock_only||terminal_only{vec![]}else{st.clipboard.lock().unwrap().receive(&m.data)};if let Some(c)=weak.upgrade(){for data in replies{if !matches!(tokio::time::timeout(Duration::from_secs(2),c.send(&bytes::Bytes::from(data))).await,Ok(Ok(_))){break;}}}})}));
   let st=state.clone();channels[4].on_message(Box::new(move|m|{let st=st.clone();Box::pin(async move{st.terminal.lock().unwrap().observe(&m.data);})}));
-  let file=channels[3].clone();let file_channels=channels.iter().map(Arc::downgrade).collect::<Vec<_>>();let st=state.clone();file.on_message(Box::new(move|m|{let channels=file_channels.clone();let st=st.clone();Box::pin(async move{if lock_only||terminal_only{return;}let outgoing=st.files.lock().unwrap().on_packet(3,&m.data,now_ms()).unwrap_or_default();let channels=channels.iter().filter_map(|c|c.upgrade()).collect::<Vec<_>>();if channels.len()==5{send_files(&st,&channels,outgoing).await;}})}));
+  }
+  let file_channels = channels.iter().map(Arc::downgrade).collect::<Vec<_>>();
+  let st = state.clone();
+  let mapping = mapping_channel.clone();
+  file.on_message(Box::new(move |message| {
+   let channels = file_channels.clone();
+   let st = st.clone();
+   let mapping = mapping.clone();
+   Box::pin(async move {
+    if mapping.receive(&message.data).await || mapping_only || lock_only || terminal_only { return; }
+    let outgoing = st.files.lock().unwrap().on_packet(3, &message.data, now_ms()).unwrap_or_default();
+    let channels = channels.iter().filter_map(|c| c.upgrade()).collect::<Vec<_>>();
+    if channels.len() == 5 { send_files(&st, &channels, outgoing).await; }
+   })
+  }));
   let offer=pc.create_offer(None).await.map_err(|_|"offer_create_failed")?;#[cfg(feature="rtp-diagnostics")] {*state.offer_diagnostics.lock().unwrap()=crate::rtp_diagnostics::answer_summary(&offer.sdp);}let mut sdp=offer.sdp.clone();pc.set_local_description(offer).await.map_err(|_|"local_offer_failed")?;
-  Ok(crate::wire::offer_copy(&sdp))
+  let mapping = match port_mapping {
+   Some(bound) => Some(ActiveMapping::start(bound, &mapping_channel, file, true)?),
+   None => None,
+  };
+  Ok((crate::wire::offer_copy(&sdp), mapping, mapping_channel))
  }.await;
- match result {Ok(sdp)=>{readers.lock().unwrap().push(spawn_link_stats(pc.clone(),state.clone(),stop.subscribe()));Ok((Peer{direct_switch_active:false,codec,manual_scale_screens:crate::multistream::ManualScale::default(),portrait_attempts:std::collections::BTreeMap::new(),multi_video,initial_display_restores:0,initial_display_failures:0,identity_scope:None,identity_status:Mutex::new(None),unlock_generation:None,files_only,catalog_only,lock_only,terminal_only,microphone_track,microphone_sequence,microphone_origin,pc,channels,rx,early:vec![],answered:false,state,overflow,readers,video_readers,stop,processor,input:InputState::default(),touch_active:false,touch_screen:None,touch_sequence:2_000_000,touch_query_attempts:0,touch_query_last:None,pointer_screen:None,anchor_after_switch:false,watch:false,began:Instant::now()},sdp))},Err(e)=>{state.center.lock().unwrap().close_security();let _=pc.close().await;let _=stop.send(true);let _=processor.await;Err(e)}}
+ match result {Ok((sdp,port_mapping,mapping_channel))=>{if !mapping_only{readers.lock().unwrap().push(spawn_link_stats(pc.clone(),state.clone(),stop.subscribe()));}Ok((Peer{port_mapping,mapping_only,mapping_channel,direct_switch_active:false,codec,manual_scale_screens:crate::multistream::ManualScale::default(),portrait_attempts:std::collections::BTreeMap::new(),multi_video,initial_display_restores:0,initial_display_failures:0,identity_scope:None,identity_status:Mutex::new(None),unlock_generation:None,files_only,catalog_only,lock_only,terminal_only,microphone_track,microphone_sequence,microphone_origin,pc,channels,rx,early:vec![],answered:false,state,overflow,readers,video_readers,stop,processor,input:InputState::default(),touch_active:false,touch_screen:None,touch_sequence:2_000_000,touch_query_attempts:0,touch_query_last:None,pointer_screen:None,anchor_after_switch:false,watch:false,began:Instant::now()},sdp))},Err(e)=>{state.center.lock().unwrap().close_security();let _=pc.close().await;let _=stop.send(true);let _=processor.await;Err(e)}}
 }
 async fn multi_advance(p:&mut Peer){
  if !p.multi_video||!p.answered||p.channels[1].ready_state()!=RTCDataChannelState::Open||!p.state.echo.load(Ordering::Acquire){return}
@@ -476,7 +561,7 @@ fn release_reply(p:&Peer,attempted:usize,sent:usize)->Value{
  if p.touch_active{out["inputUnreleased"]=json!(p.input.held_count()+1);out["pressedTouch"]=json!(1);}
  if p.input.held_count()>0||p.touch_active{out["error"]=json!("input_release_incomplete");}out
 }
-fn close(w:&mut Worker)->Value{if let Some(mut p)=w.peer.take(){p.state.center.lock().unwrap().close_security();let weak=Arc::downgrade(&p.pc);let ((release_attempted,release_sent),result)=w.rt.block_on(async{p.state.microphone.lock().unwrap().stop();p.state.files.lock().unwrap().disconnect();p.state.clipboard.lock().unwrap().disable();unsafe{s5_audio_stop();}let released=release_all(&mut p).await;let closed=tokio::time::timeout(Duration::from_secs(4),p.pc.close()).await;let _=p.stop.send(true);let mut handles=std::mem::take(&mut *p.readers.lock().unwrap());{let mut video=p.video_readers.lock().unwrap();for lane in video.iter_mut(){for(_,handle)in lane.drain(..){handle.abort();handles.push(handle);}}}for mut h in handles{if tokio::time::timeout(Duration::from_secs(1),&mut h).await.is_err(){h.abort();let _=h.await;}}let joined=tokio::time::timeout(Duration::from_secs(2),&mut p.processor).await.is_ok();if !joined{p.processor.abort();let _=(&mut p.processor).await;}(released,matches!(closed,Ok(Ok(())))&&joined)});let pending_keys=p.input.key_count();let pending_mouse=p.input.button_count();let pending_touch=usize::from(p.touch_active);p.rx.close();p.channels.clear();p.early.clear();let st=p.state.clone();drop(p);let released=w.rt.block_on(async{for _ in 0..50{if weak.upgrade().is_none(){return true}tokio::time::sleep(Duration::from_millis(20)).await;}false});json!({"closed":result,"weakReleased":released,"tracksObserved":st.tracks.load(Ordering::Relaxed),"mediaPackets":st.packets.load(Ordering::Relaxed),"accessUnits":st.aus.load(Ordering::Relaxed),"inputSent":st.input.load(Ordering::Relaxed),"inputReleaseAttempted":release_attempted,"inputReleaseSent":release_sent,"inputUnreleased":pending_keys+pending_mouse+pending_touch,"pressedKeys":pending_keys,"pressedMouse":pending_mouse,"pressedTouch":pending_touch})}else{json!({"closed":true,"weakReleased":true,"tracksObserved":0,"inputReleaseAttempted":0,"inputReleaseSent":0,"inputUnreleased":0,"pressedKeys":0,"pressedMouse":0})}}
+fn close(w:&mut Worker)->Value{if let Some(mut p)=w.peer.take(){p.state.center.lock().unwrap().close_security();let weak=Arc::downgrade(&p.pc);let ((release_attempted,release_sent),result)=w.rt.block_on(async{if let Some(mapping)=p.port_mapping.as_mut(){mapping.stop().await;}let released=if p.mapping_only{(0,0)}else{p.state.microphone.lock().unwrap().stop();p.state.files.lock().unwrap().disconnect();p.state.clipboard.lock().unwrap().disable();unsafe{s5_audio_stop();}release_all(&mut p).await};let closed=tokio::time::timeout(Duration::from_secs(4),p.pc.close()).await;let _=p.stop.send(true);let mut handles=std::mem::take(&mut *p.readers.lock().unwrap());{let mut video=p.video_readers.lock().unwrap();for lane in video.iter_mut(){for(_,handle)in lane.drain(..){handle.abort();handles.push(handle);}}}for mut h in handles{if tokio::time::timeout(Duration::from_secs(1),&mut h).await.is_err(){h.abort();let _=h.await;}}let joined=tokio::time::timeout(Duration::from_secs(2),&mut p.processor).await.is_ok();if !joined{p.processor.abort();let _=(&mut p.processor).await;}(released,matches!(closed,Ok(Ok(())))&&joined)});let pending_keys=p.input.key_count();let pending_mouse=p.input.button_count();let pending_touch=usize::from(p.touch_active);p.rx.close();p.channels.clear();p.early.clear();let st=p.state.clone();drop(p);let released=w.rt.block_on(async{for _ in 0..50{if weak.upgrade().is_none(){return true}tokio::time::sleep(Duration::from_millis(20)).await;}false});json!({"closed":result,"weakReleased":released,"tracksObserved":st.tracks.load(Ordering::Relaxed),"mediaPackets":st.packets.load(Ordering::Relaxed),"accessUnits":st.aus.load(Ordering::Relaxed),"inputSent":st.input.load(Ordering::Relaxed),"inputReleaseAttempted":release_attempted,"inputReleaseSent":release_sent,"inputUnreleased":pending_keys+pending_mouse+pending_touch,"pressedKeys":pending_keys,"pressedMouse":pending_mouse,"pressedTouch":pending_touch})}else{json!({"closed":true,"weakReleased":true,"tracksObserved":0,"inputReleaseAttempted":0,"inputReleaseSent":0,"inputUnreleased":0,"pressedKeys":0,"pressedMouse":0})}}
 async fn terminal_privacy(p:&mut Peer,action:&str)->Value{
  if !p.terminal_only{return error("terminal_only_required")}
  if !p.state.security_queried.load(Ordering::Acquire)&&query_security(p).await{p.state.security_queried.store(true,Ordering::Release);}
@@ -678,14 +763,56 @@ pub fn unlock_send(generation:u64,password:&[u8])->Value {
  if !sent{out["error"]=json!("unlock_send_failed");}out
 }
 pub fn call(v:Value)->Value{
+ call_inner(v, None)
+}
+pub fn start_mapping(v:Value, mapping:BoundMapping)->Value{
+ call_inner(v, Some(mapping))
+}
+pub fn attach_mapping(mapping: BoundMapping) -> Value {
+ call_inner(json!({"op":"peer_port_mapping_attach"}), Some(mapping))
+}
+
+fn call_inner(v:Value, port_mapping:Option<BoundMapping>)->Value{
  let cell=WORKER.get_or_init(||Mutex::new(Worker{rt:tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(2).enable_all().build().expect("runtime"),peer:None}));let Ok(mut w)=cell.lock()else{return error("peer_worker_unavailable")};
+ if w.peer.as_ref().is_some_and(|p|p.mapping_only) && !matches!(v["op"].as_str(), Some("peer_poll"|"peer_receive"|"peer_close"|"peer_port_mapping_stop")) {
+  return error("port_mapping_only_operation_blocked");
+ }
  if w.peer.as_ref().is_some_and(|p|p.terminal_only)&&!matches!(v["op"].as_str(),Some("peer_poll"|"peer_receive"|"peer_terminal"|"peer_close"|"peer_release_all"|"peer_end_media")){return error("terminal_only_operation_blocked")}
  if w.peer.as_ref().is_some_and(|p|p.catalog_only)&&!matches!(v["op"].as_str(),Some("peer_poll"|"peer_receive"|"peer_catalog"|"peer_close"|"peer_release_all"|"peer_end_media")){return error("catalog_only_operation_blocked")}
  if w.peer.as_ref().is_some_and(|p|p.files_only)&&!matches!(v["op"].as_str(),Some("peer_poll"|"peer_receive"|"peer_files_prepare"|"peer_files_status"|"peer_files_read"|"peer_close"|"peer_release_all"|"peer_end_media")){return error("files_only_operation_blocked")}
  if w.peer.as_ref().is_some_and(|p|p.lock_only)&&!matches!(v["op"].as_str(),Some("peer_poll"|"peer_receive"|"peer_setting"|"peer_close"|"peer_release_all"|"peer_end_media")){return error("lock_only_operation_blocked")}
  match v["op"].as_str(){
- Some("peer_start")=>{if w.peer.is_some(){return error("peer_already_active")};let c=match config(&v["config"]){Ok(c)=>c,Err(e)=>return error(e)};let r=w.rt.block_on(async{tokio::time::timeout(Duration::from_secs(8),open(c,v["filesOnly"].as_bool().unwrap_or(false),v["catalogOnly"].as_bool().unwrap_or(false),v["lockOnly"].as_bool().unwrap_or(false),v["terminalOnly"].as_bool().unwrap_or(false),v["multiVideo"].as_bool().unwrap_or(false),v["decoderCodec"].as_u64().filter(|c|[1,2].contains(c)).unwrap_or(1) as u32,v["decoderLevel"].as_u64().and_then(|n|u32::try_from(n).ok()).unwrap_or(31),v["decoderWidth"].as_u64().and_then(|n|u32::try_from(n).ok()).unwrap_or(1280),v["decoderHeight"].as_u64().and_then(|n|u32::try_from(n).ok()).unwrap_or(720),v["decoderFps"].as_u64().filter(|n|(1..=60).contains(n)).unwrap_or(30) as u32)).await});match r{Ok(Ok((p,sdp)))=>{let files=p.files_only||p.catalog_only||p.lock_only||p.terminal_only;w.peer=Some(p);json!({"offer":sdp,"offerVideoSections":if files{0}else if v["multiVideo"]==true{2}else{1},"offerAudioSections":if files{0}else{1},"offerApplicationOnly":files})},Ok(Err(e))=>error(e),Err(_)=>error("peer_start_timeout")}},
- Some("peer_poll")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};rt.block_on(multi_advance(p));rt.block_on(portrait_advance(p));if !p.files_only&&!p.catalog_only&&!p.lock_only&&!p.terminal_only&&p.state.echo.load(Ordering::Acquire)&&p.state.touch_support.load(Ordering::Acquire)==0&&p.touch_query_attempts<3&&p.touch_query_last.map_or(true,|t|t.elapsed()>=Duration::from_secs(5)){p.touch_query_attempts+=1;p.touch_query_last=Some(Instant::now());let packet=crate::tablet_wire::metrics_request(1_900_000+u64::from(p.touch_query_attempts));let _=rt.block_on(async{tokio::time::timeout(Duration::from_millis(500),p.channels[0].send(&bytes::Bytes::from(packet))).await});}if !p.terminal_only{let messages=p.state.files.lock().unwrap().tick(now_ms());rt.block_on(send_files(&p.state,&p.channels,messages));}if p.overflow.load(Ordering::Relaxed)>0{return error("candidate_queue_limit")};let mut candidates=vec![];while let Ok(c)=p.rx.try_recv(){candidates.push(c)}#[cfg(feature="rtp-diagnostics")] let diagnostics=if v["collectDiagnostics"]!=false{rt.block_on(diagnostic_snapshot(p))}else{Value::Null};let st=&p.state;let mut out=json!({"portraitSettings":portrait_status(p),"legacyCapture":p.state.legacy_capture.lock().unwrap().clone(),"candidates":candidates,"iceState":p.pc.ice_connection_state().to_string(),"connectionState":p.pc.connection_state().to_string(),"dtlsState":p.pc.sctp().transport().state().to_string(),"answered":p.answered,"tracksObserved":st.tracks.load(Ordering::Relaxed),"fileChannelOpen":p.channels[3].ready_state()==RTCDataChannelState::Open,"dataChannelsOpen":p.channels.iter().filter(|c|c.ready_state()==RTCDataChannelState::Open).count(),"controlOpen":p.channels[0].ready_state()==RTCDataChannelState::Open,"touchSupport":p.state.touch_support.load(Ordering::Acquire),"touchQueryExhausted":p.touch_query_attempts>=3&&p.state.touch_support.load(Ordering::Acquire)==0,"pressedTouch":usize::from(p.touch_active),"echoReceived":st.echo.load(Ordering::Acquire),"echoSent":st.echo_sent.load(Ordering::Acquire),"videoRequested":st.video_requested.load(Ordering::Acquire),"controlMessages":st.messages.load(Ordering::Relaxed),"mediaPackets":st.packets.load(Ordering::Relaxed),"accessUnits":st.aus.load(Ordering::Relaxed),"inputSent":st.input.load(Ordering::Relaxed),"pressedMouse":p.input.button_count(),"pressedKeys":p.input.key_count(),"mediaError":st.media_error.load(Ordering::Relaxed)});#[cfg(feature="rtp-diagnostics")] {out["rtpDiagnostics"]=diagnostics;}
+ Some("peer_start")=>{if w.peer.is_some(){return error("peer_already_active")};let c=match config(&v["config"]){Ok(c)=>c,Err(e)=>return error(e)};let r=w.rt.block_on(async{tokio::time::timeout(Duration::from_secs(8),open(c,v["filesOnly"].as_bool().unwrap_or(false),v["catalogOnly"].as_bool().unwrap_or(false),v["lockOnly"].as_bool().unwrap_or(false),v["terminalOnly"].as_bool().unwrap_or(false),v["multiVideo"].as_bool().unwrap_or(false),v["decoderCodec"].as_u64().filter(|c|[1,2].contains(c)).unwrap_or(1) as u32,v["decoderLevel"].as_u64().and_then(|n|u32::try_from(n).ok()).unwrap_or(31),v["decoderWidth"].as_u64().and_then(|n|u32::try_from(n).ok()).unwrap_or(1280),v["decoderHeight"].as_u64().and_then(|n|u32::try_from(n).ok()).unwrap_or(720),v["decoderFps"].as_u64().filter(|n|(1..=60).contains(n)).unwrap_or(30) as u32,port_mapping)).await});match r{Ok(Ok((p,sdp)))=>{let files=p.files_only||p.catalog_only||p.lock_only||p.terminal_only||p.mapping_only;w.peer=Some(p);json!({"offer":sdp,"offerVideoSections":if files{0}else if v["multiVideo"]==true{2}else{1},"offerAudioSections":if files{0}else{1},"offerApplicationOnly":files})},Ok(Err(e))=>error(e),Err(_)=>error("peer_start_timeout")}},
+ Some("peer_port_mapping_attach")=>{
+  let Worker{rt,peer}=&mut *w;
+  let Some(p)=peer.as_mut() else{return error("port_mapping_desktop_required")};
+  if !p.answered || !p.state.echo.load(Ordering::Acquire) ||
+     p.pc.connection_state() != webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState::Connected ||
+     p.channels[crate::file_protocol::FILE].ready_state() != RTCDataChannelState::Open {
+   return error("port_mapping_desktop_not_ready");
+  }
+  if p.port_mapping.is_some(){return error("port_mapping_already_active")}
+  let Some(bound)=port_mapping else{return error("port_mapping_listener_required")};
+  match rt.block_on(async { ActiveMapping::start(bound, &p.mapping_channel, &p.channels[crate::file_protocol::FILE], false) }) {
+   Ok(mapping)=>{let status=mapping.snapshot();p.port_mapping=Some(mapping);json!({"portMapping":status})},
+   Err(e)=>error(e),
+  }
+ },
+ Some("peer_port_mapping_stop")=>{
+  let Worker{rt,peer}=&mut *w;
+  if let Some(mut mapping)=peer.as_mut().and_then(|p|p.port_mapping.take()){
+   rt.block_on(mapping.stop());
+   return json!({"stopped":true,"portMapping":mapping.snapshot()});
+  }
+  json!({"stopped":true})
+ },
+ Some("peer_poll")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};if p.mapping_only{
+  let Some(mapping)=p.port_mapping.as_ref() else{return error("port_mapping_listener_required")};
+  if p.overflow.load(Ordering::Relaxed)>0{return error("candidate_queue_limit")}
+  let mut candidates=vec![];
+  while let Ok(candidate)=p.rx.try_recv(){candidates.push(candidate);}
+  return json!({"candidates":candidates,"portMapping":mapping.snapshot()});
+ }rt.block_on(multi_advance(p));rt.block_on(portrait_advance(p));if !p.files_only&&!p.catalog_only&&!p.lock_only&&!p.terminal_only&&p.state.echo.load(Ordering::Acquire)&&p.state.touch_support.load(Ordering::Acquire)==0&&p.touch_query_attempts<3&&p.touch_query_last.map_or(true,|t|t.elapsed()>=Duration::from_secs(5)){p.touch_query_attempts+=1;p.touch_query_last=Some(Instant::now());let packet=crate::tablet_wire::metrics_request(1_900_000+u64::from(p.touch_query_attempts));let _=rt.block_on(async{tokio::time::timeout(Duration::from_millis(500),p.channels[0].send(&bytes::Bytes::from(packet))).await});}if !p.terminal_only{let messages=p.state.files.lock().unwrap().tick(now_ms());rt.block_on(send_files(&p.state,&p.channels,messages));}if p.overflow.load(Ordering::Relaxed)>0{return error("candidate_queue_limit")};let mut candidates=vec![];while let Ok(c)=p.rx.try_recv(){candidates.push(c)}#[cfg(feature="rtp-diagnostics")] let diagnostics=if v["collectDiagnostics"]!=false{rt.block_on(diagnostic_snapshot(p))}else{Value::Null};let st=&p.state;let mut out=json!({"portraitSettings":portrait_status(p),"legacyCapture":p.state.legacy_capture.lock().unwrap().clone(),"candidates":candidates,"iceState":p.pc.ice_connection_state().to_string(),"connectionState":p.pc.connection_state().to_string(),"dtlsState":p.pc.sctp().transport().state().to_string(),"answered":p.answered,"tracksObserved":st.tracks.load(Ordering::Relaxed),"fileChannelOpen":p.channels[3].ready_state()==RTCDataChannelState::Open,"dataChannelsOpen":p.channels.iter().filter(|c|c.ready_state()==RTCDataChannelState::Open).count(),"controlOpen":p.channels[0].ready_state()==RTCDataChannelState::Open,"touchSupport":p.state.touch_support.load(Ordering::Acquire),"touchQueryExhausted":p.touch_query_attempts>=3&&p.state.touch_support.load(Ordering::Acquire)==0,"pressedTouch":usize::from(p.touch_active),"echoReceived":st.echo.load(Ordering::Acquire),"echoSent":st.echo_sent.load(Ordering::Acquire),"videoRequested":st.video_requested.load(Ordering::Acquire),"controlMessages":st.messages.load(Ordering::Relaxed),"mediaPackets":st.packets.load(Ordering::Relaxed),"accessUnits":st.aus.load(Ordering::Relaxed),"inputSent":st.input.load(Ordering::Relaxed),"pressedMouse":p.input.button_count(),"pressedKeys":p.input.key_count(),"mediaError":st.media_error.load(Ordering::Relaxed)});#[cfg(feature="rtp-diagnostics")] {out["rtpDiagnostics"]=diagnostics;}
   if !p.files_only && !p.catalog_only && !p.lock_only && !p.terminal_only {
    let info = rt.block_on(async {
     tokio::time::timeout(Duration::from_millis(100), crate::connection_info::selected_connection(&p.pc))
@@ -693,6 +820,7 @@ pub fn call(v:Value)->Value{
    });
    out["connectionInfo"] = json!(info);
   }
+  if let Some(mapping)=p.port_mapping.as_ref(){out["portMapping"]=mapping.snapshot();}
   out},
  Some("peer_receive"|"peer_input")=>{let is_input=v["op"]=="peer_input";let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};let result=rt.block_on(async{tokio::time::timeout(Duration::from_secs(6),async{if is_input{input(p,&v["event"]).await}else{receive(p,&v["event"]).await}}).await});let mut reply=json!({"answered":p.answered,"inputSent":p.state.input.load(Ordering::Relaxed),"pressedMouse":p.input.button_count(),"pressedKeys":p.input.key_count()});match result{Ok(Ok(()))=>(),Ok(Err(e))=>reply["error"]=json!(e),Err(_)=>reply["error"]=json!("peer_operation_timeout")};reply},
  Some("peer_multi")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};rt.block_on(multi_command(p,&v["event"]))},

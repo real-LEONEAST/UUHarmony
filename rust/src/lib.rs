@@ -10,6 +10,7 @@ mod clipboard_protocol;
 mod clipboard_rich;
 mod files;
 mod file_protocol;
+mod port_mapping;
 mod microphone;
 mod center;
 mod terminal_client;

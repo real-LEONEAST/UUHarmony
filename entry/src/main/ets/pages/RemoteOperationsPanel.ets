@@ -4,6 +4,7 @@ import { preferences } from '@kit.ArkData';
 import { APP_STORE, PinnedApp, readPinnedApps } from './AppCatalog';
 import { TouchMode } from './MobileTouch';
 import { PrivacyChoice,privacyWallpaperApi } from './PrivacyWallpapers';
+import { PortMappingPanel } from './PortMapping';
 
 // Presentation only. The parent owns preferences, input gates and the live Surface.
 @Component
@@ -47,6 +48,7 @@ export struct RemoteOperationsPanel {
   onSystemAction:(kind:RemoteSystemAction)=>void=()=>{};
   @Prop desktopName:string='远程桌面';
   @Prop deviceKey:string='';
+  @Prop portMappingAvailable:boolean=false;
   @State private pinned:PinnedApp[]=[];
   @State private pinnedHint:string='';
   onPinned:(id:string)=>void=()=>{};
@@ -142,7 +144,7 @@ export struct RemoteOperationsPanel {
     }catch(_){this.pinnedHint='快捷方式读取失败，请返回后重试。';}
     this.open('apps');
   }
-  private title():string {return this.route==='privacy'?'防窥模式与壁纸':this.route==='display'?'显示':this.route==='security'?'安全':this.route==='external'?'外设':this.route==='more'?'更多工具':this.route==='shortcuts'?'系统快捷操作':this.route==='power'?'设备控制':this.route==='hardware'?'外接键盘':this.route==='mouse'?'鼠标':this.route==='net'?'网络状态':'操作';}
+  private title():string {return this.route==='port_mapping'?'端口映射':this.route==='privacy'?'防窥模式与壁纸':this.route==='display'?'显示':this.route==='security'?'安全':this.route==='external'?'外设':this.route==='more'?'更多工具':this.route==='shortcuts'?'系统快捷操作':this.route==='power'?'设备控制':this.route==='hardware'?'外接键盘':this.route==='mouse'?'鼠标':this.route==='net'?'网络状态':'操作';}
   private wallpaperTitle(key:string,fallback:string):string{const item=this.privacyChoices.find((entry:PrivacyChoice)=>'privacyWallpaper_'+entry.key===key);return item?(item.selected?'已选 · ':'')+item.title:fallback;}
   @Builder
   section(title:string){Text(title).fontSize(13).fontColor(UiColor.secondary).width('100%').margin({top:10,bottom:3})}
@@ -177,6 +179,9 @@ export struct RemoteOperationsPanel {
     Row({space:6}){Button('断开',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).layoutWeight(1).height(48).fontSize(12).backgroundColor(UiColor.errorSoft).fontColor(UiColor.error).onClick(this.onDisconnect);Button('缩放',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).layoutWeight(1).height(48).fontSize(12).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).enabled(this.ready).onClick(this.onViewport);Button('声音',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).layoutWeight(1).height(48).fontSize(12).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).enabled(this.ready).onClick(this.onSound);Button(this.watch?'恢复操作':'仅观看',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).layoutWeight(1).height(48).fontSize(12).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).enabled(this.ready).onClick(this.onWatch)}.width('100%')
     if(this.desktopControls){
       this.action('文件传输','打开双栏窗口','openFiles',this.ready,this.onFiles)
+      if(this.portMappingAvailable){
+        this.action('端口映射','','openPortMapping',this.ready,()=>this.open('port_mapping'))
+      }
       this.action('显示','画质与显示器','openDisplay',true,()=>this.open('display'))
       this.action('键鼠与外设','','openExternal',true,()=>this.open('external'))
       this.action('触控与虚拟按键',this.showTouchOptions?'收起':'展开','touchOptions',true,()=>{this.showTouchOptions=!this.showTouchOptions;})
@@ -372,10 +377,14 @@ export struct RemoteOperationsPanel {
         Text(this.route==='apps'?'快速启动':this.title()).fontSize(20).fontWeight(FontWeight.Bold).fontColor(UiColor.text).layoutWeight(1)
         Button('×',{type:ButtonType.Normal}).fontColor(UiColor.text).id('closeTools').width(48).height(48).fontSize(24).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).onClick(this.onClose)
       }.width('100%')
-      Scroll(this.contentScroller){Column({space:8}){
-        Text(this.statusText).id('operationsInputStatus').fontSize(11).fontColor(UiColor.secondary).width('100%')
-        this.contents()
-      }.width('100%').padding({bottom:8})}.id('operationsContent').layoutWeight(1).width('100%').scrollBar(BarState.Off)
+      if(this.route==='port_mapping'){
+        PortMappingPanel({deviceKey:this.deviceKey,deviceName:this.desktopName,borrowed:true}).layoutWeight(1)
+      }else{
+        Scroll(this.contentScroller){Column({space:8}){
+          Text(this.statusText).id('operationsInputStatus').fontSize(11).fontColor(UiColor.secondary).width('100%')
+          this.contents()
+        }.width('100%').padding({bottom:8})}.id('operationsContent').layoutWeight(1).width('100%').scrollBar(BarState.Off)
+      }
     }.id('remoteToolsPanel').width('100%').height('100%').padding(this.compact?14:20).borderRadius(12).backgroundColor(UiColor.surface).onTouch((event:TouchEvent)=>event.stopPropagation())
   }
 }
