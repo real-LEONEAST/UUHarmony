@@ -39,7 +39,7 @@ $env:DEVECO_HOME = 'C:/DevEco Studio'
 node scripts/build.cjs release
 ```
 
-将 `DEVECO_HOME` 改为本机的 DevEco Studio 安装目录。未签名的 HAP 和 APP 会输出到 `.build/release/`。当前源码版本为 **v1.1.1**。复现某个发行包时，请使用对应的版本标签。 [完整构建指南](docs/BUILD-RELEASE.md)
+将 `DEVECO_HOME` 改为本机的 DevEco Studio 安装目录。未签名的 HAP 和 APP 会输出到 `.build/release/`。当前源码版本为 **v1.1.2**。复现某个发行包时，请使用对应的版本标签。 [完整构建指南](docs/BUILD-RELEASE.md)
 
 ## 项目结构
 
