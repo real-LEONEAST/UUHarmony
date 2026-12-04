@@ -41,7 +41,7 @@ async function writeTransferRecord(context:common.UIAbilityContext, record:Trans
   const partial=folder+'/'+temporary;
   const directory = await fileIo.open(folder, fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW);
   try {
-    const fd = filesNative.createExclusive(directory.fd, temporary);
+    const fd: number = filesNative.createExclusive(directory.fd, temporary);
     try {
       const bytes = new util.TextEncoder().encodeInto(JSON.stringify(record));
       if (await fileIo.write(fd, bytes.buffer) !== bytes.byteLength) { throw new Error('history_short_write'); }
@@ -85,7 +85,7 @@ async function indexLegacyFolder(context:common.UIAbilityContext,base:string,pat
         await indexLegacyFolder(context,base,child,[...branch,name]);continue;
       }
       if(!stat.isFile()){continue;}
-      const fingerprint=filesNative.inspectReceived(directory.fd,name);
+      const fingerprint: string = filesNative.inspectReceived(directory.fd,name);
       if(!fingerprint){continue;}
       const md=cryptoFramework.createMd('SHA256');
       const key=new util.TextEncoder().encodeInto(JSON.stringify([...branch,name]));

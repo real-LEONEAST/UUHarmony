@@ -8,11 +8,11 @@ import { invoke } from 'libs3c.so';
 import { DeviceRow } from './DeviceListModel';
 import { LocalDeviceProfile } from './LocalDeviceProfile';
 import { validatedLocalName } from './LocalNameModel';
-export interface AuthView { registeredIdentity?:boolean; manualNameStatus?:string; deviceRemovalStatus?:string; nameSyncStatus?:string; deviceMigration?:string; migrationDiagnostic?:string; migrationValidation?:string; migrationReadback?:number; migrationHttp?:number; migrationApi?:number; wallpaperAccountKey?:string; state: string; message: string; loggedIn: boolean; accountLabel: string; qr: string; devices: DeviceRow[]; devicesUpdatedAtMs: number; devicesRefreshFailed: boolean; devicesIncomplete: number; refreshes: number; httpStatus: number; apiCode: number; pending: boolean; suspended: boolean; canResume: boolean; qrExpiresAtMs: number; qrPersistence: string; qrExportAllowed: boolean; smsSupported: boolean; sameDeviceDeepLinkSupported: boolean; }
+export interface AuthView { registeredIdentity?:boolean; manualNameStatus?:string; deviceRemovalStatus?:string; nameSyncStatus?:string; deviceMigration?:string; migrationDiagnostic?:string; migrationValidation?:string; migrationReadback?:number; migrationHttp?:number; migrationApi?:number; wallpaperAccountKey?:string; state: string; message: string; loggedIn: boolean; accountLabel: string; qr: string; devices: DeviceRow[]; devicesUpdatedAtMs: number; devicesRefreshFailed: boolean; devicesIncomplete: number; refreshes: number; httpStatus: number; apiCode: number; pending: boolean; suspended: boolean; canResume: boolean; qrExpiresAtMs: number; qrPersistence: string; qrExportAllowed: boolean; smsSupported: boolean; authMode: string; smsState: string; smsMessage: string; smsRetryAfterSec: number; smsCodeExpiresInSec: number; smsMaskedPhone: string; sameDeviceDeepLinkSupported: boolean; }
 interface WireRequest { id: number; kind: string; url: string; method: string; headers: Record<string, string>; body: string; timeoutMs: number; }
 interface Envelope { view: AuthView; request: WireRequest | null; qrExport?: string; }
-interface Command { op: string; id?: number; httpStatus?: number; body?: string; timeout?: boolean; confirmed?: boolean; name?:string; deviceKey?:string; participantToken?:string; deviceProfile?:LocalDeviceProfile; }
-export function emptyView(): AuthView { return { state: 'starting', message: '初始化系统安全存储…', loggedIn: false, accountLabel: '', qr: '', devices: [], devicesUpdatedAtMs: 0, devicesRefreshFailed: false, devicesIncomplete: 0, refreshes: 0, httpStatus: 0, apiCode: 0, pending: false, suspended: false, canResume: false, qrExpiresAtMs: 0, qrPersistence: 'none', qrExportAllowed: false, smsSupported: false, sameDeviceDeepLinkSupported: false }; }
+interface Command { op: string; id?: number; httpStatus?: number; body?: string; timeout?: boolean; confirmed?: boolean; name?:string; deviceKey?:string; participantToken?:string; deviceProfile?:LocalDeviceProfile; phone?:string; code?:string; }
+export function emptyView(): AuthView { return { state: 'starting', message: '初始化系统安全存储…', loggedIn: false, accountLabel: '', qr: '', devices: [], devicesUpdatedAtMs: 0, devicesRefreshFailed: false, devicesIncomplete: 0, refreshes: 0, httpStatus: 0, apiCode: 0, pending: false, suspended: false, canResume: false, qrExpiresAtMs: 0, qrPersistence: 'none', qrExportAllowed: false, smsSupported: false, authMode: 'qr', smsState: 'off', smsMessage: '', smsRetryAfterSec: 0, smsCodeExpiresInSec: 0, smsMaskedPhone: '', sameDeviceDeepLinkSupported: false }; }
 
 class AuthClient {
   private profile:LocalDeviceProfile|undefined=undefined;
@@ -57,6 +57,8 @@ class AuthClient {
   busy: boolean = false;
   private operation:Promise<void>|undefined=undefined;
   private operationEpoch:number=-1;
+  private smsLoginRefreshes:number=-1;
+  private smsSubmitting:boolean=false;
   observe(fn: ((v: AuthView) => void) | undefined): () => void {
     this.observer = fn;
     if (fn) { fn(this.view); }
@@ -152,7 +154,7 @@ class AuthClient {
     await this.drive('resume');
   }
   async logout(): Promise<void> {
-    const run = ++this.epoch; this.release(); this.busy = false;
+    const run = ++this.epoch; this.release(); this.busy = false; this.smsLoginRefreshes = -1;
     this.view.qr = ''; this.view.canResume = false; this.view.qrExportAllowed = false;
     try { const e = await this.command({ op: 'logout' }); if (run === this.epoch) { this.show(e.view); } }
     catch (_) { if (run === this.epoch) { this.storageError(); } }
@@ -225,6 +227,66 @@ class AuthClient {
       }
       return 'unconfirmed';
     }catch(_){return 'unconfirmed';}finally{if(run===this.epoch){this.release();this.busy=false;}}
+  }
+  // Manual SMS-code sign-in. The phone number and the code are used once: never stored,
+  // never logged and never placed in a URL (both steps are POST bodies).
+  async smsBegin():Promise<void>{
+    await this.boot();
+    if(!this.ready||!this.foreground||this.busy||!this.view.smsSupported||this.view.loggedIn){return;}
+    await this.smsStep({op:'sms_begin'});
+  }
+  async smsSend(phone:string):Promise<void>{
+    if(!this.ready||!this.foreground||!this.view.smsSupported||this.view.loggedIn){return;}
+    await this.smsStep({op:'sms_send',phone:phone,confirmed:true});
+  }
+  // A token alone is not success: the account's own device list must load from a
+  // response received after this login. `refreshes` only advances on a real
+  // successful devices reply, so a stale cache or a failed refresh cannot satisfy it.
+  // Before the session exists there is nothing to confirm, so the page keeps showing
+  // the verification instead of a device panel.
+  smsLoginNeedsDevices():boolean{return this.smsLoginRefreshes>=0&&this.view.loggedIn&&!this.smsDeviceListLoaded();}
+  private smsDeviceListLoaded():boolean{const v=this.view;return v.loggedIn&&!v.suspended&&!v.pending&&!v.devicesRefreshFailed&&v.refreshes>this.smsLoginRefreshes;}
+  async smsRetryDevices():Promise<boolean>{
+    if(this.smsLoginRefreshes<0){return false;}
+    await this.refreshDevices(true);
+    const loaded=this.smsDeviceListLoaded();
+    if(loaded){this.smsLoginRefreshes=-1;}
+    return loaded;
+  }
+  async smsSubmit(code:string):Promise<boolean>{
+    if(!this.ready||!this.foreground||!this.view.smsSupported||this.view.loggedIn){return false;}
+    // One submission at a time: a second tap must neither start a second verification
+    // nor overwrite the mark of the submission already in flight.
+    if(this.smsSubmitting){return false;}
+    this.smsSubmitting=true;
+    // Arm the gate before the step so an early loggedIn snapshot cannot announce success.
+    if(this.smsLoginRefreshes<0){this.smsLoginRefreshes=this.view.refreshes;}
+    try{
+      await this.smsStep({op:'sms_submit',code:code,confirmed:true});
+      if(!this.view.loggedIn){this.smsLoginRefreshes=-1;return false;}
+      return await this.smsRetryDevices();
+    }finally{this.smsSubmitting=false;}
+  }
+  async smsCancel():Promise<void>{
+    if(!this.ready||!this.foreground){return;}
+    const run=++this.epoch;this.release();this.busy=false;
+    try{const e=await this.command({op:'sms_cancel'});if(run===this.epoch){this.show(e.view);}}
+    catch(_){if(run===this.epoch){this.storageError();}}
+  }
+  private async smsStep(command:Command):Promise<void>{
+    if(this.busy||this.view.pending){return;}
+    const run=++this.epoch;this.release();this.busy=true;
+    try{
+      let e=await this.command(command);
+      while(run===this.epoch&&this.foreground){
+        this.show(e.view);
+        if(!e.request){break;}
+        const out=await this.send(e.request,run);
+        if(!out||run!==this.epoch){break;}
+        e=out;
+      }
+    }catch(_){if(run===this.epoch){this.storageError();}}
+    finally{if(run===this.epoch){this.release();this.busy=false;if(this.observer){this.observer(this.view);}}}
   }
   private devicesConfirmed():boolean{const age=Date.now()-this.view.devicesUpdatedAtMs;return this.view.loggedIn&&!this.view.suspended&&!this.view.pending&&!this.view.devicesRefreshFailed&&this.view.devicesUpdatedAtMs>0&&age>=0&&age<45000;}
   private drive(op:string):Promise<void>{

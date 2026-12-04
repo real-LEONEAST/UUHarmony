@@ -122,7 +122,7 @@ class SessionClient {
     this.chain=this.chain.then(async()=>{
       if(run!==this.epoch||key!==this.selected||!this.windowsUnlockAllowed()){return;}
       if(action==='use'){if(this.unlockAttemptEpoch===run){result={error:'already_attempted'};return;}this.unlockAttemptEpoch=run;}
-      const raw=action==='status'?await windowsUnlockStatus():action==='enroll'?await windowsUnlockEnroll(password):action==='enable'?await windowsUnlockSetEnabled(true):action==='disable'?await windowsUnlockSetEnabled(false):action==='delete'?await windowsUnlockDelete():action==='use'?await windowsUnlockUse():'{"error":"invalid_action"}';
+      const raw: string = action==='status'?await windowsUnlockStatus():action==='enroll'?await windowsUnlockEnroll(password):action==='enable'?await windowsUnlockSetEnabled(true):action==='disable'?await windowsUnlockSetEnabled(false):action==='delete'?await windowsUnlockDelete():action==='use'?await windowsUnlockUse():'{"error":"invalid_action"}';
       if(run===this.epoch&&key===this.selected&&this.windowsUnlockAllowed()){result=JSON.parse(raw) as WindowsUnlockReply;}
     }).catch(()=>{result={error:'secure_storage_or_bridge_unavailable'};});
     try{await this.chain;return result;}finally{password='';this.unlockPending=false;}
