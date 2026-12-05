@@ -9,7 +9,8 @@ pub fn is_unsupported_hevc_profile(error:&str)->bool { error == "hevc_profile_no
 pub fn hevc_fmtp(level: u32) -> Option<String> {
     [120, 150, 153, 180, 183, 186].contains(&level).then(|| format!("profile-id=1;tier-flag=0;level-id={level}"))
 }
-pub fn fits_native_input(size: usize) -> bool { size > 0 && size <= 1024 * 1024 }
+pub(crate) const MAX_AU: usize = 8 * 1024 * 1024;
+pub fn fits_native_input(size: usize) -> bool { size > 0 && size <= MAX_AU }
 pub fn rtp_delta(codec: u32, previous: u32, current: u32) -> Option<i64> {
     let delta = current.wrapping_sub(previous) as i32;
     if delta.unsigned_abs() > 90000 * 5 || (codec == 1 && delta < 0) { None } else { Some(i64::from(delta)) }
@@ -108,7 +109,9 @@ impl NalPolicy {
     #[test] fn normalized_unit_includes_parameter_sets_in_native_limit() {
         let mut p=NalPolicy::default();
         for t in [32,33,34] { p.picture(&h265(t),2).unwrap(); }
-        let mut idr=h265(19);idr.resize(1024*1024,0x55);
+        let mut idr=h265(19);idr.resize(2*1024*1024,0x55);
+        assert!(fits_native_input(p.picture(&idr,2).unwrap().unwrap().data.len()));
+        idr.resize(MAX_AU,0x55);
         let picture=p.picture(&idr,2).unwrap().unwrap();
         assert!(fits_native_input(idr.len()));
         assert!(!fits_native_input(picture.data.len()));

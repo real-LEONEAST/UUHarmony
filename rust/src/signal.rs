@@ -37,6 +37,8 @@ impl SignalCore {
   self.reply(if active||pending{vec![text("41".into()),close]}else{vec![]})
  }
  fn fail(&mut self,s:&str)->Value{self.end("failed",s)}
+ pub(crate) fn initial_fps(&self)->u32{self.shape.as_ref().map_or(30,|shape|shape.fps)}
+ pub(crate) fn cursor_capture(&self)->Option<bool>{self.shape.as_ref().and_then(|shape|shape.cursor_capture)}
  pub(crate) fn active(&self)->bool{matches!(self.state.as_str(),"engine_wait"|"socket_wait"|"control_wait"|"offer_wait"|"ready")}
  pub fn start(&mut self,room:Value,client:&str,device:&str,now_ms:u64)->Value{
   self.wipe();*self=Self::default();self.now=now_ms;self.began=now_ms;self.stage_at=now_ms;self.ping_at=now_ms;
@@ -48,7 +50,27 @@ impl SignalCore {
   let mut shape=crate::wire::desktop_shape();
   let Some(client_type)=room["client_type"].as_u64().filter(|v|[2,3].contains(v)) else{return self.fail("local_device_type_unknown")};
   shape.platform=client_type as u32;
-  if let Some(a)=room["decoder_envelope"].as_array().filter(|a|a.len()==5){let(Some(w),Some(h),Some(codec))=(a[0].as_u64().filter(|n|(2..=8192).contains(n)),a[1].as_u64().filter(|n|(2..=8192).contains(n)),a[2].as_u64().filter(|n|[1,2].contains(n)))else{return self.fail("primary_decoder_not_ready")};if codec==2&&a[3].as_u64().and_then(|n|u32::try_from(n).ok()).and_then(crate::nal_policy::hevc_fmtp).is_none(){return self.fail("hevc_level_unverified")}let Some(fps)=a[4].as_u64().filter(|n|(1..=60).contains(n))else{return self.fail("primary_decoder_not_ready")};shape.decoders=vec![crate::wire::Decoder{fps:fps as u32,codec:codec as u32,width:w as u32,height:h as u32,chroma:1}];shape.codecs=vec![crate::wire::Codec{video_codec:codec as u32,chroma_sampling:1,codec_impl:if codec==1{Some(34)}else{None},bit_depth:8,width:w as u32,height:h as u32}];}else if self.multi_video{return self.fail("primary_decoder_not_ready")}
+  if self.capture_type==1 && client_type==3 { shape.cursor_capture=room["cursor_capture"].as_bool(); }
+  if let Some(a)=room["decoder_envelope"].as_array().filter(|a|a.len()==5){let(Some(w),Some(h),Some(codec))=(a[0].as_u64().filter(|n|(2..=8192).contains(n)),a[1].as_u64().filter(|n|(2..=8192).contains(n)),a[2].as_u64().filter(|n|[1,2].contains(n)))else{return self.fail("primary_decoder_not_ready")};if codec==2&&a[3].as_u64().and_then(|n|u32::try_from(n).ok()).and_then(crate::nal_policy::hevc_fmtp).is_none(){return self.fail("hevc_level_unverified")}let Some(fps)=a[4].as_u64().and_then(|n|u32::try_from(n).ok()).filter(|n|*n>0)else{return self.fail("primary_decoder_not_ready")};shape.decoders=vec![crate::wire::Decoder{fps,codec:codec as u32,width:w as u32,height:h as u32,chroma:1}];
+   if self.capture_type==1 && !self.multi_video {
+    if let Some(preference)=room["preferred_fps"].as_u64().filter(|f|crate::center::FPS_TIERS.contains(f)) {
+     shape.fps=crate::center::tier_at_most(preference.min(u64::from(fps))) as u32;
+    }
+   }
+   // Each row describes one verified size on the selected decoder.
+   #[cfg(target_env="ohos")] if self.capture_type==1 {
+    extern "C" {
+     fn s5_video_fps_for_size(w:u32,h:u32)->u32;
+     fn s5_video_slot_fps_for_size(slot:u32,generation:u32,w:u32,h:u32)->u32;
+    }
+    let generation=room["primary_generation"].as_u64().and_then(|v|u32::try_from(v).ok()).unwrap_or(0);
+    for (x,y) in [(shape.width,shape.height),(3840,2160),(2560,1440),(1920,1080),(1280,720)] {
+     if shape.decoders.iter().any(|d|d.width==x&&d.height==y){continue}
+     let rate=unsafe{if self.multi_video{s5_video_slot_fps_for_size(0,generation,x,y)}else{s5_video_fps_for_size(x,y)}};
+     if rate>0 {shape.decoders.push(crate::wire::Decoder{fps:rate,codec:codec as u32,width:x,height:y,chroma:1});}
+    }
+   }
+   shape.codecs=vec![crate::wire::Codec{video_codec:codec as u32,chroma_sampling:1,codec_impl:if codec==1{Some(34)}else{None},bit_depth:8,width:w as u32,height:h as u32}];}else if self.multi_video{return self.fail("primary_decoder_not_ready")}
   if self.capture_type == crate::port_mapping::CAPTURE_TYPE {
    shape.decoders.clear();
    shape.display_modes.clear();
@@ -94,7 +116,13 @@ impl SignalCore {
    if !t.starts_with("40"){return self.fail("expected_socket_connect")};if t.len()>2&&serde_json::from_str::<Value>(&t[2..]).is_err(){return self.fail("invalid_socket_connect")};
    self.connected=true;self.stage_at=self.now;self.state="control_wait".into();self.message="control_sent_waiting_ack".into();
    let mut shape=self.shape.clone().expect("shape stored at start");let header=shape.control(&self.local,&self.app,&self.ice).expect("fixed desktop shape");shape.capture_type=self.capture_type;if self.capture_type!=1{shape.feature_flag.clear();}let mut body=vec![4];body.extend(shape.connect_options_multi(&self.device,false,self.multi_video).expect("validated capture shape"));
-   return self.reply(vec![text(format!("451-11{}",json!(["control",header]))),json!({"kind":"binary","base64":B64.encode(body)})])
+   let mut attachment=json!({"kind":"binary","base64":B64.encode(&body)});
+   if self.capture_type==1 {
+    if let Some(params)=crate::file_protocol::blob(&body[1..],3) {
+     attachment["cursorCaptureWire"]=json!(crate::wire::cursor_capture_field(params));
+    }
+   }
+   return self.reply(vec![text(format!("451-11{}",json!(["control",header]))),attachment])
   }
   if t.starts_with("45")||t.starts_with("46") {
    self.binary_headers+=1;
@@ -161,6 +189,55 @@ impl Drop for SignalCore{fn drop(&mut self){self.wipe()}}
   }
   let r=s.start(json!({"token":"synthetic","signaling_list":["ws://127.0.0.1:18763"]}),"local","device",100);
   assert_eq!(r["signal"]["message"],"local_device_type_unknown");assert!(s.shape.is_none());
+ }
+ #[test]fn high_refresh_decoder_envelope_is_not_rejected_or_rounded_to_a_preset(){
+  for rate in [90u64,144,165,240,0,u32::MAX as u64+1] {
+   let mut s=SignalCore::default();let room=json!({"client_type":3,"token":"synthetic","signaling_list":["ws://127.0.0.1:18763"],"decoder_envelope":[1920,1080,2,150,rate]});
+   s.start(room,"local","device",100);
+   if rate==0||rate>u32::MAX as u64 {assert!(s.shape.is_none());continue}
+   let shape=s.shape.as_ref().unwrap();let msg=shape.connect_options("device",false).unwrap();
+   let cap=crate::file_protocol::blob(&msg,4).unwrap();assert_eq!(crate::file_protocol::uint(cap,1),rate);
+  }
+ }
+ #[test]fn owned_desktop_initial_fps_is_explicit_and_bounded_by_decoder() {
+  for (preferred,limit,expected,option) in [(None,165,30,1),(Some(60),144,60,2),(Some(144),165,144,4),(Some(144),120,90,3),(Some(144),45,30,1),(Some(120),165,30,1)] {
+   let mut signal=SignalCore::default();
+   signal.start(json!({"client_type":3,"token":"synthetic","signaling_list":["ws://127.0.0.1:18763"],"decoder_envelope":[3840,2160,1,51,limit],"preferred_fps":preferred}),"local","device",100);
+   signal.call(json!({"op":"signal_text","text":"0{\"sid\":\"s\",\"pingInterval\":4000,\"pingTimeout\":3000}"}));
+   let sent=signal.call(json!({"op":"signal_text","text":"40"}));
+   let attachment=B64.decode(sent["actions"][1]["base64"].as_str().unwrap()).unwrap();
+   let capture=crate::file_protocol::blob(&attachment[1..],3).unwrap();
+   assert_eq!(crate::file_protocol::uint(capture,1),option);
+   assert_eq!(crate::file_protocol::uint(capture,11),expected);
+   assert_eq!(crate::file_protocol::uint(capture,4),3);
+   assert_eq!(u64::from(signal.initial_fps()),expected);
+  }
+ }
+ #[test]
+ fn cursor_capture_is_encoded_for_both_pc_desktop_modes() {
+  use crate::protocol::{decode_wire,WireValue};
+  let mut signal=SignalCore::default();
+  for (client,capture,multi,requested,expected) in [
+   (3,1,false,Some(false),Some(false)),(3,1,true,Some(false),Some(false)),
+   (3,1,false,Some(true),Some(true)),(3,1,true,Some(true),Some(true)),
+   (3,1,false,None,None),(2,1,false,Some(false),None),(3,5,false,Some(true),None),
+  ] {
+   let room=json!({"client_type":client,"capture_type":capture,"multi_video":multi,
+    "cursor_capture":requested,"decoder_envelope":[1920,1080,1,51,60],
+    "token":"synthetic","signaling_list":["ws://127.0.0.1:18763"]});
+   signal.start(room,"local","device",100);
+   signal.call(json!({"op":"signal_text","text":"0{\"sid\":\"s\",\"pingInterval\":4000,\"pingTimeout\":3000}"}));
+   let response=signal.call(json!({"op":"signal_text","text":"40"}));
+   let attachment=B64.decode(response["actions"][1]["base64"].as_str().unwrap()).unwrap();
+   let params=crate::file_protocol::blob(&attachment[1..],3).unwrap();
+   let setting=decode_wire(params).unwrap().into_iter().find(|field|field.number==3).map(|field|field.value);
+   assert_eq!(setting,expected.map(|enabled|WireValue::Varint(u64::from(enabled))));
+   let diagnostic=if capture==1 {Some(expected.map_or(-1,i64::from))}else{None};
+   assert_eq!(response["actions"][1]["cursorCaptureWire"].as_i64(),diagnostic);
+   assert_eq!(signal.cursor_capture(),expected);
+   signal.call(json!({"op":"signal_cancel"}));
+   assert_eq!(signal.cursor_capture(),None);
+  }
  }
  #[test]fn hevc_room_advertises_only_started_codec(){let mut s=SignalCore::default();let room=json!({"client_type":3,"token":"synthetic","signaling_list":["ws://127.0.0.1:18763"],"multi_video":true,"decoder_envelope":[1600,2560,2,180,60]});s.start(room,"local","device",100);s.call(json!({"op":"signal_text","text":"0{\"sid\":\"s\",\"pingInterval\":4000,\"pingTimeout\":3000}"}));let r=s.call(json!({"op":"signal_text","text":"40"}));let sent=B64.decode(r["actions"][1]["base64"].as_str().unwrap()).unwrap();let cap=crate::file_protocol::blob(&sent[1..],4).unwrap();assert_eq!(crate::file_protocol::uint(cap,1),60);assert_eq!(crate::file_protocol::uint(cap,2),2);assert_eq!(crate::file_protocol::uint(cap,3),1600);assert_eq!(crate::file_protocol::uint(cap,4),2560);let control:Value=serde_json::from_str(r["actions"][0]["text"].as_str().unwrap().strip_prefix("451-11").unwrap()).unwrap();let streamer:Value=serde_json::from_str(control[1]["streamer_data"].as_str().unwrap()).unwrap();let list=streamer["device_capability"]["video_codec_capability"].as_array().unwrap();assert_eq!(list.len(),1);assert_eq!(list[0]["video_codec"],2);assert_eq!(list[0]["chroma_sampling"],1);assert!(list[0].get("codec_impl").is_none());}
  #[test]fn multi_handshake_uses_one_validated_decoder_snapshot(){let mut s=SignalCore::default();let room=json!({"client_type":3,"token":"synthetic","signaling_list":["ws://127.0.0.1:18763"],"multi_video":true,"decoder_envelope":[2560,2560,1,51,30]});s.start(room,"local","device",100);s.call(json!({"op":"signal_text","text":"0{\"sid\":\"s\",\"pingInterval\":4000,\"pingTimeout\":3000}"}));let r=s.call(json!({"op":"signal_text","text":"40"}));let sent=B64.decode(r["actions"][1]["base64"].as_str().unwrap()).unwrap();let cap=crate::file_protocol::blob(&sent[1..],4).unwrap();assert_eq!(crate::file_protocol::uint(cap,3),2560);assert_eq!(crate::file_protocol::uint(cap,4),2560);let control:Value=serde_json::from_str(r["actions"][0]["text"].as_str().unwrap().strip_prefix("451-11").unwrap()).unwrap();let streamer:Value=serde_json::from_str(control[1]["streamer_data"].as_str().unwrap()).unwrap();assert_eq!(streamer["device_capability"]["video_codec_capability"][0]["width"],2560);assert_eq!(streamer["device_capability"]["video_codec_capability"][0]["height"],2560);s.call(json!({"op":"signal_cancel"}));assert!(s.shape.is_none());}

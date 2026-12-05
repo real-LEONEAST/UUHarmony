@@ -62,6 +62,7 @@ export class TouchAction {
   y: number = 0;
   dx: number = 0;
   dy: number = 0;
+  scrollStarted: boolean = false;
   button: TouchButton = TouchButton.Left;
 
   constructor(kind: TouchActionKind) {
@@ -448,12 +449,14 @@ export class MobileTouch {
       if (!this.scrolling && Math.sqrt(dx * dx + dy * dy) < this.scrollSlop) {
         return;
       }
+      const scrollStarted: boolean = !this.scrolling;
       this.scrolling = true;
       this.multiTap = false;
       if (dx !== 0 || dy !== 0) {
         let action: TouchAction = new TouchAction(TouchActionKind.Scroll);
         action.dx = dx;
         action.dy = dy;
+        action.scrollStarted = scrollStarted;
         this.onAction(action);
       }
       this.multiLastX = x;

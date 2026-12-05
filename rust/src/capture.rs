@@ -1,11 +1,19 @@
-//! Live adapter around the unchanged S2 receiver. Bounded metadata; no video recording.
+//! Live adapter around the RTP receiver. Bounded metadata; no video recording.
 use crate::media;
 use serde_json::{json,Value};
 use std::time::Instant;
 pub struct Report;impl Report {fn emit(&self,_line:impl AsRef<str>) {}}
 use webrtc::rtp::packet::Packet;
 use std::collections::{HashSet,VecDeque};
-extern "C" { fn s5_submit_oriented_epoch(data:*const u8,len:usize,ts:u32,flags:u32,epoch:u64,orientation:u32)->i32; fn s26_discontinuity(); fn s5_submit_slot_oriented_epoch(slot:u32,generation:u32,data:*const u8,len:usize,ts:u32,flags:u32,epoch:u64,orientation:u32)->i32; fn s5_video_slot_discontinuity(slot:u32,generation:u32); fn s5_video_note_epoch_au(epoch:u64); fn s5_video_slot_note_epoch_au(slot:u32,generation:u32,epoch:u64); }
+extern "C" { fn s5_submit_oriented_epoch(data:*const u8,len:usize,ts:u32,flags:u32,epoch:u64,orientation:u32)->i32; fn s26_discontinuity(); fn s5_submit_slot_oriented_epoch(slot:u32,generation:u32,data:*const u8,len:usize,ts:u32,flags:u32,epoch:u64,orientation:u32)->i32; fn s5_video_slot_discontinuity(slot:u32,generation:u32); }
+
+pub async fn wait_for_reorder_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
 pub struct Capture {
  cvo_id:u8, orientations:crate::orientation::Frames, cvo_packets:u64, cvo_rejected:u64, last_orientation:u32,
  slot:Option<(u32,u32)>, receiver:media::Receiver, pub aus:Vec<Value>, pub errors:Vec<String>, pub pli:u64, epoch:u64,
@@ -22,8 +30,6 @@ impl Capture {
   if o.units.len()!=o.timestamps.len(){self.metadata_rejected+=1;self.errors.push("AU timestamp metadata mismatch".into());self.discontinuity();return;}
   for (data,ts) in o.units.into_iter().zip(o.timestamps){
    self.complete_aus+=1;
-   unsafe{if let Some((s,g))=self.slot{s5_video_slot_note_epoch_au(s,g,self.epoch)}else{s5_video_note_epoch_au(self.epoch)}};
-   if data.len()>1024*1024{self.oversize_rejected+=1;if self.errors.len()<8{self.errors.push("bounded session/AU limit".into())}self.discontinuity();continue;}
    let picture=match self.nals.picture(&data,self.codec){Ok(Some(v))=>v,Ok(None)=>{self.no_picture+=1;continue},Err(e)=>{if crate::nal_policy::is_unsupported_hevc_profile(e){self.profile_rejected+=1}else{self.other_nal_rejected+=1}if self.errors.len()<8{self.errors.push(e.into())}self.discontinuity();continue;}};
    if let Some(last)=self.last_ts {let Some(delta)=crate::nal_policy::rtp_delta(self.codec,last,ts)else{self.timestamp_rejected+=1;self.discontinuity();if self.errors.len()<8{self.errors.push("invalid AU timestamp/order".into())}continue;};self.ticks+=delta;}self.last_ts=Some(ts);
    let types=picture.types;let key=picture.key;let flags=(if key{2}else{0})|(if picture.ready{8}else{0});let normalized=picture.data;
@@ -41,9 +47,10 @@ impl Capture {
   if !p.payload.is_empty(){let ext=if cvo_id==0{None}else{h.get_extension(cvo_id)};if ext.is_some(){self.cvo_packets+=1;}self.orientations.note(h.timestamp,ext.as_deref());}
   let out=self.receiver.push(media::Packet{seq:h.sequence_number,timestamp:h.timestamp,marker:h.marker,payload:p.payload.to_vec(),padding_only:h.padding&&p.payload.is_empty()});self.output(out,log);
  }
+ pub fn reorder_deadline(&self) -> Option<Instant> { self.receiver.reorder_deadline() }
  pub fn expire(&mut self,log:&Report){let out=self.receiver.expire();self.output(out,log)}
  /// Bounded numeric-only counters for the current media epoch. No payload or error text.
  pub fn counters(&self)->Value{json!({"cvoId":self.cvo_id,"cvoPackets":self.cvo_packets,"cvoRejected":self.cvo_rejected,"orientation":self.last_orientation,"epoch":self.epoch,"packets":self.packets,"padding":self.padding,"payloadBytes":self.payload_bytes,"completeAus":self.complete_aus,"accepted":self.accepted,"queueRejected":self.dropped,"noPicture":self.no_picture,"profileRejected":self.profile_rejected,"timestampRejected":self.timestamp_rejected,"oversizeRejected":self.oversize_rejected,"otherNalRejected":self.other_nal_rejected,"metadataRejected":self.metadata_rejected,"reassemblyPli":self.pli})}
  pub fn stats(&self)->Value{json!({"cvoId":self.cvo_id,"cvoPackets":self.cvo_packets,"cvoRejected":self.cvo_rejected,"orientation":self.last_orientation,"packets_received":self.packets,"padding_only_packets":self.padding,"unique_packets":self.unique,"missing_packets":self.first.map(|f|(self.highest-f+1).saturating_sub(self.unique)).unwrap_or(0),"duplicates":self.duplicates,"reordered":self.reordered,"payload_bytes":self.payload_bytes,"access_units":self.aus.len(),"keyframes":self.aus.iter().filter(|v|v["keyframe"]==true).count(),"accepted":self.accepted,"queue_rejected":self.dropped,"reassembly_pli_events":self.pli,"errors":self.errors,"elapsed_ms":self.started.elapsed().as_millis() as u64})}
- pub fn evidence(&self)->Value{json!({"origin":"live TrackRemote.read_rtp DTLS-SRTP -> unchanged S2 Receiver -> C ABI bounded queue", "aus":self.aus,"stats":self.stats()})}
+ pub fn evidence(&self)->Value{json!({"origin":"live TrackRemote.read_rtp DTLS-SRTP -> RTP receiver -> C ABI bounded queue", "aus":self.aus,"stats":self.stats()})}
 }

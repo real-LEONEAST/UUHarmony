@@ -8,10 +8,14 @@ export class VirtualMouse {
     this.id=id; this.px=x; this.py=y; this.sx=x; this.sy=y; this.start=now; this.maxDistance=0;
   }
   move(id: number, x: number, y: number, width: number, height: number, speed: number): boolean {
-    if (id!==this.id || width<=0 || height<=0) { return false; }
-    this.x=Math.max(0,Math.min(1,this.x+(x-this.px)*speed/width));
-    this.y=Math.max(0,Math.min(1,this.y+(y-this.py)*speed/height));
+    if (id!==this.id || !this.offset((x-this.px)*speed,(y-this.py)*speed,width,height)) { return false; }
     this.px=x; this.py=y; const dx=x-this.sx,dy=y-this.sy;this.maxDistance=Math.max(this.maxDistance,dx*dx+dy*dy); return true;
+  }
+  offset(dx: number, dy: number, width: number, height: number): boolean {
+    if (width<=0 || height<=0) { return false; }
+    this.x=Math.max(0,Math.min(1,this.x+dx/width));
+    this.y=Math.max(0,Math.min(1,this.y+dy/height));
+    return true;
   }
   up(id: number, x: number, y: number, now: number): boolean {
     if(id!==this.id){return false;}
@@ -20,13 +24,11 @@ export class VirtualMouse {
   }
   cancel(): void { this.id=-1; }
 }
-// Contact ownership and gesture state are independent from ArkUI widgets.
+// Keep contacts from a revoked gesture blocked until all of them lift.
 export class VirtualContacts {
-  canvas:number=-1; left:number=-1; right:number=-1; wheel:number=-1; wheelUp:number=-1; wheelDown:number=-1; handle:number=-1;
   private blocked:number[]=[];
   private known:number[]=[];
   reconcile(active:number[]):void {this.blocked=this.blocked.filter((id:number)=>active.includes(id));if(this.blocked.length>0){for(const id of active){if(!this.blocked.includes(id)){this.blocked.push(id);}}}this.known=active.slice();}
-  cancel():void {this.blocked=this.known.slice();this.canvas=-1;this.left=-1;this.right=-1;this.wheel=-1;this.wheelUp=-1;this.wheelDown=-1;this.handle=-1;}
+  cancel():void {this.blocked=this.known.slice();}
   ready():boolean{return this.blocked.length===0;}
-  own(id:number):boolean{return id===this.left||id===this.right||id===this.wheel||id===this.wheelUp||id===this.wheelDown||id===this.handle;}
 }

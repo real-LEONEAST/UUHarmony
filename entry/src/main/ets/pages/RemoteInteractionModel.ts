@@ -18,12 +18,16 @@ export function normalizeInputPreferences(mode: string, speed: number): RemoteIn
 }
 
 // A saved tablet preference is restored only after this session reports support.
-export function effectiveInputMode(preferred:TouchMode,support:number):TouchMode {
-  return preferred===TouchMode.Tablet&&support!==2?TouchMode.Direct:preferred;
+export function effectiveInputMode(preferred:TouchMode,support:number,multiMode:boolean=false):TouchMode {
+  return preferred===TouchMode.Tablet&&(support!==2||multiMode)?TouchMode.Direct:preferred;
 }
 
 export function inputModeLabel(mode: TouchMode): string {
   return mode === TouchMode.Trackpad ? '触控板' : mode === TouchMode.VirtualMouse ? '虚拟鼠标' : mode === TouchMode.Tablet ? '平板触控' : '屏幕触控';
+}
+
+export function usesLocalPointer(mode: TouchMode): boolean {
+  return mode === TouchMode.Trackpad || mode === TouchMode.VirtualMouse;
 }
 
 export class RemoteInteractionState {

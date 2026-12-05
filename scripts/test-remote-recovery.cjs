@@ -10,11 +10,12 @@ const arkCode = name => source(name).replace(/^import .*\r?\n/gm, '').replace(/^
 const desktop = source('RemoteDesktop.ets');
 const retryMethods = desktop.slice(desktop.indexOf('  private maybeResumeMobileDesktop()'),
   desktop.indexOf('  private retrySingleWindow()'));
-const code = stripTypeScriptTypes(arkCode('RemoteConnectionModel.ets') + arkCode('SessionClient.ets') + `
+const code = stripTypeScriptTypes(arkCode('RemoteConnectionModel.ets') + arkCode('DisplayModel.ts') +
+  arkCode('FrameRate.ts') + arkCode('RemotePreferences.ets') + arkCode('SessionClient.ets') + `
   class DesktopPage {
     ${retryMethods}
   }
-  ({ session, DesktopPage, offerAvcRetry });
+  ({ session, DesktopPage, offerAvcRetry, RemotePreferences });
 `);
 
 const key = 'a'.repeat(64);
@@ -25,7 +26,7 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
   let now = 10000;
   const calls = [];
   const view = { loggedIn: true, wallpaperAccountKey: 'account', devices: [] };
-  const { session, DesktopPage, offerAvcRetry } = vm.runInNewContext(code, {
+  const { session, DesktopPage, offerAvcRetry, RemotePreferences } = vm.runInNewContext(code, {
     Date: { now: () => now },
     setTimeout: (callback, delay) => setTimeout(callback, delay).unref(), clearTimeout,
     deviceLockRequest: { cancel() {} },
@@ -34,7 +35,7 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
     videoStatus: () => '{"reusable":true}',
     hilog: { info() {}, warn() {}, error() {} },
     center: { updateConnection() {}, reset() {} },
-    client: { view, refreshDevices: async () => false },
+    client: { view, refreshDevices: async () => true },
     detached: { hasPane: () => false },
     pcHost: { supported: false },
     async invoke(raw) {
@@ -53,8 +54,55 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
   Object.assign(page, { getUIContext: () => ({ getRouter: () => ({ getParams: () => route }) }),
     safeReset() {}, retryRevision: 0, visible: true, surfaceId: 'surface', codecPreference: 0,
     desktopName: 'Test desktop', failureText: '' });
-  return { session, page, route, view, calls, offerAvcRetry, advanceTime: ms => { now += ms; } };
+  return { session, page, route, view, calls, offerAvcRetry, RemotePreferences, advanceTime: ms => { now += ms; } };
 }
+
+test('saved single-window FPS reaches the join and is restored after a lower setting report', async () => {
+  const values = new Map();
+  const { session, calls, RemotePreferences } = setup(command => {
+    if (command.op === 'peer_setting') return { sent: true };
+  }, { preferences: { getPreferencesSync: () => ({
+    getSync: (key, fallback) => values.get(key) ?? fallback,
+    putSync: (key, value) => values.set(key, value),
+    async flush() {},
+  }) } });
+  session.setVideoPreferences(new RemotePreferences({}));
+  await session.setting({ kind: 'fps', value: 144, localFpsLimit: 144 });
+  assert.equal(values.get(`fps_${key}`), 144);
+  session.setVideoPreferences(new RemotePreferences({}));
+  Object.assign(session, { busy: false, prepareVideo: async () => true, cancel: async () => {} });
+  await session.joinConfirmed(key);
+  assert.equal(calls.find(command => command.op === 'join').preferredFps, 144);
+
+  const sample = { settingsChannelOpen: false, center: { initialFps: 90,
+    localSessionFpsLimit: 120, remoteMaxFps: 90, reported: { fps: 30 } } };
+  const frame = { running: true, rendered: 1, renderedEpoch: 0, videoEpoch: 0, width: 1920, height: 1080 };
+  const sent = () => calls.filter(command => command.op === 'peer_setting');
+  session.restoreViewerFps(sample, frame);
+  sample.settingsChannelOpen = true;
+  session.restoreViewerFps(sample, { ...frame, renderedEpoch: 1 });
+  session.restoreViewerFps({ ...sample, center: { ...sample.center, reported: {} } }, frame);
+  await session.chain;
+  assert.equal(sent().length, 1);
+
+  session.restoreViewerFps(sample, frame);
+  session.restoreViewerFps(sample, frame);
+  await session.chain;
+  assert.deepEqual(sent().map(command => command.event.value), [144, 90]);
+  assert.equal(values.get(`fps_${key}`), 144);
+});
+
+test('single-window FPS backfill uses the first rendered size and does not resend a matching report', async () => {
+  const frame = { running: true, rendered: 1, renderedEpoch: 0, videoEpoch: 0, width: 1920, height: 1080 };
+  for (const [preferred, remote, reported, expected] of [[144, null, undefined, [60]], [144, 45, 30, []], [0, 90, 30, []]]) {
+    const { session, calls } = setup();
+    session.pendingViewerFps = preferred;
+    session.restoreViewerFps({ settingsChannelOpen: true, center: { initialFps: 30,
+      localSessionFpsLimit: 60, remoteMaxFps: remote, reported: { fps: reported } } }, frame);
+    await session.chain;
+    assert.deepEqual(calls.filter(command => command.op === 'peer_setting').map(command => command.event.value), expected);
+  }
+});
 
 test('a working room survives foreground changes and background input is blocked', async () => {
   const { session, page, calls } = setup();
@@ -167,6 +215,42 @@ test('a second background event supersedes an outstanding reconnect', async () =
   const second = session.takeMobileDesktopReturn(key);
   assert.ok(second);
   assert.notEqual(first, second);
+});
+
+test('switching to detached windows waits for device refresh before selecting and joining', async () => {
+  let startRefresh;
+  let finishRefresh;
+  const refreshing = new Promise(resolve => { startRefresh = resolve; });
+  const refreshDone = new Promise(resolve => { finishRefresh = resolve; });
+  let ready = false;
+  const ctx = setup(command => {
+    if (command.op === 'select_device') {
+      return ready ? { selectionValid: true } : { error: 'auth_busy' };
+    }
+  }, {
+    client: {
+      view: { loggedIn: true, wallpaperAccountKey: 'account', devices: [] },
+      async refreshDevices(force = false) {
+        startRefresh(force);
+        await refreshDone;
+        return ready;
+      },
+    },
+    pcHost: { supported: true },
+  });
+  let joined;
+  ctx.session.joinConfirmed = async deviceKey => { joined = deviceKey; };
+  const reconnect = ctx.page.retryDesktop(false, false, true);
+  const forced = await refreshing;
+  const selectedWhileRefreshing = ctx.calls.some(call => call.op === 'select_device');
+  ready = true;
+  finishRefresh();
+  await reconnect;
+  assert.equal(forced, false, 'a restart skips the background polling for ended rooms');
+  assert.equal(selectedWhileRefreshing, false);
+  assert.equal(ctx.calls.filter(call => call.op === 'select_device').length, 1);
+  assert.equal(joined, key);
+  assert.equal(ctx.session.multiRequested, true);
 });
 
 test('first-frame timeout starts at CONTROL open and failed transports do not offer AVC fallback', () => {

@@ -18,17 +18,10 @@ export class MobileInput {
   private sink: (events: RemoteInput[]) => boolean;
   private motion: RemoteInput | undefined = undefined;
   private timer: number = -1;
-  private residualX: number = 0; private residualY: number = 0;
   private wheelX: number = 0; private wheelY: number = 0;
   private modifiers: number[] = [];
   constructor(sink: (events: RemoteInput[]) => boolean) { this.sink = sink; }
   absolute(x: number, y: number): void { this.merge({action:'mouse_move_absolute',abs_x:x,abs_y:y}); }
-  relative(dx: number, dy: number): void {
-    this.residualX += dx; this.residualY += dy;
-    const x = Math.trunc(this.residualX); const y = Math.trunc(this.residualY);
-    this.residualX -= x; this.residualY -= y;
-    if(x !== 0 || y !== 0) { this.merge({action:'mouse_move_relative',delta_x:x,delta_y:y}); }
-  }
   scroll(dx: number, dy: number): void {
     this.wheelX += dx * 3; this.wheelY += dy * 3;
     const x = Math.trunc(this.wheelX); const y = Math.trunc(this.wheelY);
@@ -103,6 +96,6 @@ export class MobileInput {
   cancel(): void {
     if(this.timer>=0) { clearTimeout(this.timer); this.timer=-1; }
     this.motion=undefined; this.modifiers=[];
-    this.residualX=0;this.residualY=0;this.wheelX=0;this.wheelY=0;
+    this.wheelX=0;this.wheelY=0;
   }
 }

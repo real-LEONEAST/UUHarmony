@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.example.uus3c",
     "vendor": "example",
-    "versionCode": 1001002,
-    "versionName": "1.1.2",
+    "versionCode": 1001013,
+    "versionName": "1.1.13",
     "icon": "$media:uu_launcher",
     "label": "$string:app_name"
   }

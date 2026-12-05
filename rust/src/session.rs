@@ -3,7 +3,7 @@ use super::*;
 use crate::port_mapping::{BoundMapping, Config as PortMappingConfig, CAPTURE_TYPE as PORT_MAPPING};
 use crate::signal::SignalCore;
 #[derive(Default)]
-struct Lab { client_type:Option<u32>,multi_video:bool,decoder_envelope:Option<(u32,u32,u32,u32,u32)>,capture_type:u32, signal:SignalCore, desktop:crate::unlock_binding::BoundDesktop, targets:Vec<Value>, selected:Option<String>, offline:bool, offer_delay:u64, assist_fallback:bool, assist_v2:bool, leave:Option<RoomLeave>, port_mapping:Option<BoundMapping>, borrowed_mapping:bool }
+struct Lab { client_type:Option<u32>,multi_video:bool,primary_generation:u32,preferred_fps:Option<u64>,cursor_capture:Option<bool>,decoder_envelope:Option<(u32,u32,u32,u32,u32)>,capture_type:u32, signal:SignalCore, desktop:crate::unlock_binding::BoundDesktop, targets:Vec<Value>, selected:Option<String>, offline:bool, offer_delay:u64, assist_fallback:bool, assist_v2:bool, leave:Option<RoomLeave>, port_mapping:Option<BoundMapping>, borrowed_mapping:bool }
 impl Lab {
  fn stop_port_mapping(&mut self) -> Value {
   self.port_mapping = None;
@@ -29,7 +29,7 @@ fn decoder_envelope(v:&Value,multi:bool)->Result<(u32,u32,u32,u32,u32),&'static 
   extern "C"{fn s5_video_slot_ready_details(slot:u32,generation:u32,w:*mut u32,h:*mut u32,codec:*mut u32,level:*mut u32,fps:*mut u32)->bool;fn s5_video_ready_details(w:*mut u32,h:*mut u32,codec:*mut u32,level:*mut u32,fps:*mut u32)->bool;}
   let(mut w,mut h,mut codec,mut level,mut fps)=(0,0,0,0,0);
   let ok=if multi{let slot=v["renderSlot"].as_u64().filter(|n|*n==0).ok_or("primary_renderer_required")? as u32;let generation=v["videoGeneration"].as_u64().and_then(|n|u32::try_from(n).ok()).filter(|n|*n>0).ok_or("primary_renderer_required")?;unsafe{s5_video_slot_ready_details(slot,generation,&mut w,&mut h,&mut codec,&mut level,&mut fps)}}else{unsafe{s5_video_ready_details(&mut w,&mut h,&mut codec,&mut level,&mut fps)}};
-  if ok&&(2..=8192).contains(&w)&&(2..=8192).contains(&h)&&[1,2].contains(&codec)&&level>0&&level<=255&&(1..=60).contains(&fps){return Ok((w,h,codec,level,fps))}Err("primary_decoder_not_ready")
+  if ok&&(2..=8192).contains(&w)&&(2..=8192).contains(&h)&&[1,2].contains(&codec)&&level>0&&level<=255&&fps>0{return Ok((w,h,codec,level,fps))}Err("primary_decoder_not_ready")
  }
  #[cfg(not(target_env="ohos"))] {if multi{let _slot=v["renderSlot"].as_u64().filter(|n|*n==0).ok_or("primary_renderer_required")?;let _generation=v["videoGeneration"].as_u64().and_then(|n|u32::try_from(n).ok()).filter(|n|*n>0).ok_or("primary_renderer_required")?;Err("primary_decoder_not_ready")}else{Ok((1280,720,1,31,30))}}
 }
@@ -70,6 +70,17 @@ fn harmony_host(dev:&Value)->bool {
         let os = os.trim();
         os.eq_ignore_ascii_case("HarmonyOS") || os.to_ascii_lowercase().starts_with("harmonyos ")
     })
+}
+fn windows_cursor_capture(dev:&Value,client_type:u32,requested:&Value)->(Option<bool>, &'static str){
+    if client_type!=3 || dev["platform"]!=1 { return (None,"unsupported_platform"); }
+    let enabled=requested==true;
+    // Owned PC entries may omit their OS while still accepting desktop capture settings.
+    let Some(os)=dev["os"].as_str().map(str::trim).filter(|value|!value.is_empty()) else {
+        return (Some(enabled),"os_missing");
+    };
+    let os=os.to_ascii_lowercase();
+    if os=="windows" || os.starts_with("windows ") { (Some(enabled),"windows") }
+    else { (None,"os_unrecognized") }
 }
 fn bind_port_mapping(c: &Core, dev: &Value, options: &Value) -> Result<BoundMapping, Value> {
  if session_client_type(c) != Ok(3) || c.suspended || harmony_host(dev) {
@@ -115,6 +126,14 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
         request["decoderWidth"]=json!(l.decoder_envelope.map(|d|d.0).unwrap_or(1280));
         request["decoderHeight"]=json!(l.decoder_envelope.map(|d|d.1).unwrap_or(720));
         request["decoderFps"]=json!(l.decoder_envelope.map(|d|d.4).unwrap_or(30));
+        request["initialFps"]=json!(l.signal.initial_fps());
+        request["cursorCapture"]=json!(l.signal.cursor_capture());
+        request["multiVideo"]=json!(l.multi_video);
+        #[cfg(target_env="ohos")]
+        if l.multi_video {
+          extern "C" {fn s5_video_slot_max_instances(slot:u32,generation:u32)->u32;}
+          request["rendererLimit"]=json!(unsafe{s5_video_slot_max_instances(0,l.primary_generation)}.min(crate::advanced_controls::MAX_SCREENS as u32));
+        }
         let result=crate::peer::call(request);
         if !result["offer"].is_string(){l.desktop=Default::default()}
         return result;
@@ -203,7 +222,8 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
    if legacy&&!l.assist_fallback{return err("assistance_fallback_not_authorized")}
    let client_type=match session_client_type(c){Ok(t)=>t,Err(e)=>return err(e)};
    let decoder=match decoder_envelope(&v,v["multiVideo"]==true){Ok(d)=>Some(d),Err(e)=>return err(e)};
-   l.client_type=Some(client_type);l.leave=None;l.desktop=Default::default();l.multi_video=v["multiVideo"]==true;l.decoder_envelope=decoder;l.capture_type=1;l.assist_fallback=false;l.assist_v2=!legacy;l.selected=None;l.offer_delay=v["offerDelayMs"].as_u64().unwrap_or(0).min(3000);
+   l.cursor_capture=None;
+   l.client_type=Some(client_type);l.leave=None;l.desktop=Default::default();l.multi_video=v["multiVideo"]==true;l.preferred_fps=None;l.decoder_envelope=decoder;l.capture_type=1;l.assist_fallback=false;l.assist_v2=!legacy;l.selected=None;l.offer_delay=v["offerDelayMs"].as_u64().unwrap_or(0).min(3000);
    let path=if legacy{"/api/v1/room/join/share/by_code"}else{"/api/v2/room/join/share/by_code"};
    let mut r=c.request("assist_join",path,Some(json!({"connect_id":id,"connect_code":code})));r["request"]["timeoutMs"]=json!(12000);r
   },
@@ -232,19 +252,24 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
     }
    } else { None };
    let path=format!("/api/v1/room/join/by_device/{}",segment(dev["device_id"].as_str().unwrap()));
+   let (cursor_capture,cursor_target)=if data_only{(None,"data_only")}else{windows_cursor_capture(dev,client_type,&v["captureWindowsCursor"])};
    let leave=RoomLeave{device:dev["device_id"].as_str().unwrap().into(),client:c.id.client_id.clone(),owner:c.account.user_id.clone(),accepted:false,participant:None};
    l.desktop=if v["watch"]==false && !data_only {
      crate::unlock_binding::BoundDesktop::for_device(c,key)
    }else{Default::default()};
+   l.cursor_capture=cursor_capture;
    l.leave=Some(leave);
    l.capture_type=if port_mapping.is_some(){PORT_MAPPING}else if v["filesOnly"]==true||v["lockOnly"]==true{5}else if v["catalogOnly"]==true{7}else if v["terminalOnly"]==true{8}else{1};
-   l.port_mapping=port_mapping;l.client_type=Some(client_type);l.multi_video=multi;l.decoder_envelope=decoder;
+   l.port_mapping=port_mapping;l.client_type=Some(client_type);l.multi_video=multi;l.primary_generation=if multi{v["videoGeneration"].as_u64().unwrap_or(0) as u32}else{0};l.preferred_fps=if !multi&&!data_only{v["preferredFps"].as_u64().filter(|fps|crate::center::FPS_TIERS.contains(fps))}else{None};l.decoder_envelope=decoder;
    l.offer_delay=v["offerDelayMs"].as_u64().unwrap_or(0).min(3000);
-   l.selected=None;let mut r=c.request("join",&path,Some(json!({"force_join":false})));r["request"]["timeoutMs"]=json!(12000);r
+   l.selected=None;let mut r=c.request("join",&path,Some(json!({"force_join":false})));r["request"]["timeoutMs"]=json!(12000);
+   if !data_only {r["cursorTarget"]=json!(cursor_target);}
+   r
   },
   "join_response"=>{
    let kind=c.pending.as_ref().filter(|(id,k)|Some(*id)==v["id"].as_u64()&&["join","assist_join"].contains(&k.as_str())).map(|(_,k)|k.clone());
    let Some(kind)=kind else{return err("stale_join_response")};
+   let cursor_capture=l.cursor_capture.take();
    if kind=="assist_join"&&l.assist_v2&&matches!(v["httpStatus"].as_u64(),Some(404|405)){c.pending=None;l.client_type=None;l.assist_fallback=true;return json!({"assistFallback":true})}
    c.pending=None;c.last_http=v["httpStatus"].as_i64().unwrap_or(0);
    let b=serde_json::from_str::<Value>(v["body"].as_str().filter(|s|s.len()<=1048576).unwrap_or("")).unwrap_or(Value::Null);c.last_code=b["code"].as_i64().unwrap_or(-1);
@@ -254,7 +279,10 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
      if let Some(leave)=l.leave.as_mut(){leave.accepted=true;}
      room["client_type"]=json!(l.client_type.take());
      room["multi_video"]=json!(l.multi_video);
+     room["primary_generation"]=json!(l.primary_generation);
      room["decoder_envelope"]=json!(l.decoder_envelope);
+     room["preferred_fps"]=json!(l.preferred_fps.take());
+     room["cursor_capture"]=json!(cursor_capture);
      room["offer_delay_ms"]=json!(l.offer_delay);
      room["capture_type"]=json!(if l.capture_type==0{1}else{l.capture_type});
      let mut out=l.signal.start(room,&c.id.client_id,&c.id.device_id,now(&v));
@@ -270,7 +298,7 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
     }
    }
   },
-  "session_cancel"=>{l.prepare_session_close();l.client_type=None;l.desktop=Default::default();l.decoder_envelope=None;let leave=l.leave.take().and_then(|room|room.request(c));if c.pending.as_ref().is_some_and(|(_,k)|["join","assist_join"].contains(&k.as_str())){c.pending=None;}l.assist_fallback=false;l.selected=None;let mut result=l.signal.call(json!({"op":"signal_cancel"}));if let Some(request)=leave{result["leaveRequest"]=request;c.devices_refresh_failed=true;}result},
+  "session_cancel"=>{l.prepare_session_close();l.client_type=None;l.cursor_capture=None;l.desktop=Default::default();l.decoder_envelope=None;let leave=l.leave.take().and_then(|room|room.request(c));if c.pending.as_ref().is_some_and(|(_,k)|["join","assist_join"].contains(&k.as_str())){c.pending=None;}l.assist_fallback=false;l.selected=None;let mut result=l.signal.call(json!({"op":"signal_cancel"}));if let Some(request)=leave{result["leaveRequest"]=request;c.devices_refresh_failed=true;}result},
   "response"=>{
    let devices=c.pending.as_ref().is_some_and(|(id,k)|k=="devices"&&Some(*id)==v["id"].as_u64());
    let incoming=if devices{v["body"].as_str().filter(|s|s.len()<=1048576).and_then(|s|serde_json::from_str::<Value>(s).ok()).and_then(|b|b["data"]["my_binded_devices"].as_array().filter(|a|a.len()<=512).cloned()).unwrap_or_default()}else{Vec::new()};
@@ -359,6 +387,30 @@ pub fn cleanup(){let _=crate::peer::call(json!({"op":"peer_close"}));let mut l=l
     assert!(!harmony_host(&json!({"platform":2,"os":"HarmonyOS"})));
     assert!(!harmony_host(&json!({"platform":1,"name":"HarmonyOS"})));
     assert!(!harmony_host(&json!({"platform":1,"os":"Windows 11"})));
+ }
+ #[test]
+ fn windows_cursor_capture_preserves_the_choice_when_an_owned_pc_has_no_os() {
+    let windows=json!({"platform":1,"os":" Windows 11 "});
+    assert_eq!(windows_cursor_capture(&windows,3,&Value::Null),(Some(false),"windows"));
+    assert_eq!(windows_cursor_capture(&windows,3,&json!(true)),(Some(true),"windows"));
+    assert_eq!(windows_cursor_capture(&windows,3,&json!("true")),(Some(false),"windows"));
+    assert_eq!(windows_cursor_capture(&windows,2,&json!(true)),(None,"unsupported_platform"));
+    for device in [
+        json!({"platform":1}),
+        json!({"platform":1,"os":"   "}),
+        json!({"platform":1,"os":null}),
+    ] {
+        assert_eq!(windows_cursor_capture(&device,3,&Value::Null),(Some(false),"os_missing"));
+        assert_eq!(windows_cursor_capture(&device,3,&json!(false)),(Some(false),"os_missing"));
+        assert_eq!(windows_cursor_capture(&device,3,&json!(true)),(Some(true),"os_missing"));
+    }
+    for (device,why) in [
+        (json!({"platform":1,"os":"HarmonyOS 6"}),"os_unrecognized"),
+        (json!({"platform":1,"os":"Linux"}),"os_unrecognized"),
+        (json!({"platform":2,"os":"Windows 11"}),"unsupported_platform"),
+    ] {
+        assert_eq!(windows_cursor_capture(&device,3,&json!(true)),(None,why));
+    }
  }
 }
 

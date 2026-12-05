@@ -36,6 +36,7 @@ interface PortraitSize { width?: number; height?: number; }
 interface PortraitSetting { screenId: number; width: number; height: number; seq: number; sent: boolean; ack: boolean | null; error: string | null; beforeResolution?: PortraitSize | null; currentResolution?: PortraitSize | null; }
 export interface MultiSnapshot {
     multiVideo: boolean;
+    rendererLimit: number;
     registrationAck: boolean | null;
     inventoryReceived: boolean;
     inventoryGeneration?: number;
@@ -96,7 +97,7 @@ class Renderer {
 export class MultiVideoClient {
     private slots: Map<number, Renderer> = new Map();
     private queue: Promise<void> = Promise.resolve();
-    private current: MultiSnapshot = { multiVideo: true, registrationAck: null, inventoryReceived: false, screens: [], streams: [], tracks: [], error: null };
+    private current: MultiSnapshot = { multiVideo: true, rendererLimit: 0, registrationAck: null, inventoryReceived: false, screens: [], streams: [], tracks: [], error: null };
     private revision: number = 0;
     private sealed: boolean = false;
     private codec: number = 0;
@@ -117,6 +118,12 @@ export class MultiVideoClient {
     private async request(event: MultiEvent): Promise<MultiReply> { const command: MultiCommand = { op: 'peer_multi', event: event }; return JSON.parse(await invoke(JSON.stringify(command))) as MultiReply; }
     observe(fn: (value: MultiSnapshot) => void): () => void { const id = ++this.listenerId; this.listeners.set(id, fn); fn(this.current); return () => { this.listeners.delete(id); }; }
     snapshot(): MultiSnapshot { return this.current; }
+    freeSlot(excluded: number[]): number {
+        for (let slot = 0; slot < this.current.rendererLimit; slot++) {
+            if (!this.slots.has(slot) && !excluded.includes(slot)) { return slot; }
+        }
+        return -1;
+    }
     log(state: MultiSnapshot): void {
         const report=state.reportError;
         const reportKey=report?[report.action,report.errorCode,report.typeValue].join('/'):'none';
@@ -172,7 +179,7 @@ export class MultiVideoClient {
         this.publish(value);
     } }
     private enqueue(work: () => Promise<void>): Promise<void> { const next = this.queue.then(work); this.queue = next.catch(() => { }); return next; }
-    private async prepare(slot: number, surface: string, run: number, requestedCodec: number): Promise<Renderer> {
+    private async prepare(slot: number, surface: string, run: number, requestedCodec: number, screenId: number = -1): Promise<Renderer> {
         if (this.slots.has(slot) || !surface) {
             throw new Error('renderer_slot_unavailable');
         }
@@ -182,7 +189,11 @@ export class MultiVideoClient {
         }
         let task: Promise<string>;
         try {
-            task = startVideoSlot(slot, generation, surface, requestedCodec);
+            const screen = this.current.screens.find((item: ScreenRow) => item.id === screenId);
+            const size = screen?.currentResolution ?? screen?.initial ?? screen?.native;
+            const width = size && size.width >= 2 && size.width <= 8192 ? Math.floor(size.width / 2) * 2 : 0;
+            const height = size && size.height >= 2 && size.height <= 8192 ? Math.floor(size.height / 2) * 2 : 0;
+            task = startVideoSlot(slot, generation, surface, requestedCodec, width, height);
         }
         catch (_) {
             hardStopVideoSlot(slot, generation);
@@ -235,19 +246,21 @@ export class MultiVideoClient {
     }
     open(screenId: number, slot: number, surface: string): Promise<void> { if (this.sealed) { return Promise.reject(new Error('room_closed')); } const run = this.revision; return this.enqueue(async () => { if (run !== this.revision) {
         return;
-    } const existing = this.slots.get(slot);
+    }
+    if (slot < 0 || slot >= this.current.rendererLimit) { throw new Error('multi_video_screen_limit'); }
+    const existing = this.slots.get(slot);
     if (existing && (slot !== 0 || existing.bound || existing.retiring || existing.surface !== surface)) {
         throw new Error('renderer_slot_unavailable');
     }
     let opened = false; try {
-        const renderer = existing || await this.prepare(slot, surface, run, this.codec);
+        const renderer = existing || await this.prepare(slot, surface, run, this.codec, screenId);
         if (run !== this.revision) {
             await this.retire(slot);
             return;
         }
         let reply = await this.request({ action: 'open', screenId: screenId });
         if (reply.error) {
-            throw new Error('screen_open_failed');
+            throw new Error(reply.error);
         }
         opened = true;
         reply = await this.request({ action: 'bind', screenId: screenId, renderSlot: slot, generation: renderer.generation });
@@ -257,7 +270,7 @@ export class MultiVideoClient {
         renderer.bound = true;
         await this.waitForFrame(screenId, renderer, run);
     }
-    catch (_) {
+    catch (error) {
         if (opened && !this.sealed) {
             try {
                 await this.request({ action: 'close', screenId: screenId });
@@ -265,7 +278,7 @@ export class MultiVideoClient {
             catch (_) { }
         }
         await this.retire(slot);
-        throw new Error('renderer_open_failed');
+        throw new Error((error as Error).message || 'renderer_open_failed');
     } }); }
     private async waitForFrame(screenId: number, renderer: Renderer, run: number): Promise<void> {
         const deadline = Date.now() + 15000;
@@ -298,7 +311,7 @@ export class MultiVideoClient {
                 return;
             }
             try {
-                const renderer = await this.prepare(slot, surface, run, this.codec);
+                const renderer = await this.prepare(slot, surface, run, this.codec, screenId);
                 if (run !== this.revision) {
                     await this.retire(slot);
                     return;
@@ -315,7 +328,7 @@ export class MultiVideoClient {
                 let restored = false;
                 if (previous && !this.sealed && run === this.revision) {
                     try {
-                        const renderer = await this.prepare(slot, previous, run, this.codec);
+                        const renderer = await this.prepare(slot, previous, run, this.codec, screenId);
                         const reply = await this.request({ action: 'bind', screenId: screenId, renderSlot: slot, generation: renderer.generation });
                         if (!reply.error) {
                             renderer.bound = true;

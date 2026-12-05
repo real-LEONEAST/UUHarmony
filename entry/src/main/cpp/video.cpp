@@ -19,7 +19,8 @@
 #include <string>
 #include <vector>
 #include <algorithm>
-#include <array>
+#include <thread>
+#include <iterator>
 #include <cmath>
 #include <memory>
 
@@ -87,46 +88,65 @@ Capability QueryCapability(OH_AVCodecCategory category, int codec = 1)
 struct Buffer { uint32_t index; OH_AVBuffer *buffer; Clock::time_point queued = Clock::now(); };
 struct Frame { std::vector<uint8_t> bytes; uint32_t ts, flags; Clock::time_point arrival; uint64_t epoch; uint32_t orientation = 0; };
 struct Pending { int64_t pts; Clock::time_point arrival, submitted; uint64_t epoch; uint32_t orientation = 0; };
-struct Envelope { int width = 1280, height = 720, level = 31; };
-Envelope DecodeEnvelope(OH_AVCapability *cap, int codec = 1)
-{
-    // A supported square reserves both landscape and portrait without inventing a rectangle
-    // from independent maximum width/height ranges. Bound per-session allocation to 4096².
-    if (codec == 2) {
-        struct Candidate { int side, level, generalLevelIdc; };
-        for (auto c : {Candidate{4096, HEVC_LEVEL_6, 180}, {3072, HEVC_LEVEL_6, 180},
-                       {2560, HEVC_LEVEL_5, 150}, {2160, HEVC_LEVEL_5, 150},
-                       {1920, HEVC_LEVEL_5, 150}, {1280, HEVC_LEVEL_4, 120}}) {
-            OH_AVRange rate{};
-            if (cap && OH_AVCapability_IsVideoSizeSupported(cap, c.side, c.side) &&
-                OH_AVCapability_AreProfileAndLevelSupported(cap, HEVC_PROFILE_MAIN, c.level) &&
-                OH_AVCapability_GetVideoFrameRateRangeForSize(cap, c.side, c.side, &rate) == AV_ERR_OK &&
-                rate.minVal <= 30 && rate.maxVal >= 30) return {c.side, c.side, c.generalLevelIdc};
-        }
-        OH_AVRange rate{};
-        if (cap && OH_AVCapability_IsVideoSizeSupported(cap, 1280, 720) &&
-            OH_AVCapability_AreProfileAndLevelSupported(cap, HEVC_PROFILE_MAIN, HEVC_LEVEL_4) &&
-            OH_AVCapability_GetVideoFrameRateRangeForSize(cap, 1280, 720, &rate) == AV_ERR_OK &&
-            rate.minVal <= 30 && rate.maxVal >= 30) return {1280, 720, 120};
-        return {0, 0, 0};
-    }
-    struct Candidate { int side, sdkLevel, sdpLevel; };
-    for (auto c : {Candidate{4096, AVC_LEVEL_6, 60}, {3072, AVC_LEVEL_52, 52},
-                   {2880, AVC_LEVEL_51, 51}, {2560, AVC_LEVEL_51, 51},
-                   {2160, AVC_LEVEL_5, 50}, {1920, AVC_LEVEL_5, 50}, {1280, AVC_LEVEL_4, 40}}) {
-        if (cap && OH_AVCapability_IsVideoSizeSupported(cap, c.side, c.side) &&
-            OH_AVCapability_AreProfileAndLevelSupported(cap, AVC_PROFILE_BASELINE, c.sdkLevel))
-            return {c.side, c.side, c.sdpLevel};
-    }
-    return {};
-}
 uint32_t DecoderFpsLimit(OH_AVCapability *cap, int width, int height)
 {
     OH_AVRange rates{};
-    if (!cap || OH_AVCapability_GetVideoFrameRateRangeForSize(cap, width, height, &rates) != AV_ERR_OK) {
-        return 30;
+    if (!cap || OH_AVCapability_GetVideoFrameRateRangeForSize(cap, width, height, &rates) != AV_ERR_OK || rates.maxVal <= 0) return 0;
+    return static_cast<uint32_t>(rates.maxVal);
+}
+struct Envelope { int width = 0, height = 0, level = 0; };
+Envelope DecodeEnvelope(OH_AVCapability *cap, int codec, bool multi, s5video::DecodeSize desired)
+{
+    if (!cap) return {};
+    struct Level { int sdk, wire; };
+    const Level avc[] = {{AVC_LEVEL_6,60},{AVC_LEVEL_52,52},{AVC_LEVEL_51,51},
+                         {AVC_LEVEL_5,50},{AVC_LEVEL_4,40},{AVC_LEVEL_31,31}};
+    const Level hevc[] = {{HEVC_LEVEL_62,186},{HEVC_LEVEL_61,183},{HEVC_LEVEL_6,180},
+                          {HEVC_LEVEL_51,153},{HEVC_LEVEL_5,150},{HEVC_LEVEL_4,120}};
+    const auto *levels = codec == 2 ? hevc : avc;
+    const auto profile = codec == 2 ? static_cast<int>(HEVC_PROFILE_MAIN) : static_cast<int>(AVC_PROFILE_BASELINE);
+    int level = 0;
+    for (size_t i = 0; i < std::size(avc); ++i) {
+        if (OH_AVCapability_AreProfileAndLevelSupported(cap, profile, levels[i].sdk)) {
+            level = levels[i].wire;
+            break;
+        }
     }
-    return static_cast<uint32_t>(std::clamp(rates.maxVal, 1, 60));
+    if (!level) return {};
+    OH_AVRange widths{}, heights{};
+    int32_t widthAlignment = 2, heightAlignment = 2;
+    OH_AVCapability_GetVideoWidthAlignment(cap, &widthAlignment);
+    OH_AVCapability_GetVideoHeightAlignment(cap, &heightAlignment);
+    const auto align = [](int64_t size, int32_t step) {
+        if (step < 1 || step > s5video::kMaxViewerDimension) return 0;
+        const auto alignment = step % 2 == 0 ? step : step * 2;
+        const int bounded = static_cast<int>(std::clamp<int64_t>(size, 0, s5video::kMaxViewerDimension));
+        return bounded - bounded % alignment;
+    };
+    const int maxWidth = OH_AVCapability_GetVideoWidthRange(cap, &widths) == AV_ERR_OK ?
+        align(widths.maxVal, widthAlignment) : s5video::kMaxViewerDimension;
+    const int maxHeight = OH_AVCapability_GetVideoHeightRange(cap, &heights) == AV_ERR_OK ?
+        align(heights.maxVal, heightAlignment) : s5video::kMaxViewerDimension;
+    const auto heightForWidth = [&](int width, int64_t capHeight) {
+        OH_AVRange values{};
+        const bool ok = OH_AVCapability_GetVideoHeightRangeForWidth(cap, width, &values) == AV_ERR_OK;
+        return ok ? align(std::min<int64_t>(values.maxVal, capHeight), heightAlignment) : 0;
+    };
+    const auto widthForHeight = [&](int height, int64_t capWidth) {
+        OH_AVRange values{};
+        const bool ok = OH_AVCapability_GetVideoWidthRangeForHeight(cap, height, &values) == AV_ERR_OK;
+        return ok ? align(std::min<int64_t>(values.maxVal, capWidth), widthAlignment) : 0;
+    };
+    const auto supported = [&](s5video::DecodeSize size) {
+        if (!OH_AVCapability_IsVideoSizeSupported(cap, size.width, size.height)) return false;
+        if (codec != 2) return true;
+        OH_AVRange rates{};
+        return OH_AVCapability_GetVideoFrameRateRangeForSize(cap, size.width, size.height, &rates) == AV_ERR_OK &&
+            rates.minVal <= 30 && rates.maxVal >= 30;
+    };
+    const int64_t pixelBudget = multi ? s5video::kMultiPixelsPerDecoder : static_cast<int64_t>(maxWidth) * maxHeight;
+    const auto size = s5video::ChooseDecodeSize({maxWidth,maxHeight}, desired, pixelBudget, heightForWidth, widthForHeight, supported);
+    return {size.width, size.height, level};
 }
 struct Request {
     const uint32_t renderSlot, generation;
@@ -146,13 +166,15 @@ struct Request {
     uint32_t appliedOrientation = 0; // Only the render worker mutates codec parameters.
     std::atomic_int orientationApplyCode{0};
     std::atomic_int renderedWidth{0}, renderedHeight{0}, configWidth{1280}, configHeight{720}, sdpLevel{31};
-    std::atomic_uint decoderFpsLimit{30};
+    std::atomic_uint decoderFpsLimit{30}, pictureFpsLimit{0};
+    std::atomic<OH_AVCapability *> selectedCapability{nullptr}; // SDK-owned, selected hardware or software decoder.
     std::mutex statusMutex;
     std::string status = kIdleStatus;
     Request(uint32_t slot, uint32_t gen, bool legacy) : renderSlot(slot), generation(gen), legacyMode(legacy) {}
     void SetStatus(const std::string &text) { std::lock_guard<std::mutex> lock(statusMutex); status = text; }
     std::string Status() { std::lock_guard<std::mutex> lock(statusMutex); return status; }
-    napi_async_work work = nullptr; napi_deferred deferred = nullptr;
+    napi_deferred deferred = nullptr;
+    s5video::DecodeSize desiredSize;
     uint64_t surfaceId = 0;
     std::deque<Frame> frames; size_t queueBytes = 0, peakFrames = 0, peakBytes = 0;
     std::atomic_bool needIdr{true}, accepting{false};
@@ -164,7 +186,7 @@ struct Request {
     OH_AVCodec *codec = nullptr; OHNativeWindow *window = nullptr;
     bool started = false, safeToDelete = true;
     std::mutex mutex, diagnosticMutex; std::condition_variable cv;
-    uint64_t epochAuCount = 0; // Protected by mutex, reset on each media epoch.
+    std::atomic_int inputCapacity{s5video::kMaxAccessUnitBytes};
     std::deque<Buffer> inputs, outputs;
     std::atomic_int error{0}, width{0}, height{0};
     std::atomic_bool firstAu{false}, firstSps{false}, firstPps{false}, firstIdr{false};
@@ -238,15 +260,15 @@ struct Request {
 };
 using RequestPtr = std::shared_ptr<Request>;
 std::mutex gRegistryMutex;
-std::array<RequestPtr, s5video::kRendererSlots> gSlots;
+std::vector<RequestPtr> gSlots(1);
 uint32_t gGeneration = 0; // Registry-locked, process lifetime, never wraps or resets.
 // Intentionally never destructed: failed Destroy cannot prove callbacks ended.
-auto *const gQuarantine = new std::array<RequestPtr, s5video::kRendererSlots>;
+auto *const gQuarantine = new std::vector<RequestPtr>;
 std::string gLegacyIdleStatus = kIdleStatus;
 RequestPtr Lookup(uint32_t slot, uint32_t generation)
 {
-    if (slot >= gSlots.size() || generation == 0) return {};
     std::lock_guard<std::mutex> lock(gRegistryMutex);
+    if (slot >= gSlots.size() || generation == 0) return {};
     const auto &r = gSlots[slot];
     return r && !r->legacyMode && r->generation == generation ? r : RequestPtr{};
 }
@@ -258,7 +280,8 @@ RequestPtr Legacy()
 RequestPtr Reserve(uint32_t slot, bool legacy, const char *&failure)
 {
     std::lock_guard<std::mutex> lock(gRegistryMutex);
-    if (slot >= gSlots.size()) { failure = "Invalid renderer slot"; return {}; }
+    if (slot >= s5video::kScreenInventoryLimit) { failure = "Invalid renderer slot"; return {}; }
+    if (slot >= gSlots.size()) gSlots.resize(slot + 1);
     const auto &current = gSlots[slot];
     if (current && current->nativeBlocked.load()) { failure = "Video cleanup incomplete; slot requires process restart"; return {}; }
     if (current && current->running.load()) { failure = "Session already running"; return {}; }
@@ -267,11 +290,11 @@ RequestPtr Reserve(uint32_t slot, bool legacy, const char *&failure)
     r->phase = "reserved"; r->Publish(); gSlots[slot] = r;
     return r;
 }
-struct Work { RequestPtr request; };
+struct Work { RequestPtr request; bool cleanupHook = false; };
 void Quarantine(const RequestPtr &r)
 {
     std::lock_guard<std::mutex> lock(gRegistryMutex);
-    (*gQuarantine)[r->renderSlot] = r;
+    gQuarantine->push_back(r);
 }
 void OnError(OH_AVCodec *, int32_t code, void *data)
 {
@@ -285,12 +308,18 @@ void OnStreamChanged(OH_AVCodec *, OH_AVFormat *format, void *data)
     OH_AVFormat_GetIntValue(format, OH_MD_KEY_WIDTH, &cw); OH_AVFormat_GetIntValue(format, OH_MD_KEY_HEIGHT, &ch);
     OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_WIDTH, &w); OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_HEIGHT, &h);
     OH_AVFormat_GetIntValue(format, OH_MD_KEY_PIXEL_FORMAT, &pixel);
-    r.width.store(w ? w : cw); r.height.store(h ? h : ch);
+    const int width = w > 0 ? w : cw, height = h > 0 ? h : ch;
+    r.width.store(width); r.height.store(height);
+    const auto rate = width > 0 && height > 0 ? DecoderFpsLimit(r.selectedCapability.load(), width, height) : 0;
+    r.pictureFpsLimit.store(rate ? rate : 30);
     Log("STREAM_CHANGED picture=%dx%d coded=%dx%d pixel=%d", w, h, cw, ch, pixel); r.Publish();
 }
 void OnInput(OH_AVCodec *, uint32_t index, OH_AVBuffer *buffer, void *data)
 {
     auto &r = *static_cast<Request *>(data); bool overflow = false;
+    const int32_t capacity = OH_AVBuffer_GetCapacity(buffer);
+    int prior = r.inputCapacity.load();
+    while (capacity > 0 && capacity < prior && !r.inputCapacity.compare_exchange_weak(prior, capacity)) {}
     { std::lock_guard<std::mutex> lock(r.mutex); if (r.inputs.size() < 64) r.inputs.push_back({index, buffer}); else overflow = true; }
     if (overflow) r.Fail(-30, "InputCallbackBound"); r.cv.notify_all();
 }
@@ -335,17 +364,23 @@ bool Initialize(Request &r)
     Log("CAPABILITY codec=%d hardware=%s", codec, hw.json.c_str()); Log("CAPABILITY codec=%d software=%s", codec, sw.json.c_str());
     { std::lock_guard<std::mutex> lock(r.diagnosticMutex); r.capabilities = "[" + hw.json + "," + sw.json + "]"; }
     r.Record(0, "QueryCapabilities");
-    const bool swEligible = sw.cap && !sw.hardware && sw.sizeSupported && !sw.name.empty() && sw.name != hw.name && DecodeEnvelope(sw.cap, codec).width > 0;
-    const Capability *selected = hw.cap && hw.hardware && hw.sizeSupported && !hw.name.empty() && DecodeEnvelope(hw.cap, codec).width > 0 ? &hw : (swEligible ? &sw : nullptr);
+    const bool multi = !r.legacyMode;
+    const auto hwEnvelope = DecodeEnvelope(hw.cap, codec, multi, r.desiredSize);
+    const auto swEnvelope = DecodeEnvelope(sw.cap, codec, multi, r.desiredSize);
+    const bool swEligible = sw.cap && !sw.hardware && sw.sizeSupported && !sw.name.empty() && sw.name != hw.name && swEnvelope.width > 0;
+    const Capability *selected = hw.cap && hw.hardware && hw.sizeSupported && !hw.name.empty() && hwEnvelope.width > 0 ? &hw : (swEligible ? &sw : nullptr);
     if (!selected) {
-        Log("CODEC_UNAVAILABLE codec=%d hw_present=%d sw_present=%d hw_720=%d sw_720=%d hw_envelope=%d sw_envelope=%d", codec, hw.cap != nullptr, sw.cap != nullptr, hw.sizeSupported, sw.sizeSupported, DecodeEnvelope(hw.cap, codec).width, DecodeEnvelope(sw.cap, codec).width);
+        Log("CODEC_UNAVAILABLE codec=%d hw_present=%d sw_present=%d hw_720=%d sw_720=%d hw_envelope=%d sw_envelope=%d", codec, hw.cap != nullptr, sw.cap != nullptr, hw.sizeSupported, sw.sizeSupported, hwEnvelope.width, swEnvelope.width);
         if (codec == 2 && r.requestedCodec == 0) { Log("FALLBACK codec=HEVC reason=capability next=AVC"); continue; }
         r.Fail(-2, codec == 2 ? "NoHEVCCapabilityFor1280x720" : "NoH264CapabilityFor1280x720"); return false;
     }
     for (unsigned attempt = 1; attempt <= 2 && selected; ++attempt) {
         if (r.Stopping() || r.error.load()) return false;
         const bool rgba = s5video::UseSoftwareRgba(selected->hardware, selected->pixelCode == AV_ERR_OK, selected->rgba);
-        const auto envelope = DecodeEnvelope(selected->cap, codec);
+        const auto envelope = selected == &hw ? hwEnvelope : swEnvelope;
+        r.inputCapacity.store(s5video::kMaxAccessUnitBytes);
+        r.selectedCapability.store(selected->cap);
+        r.pictureFpsLimit.store(0);
         {
             std::lock_guard<std::mutex> lock(r.diagnosticMutex); r.attemptCount = attempt; r.hardware = selected->hardware; r.name = selected->name;
             r.pixelFormat = rgba ? AV_PIXEL_FORMAT_RGBA : -1; r.pixelPolicy = rgba ? "system_software_rgba" : "surface_default";
@@ -367,7 +402,7 @@ bool Initialize(Request &r)
             if (!format) { r.Fail(-4, "AVFormatCreate"); return false; }
             const bool values = OH_AVFormat_SetIntValue(format, OH_MD_KEY_WIDTH, envelope.width) &&
                 OH_AVFormat_SetIntValue(format, OH_MD_KEY_HEIGHT, envelope.height) &&
-                OH_AVFormat_SetIntValue(format, OH_MD_KEY_MAX_INPUT_SIZE, 1024 * 1024) &&
+                OH_AVFormat_SetIntValue(format, OH_MD_KEY_MAX_INPUT_SIZE, s5video::kMaxAccessUnitBytes) &&
                 (!rgba || OH_AVFormat_SetIntValue(format, OH_MD_KEY_PIXEL_FORMAT, AV_PIXEL_FORMAT_RGBA)) &&
                 OH_AVFormat_SetIntValue(format, OH_MD_KEY_ROTATION, 0);
             if (!values) { OH_AVFormat_Destroy(format); r.Fail(-41, "SetFormatValues"); return false; }
@@ -390,7 +425,8 @@ bool Initialize(Request &r)
                 if (!r.Step(st, "Start")) { r.Fail(st, "Start", true); return false; }
                 r.started = true;
                 r.configWidth.store(envelope.width); r.configHeight.store(envelope.height); r.sdpLevel.store(envelope.level);
-                r.decoderFpsLimit.store(DecoderFpsLimit(selected->cap, envelope.width, envelope.height));
+                const auto rate = DecoderFpsLimit(selected->cap, envelope.width, envelope.height);
+                r.decoderFpsLimit.store(rate ? rate : 30);
                 r.codecType.store(codec);
                 Log("DECODER_READY codec=%d width=%d height=%d level=%d hardware=%d fps_limit=%u", codec, envelope.width, envelope.height, envelope.level, selected->hardware, r.decoderFpsLimit.load());
                 if (r.Stopping() || r.error.load()) return false;
@@ -448,19 +484,7 @@ void BeginEpoch(const RequestPtr &r, uint64_t epoch)
     // transition must never revive older compressed frames or output.
     if (epoch <= r->videoEpoch.load()) return;
     r->videoEpoch.store(epoch, std::memory_order_release);
-    r->epochAuCount = 0;
     r->frames.clear(); r->queueBytes = 0; r->needIdr.store(true); r->cv.notify_all();
-}
-bool BeginEpochIfNoAu(const RequestPtr &r, uint64_t previous, uint64_t next)
-{
-    if (!r || r->Stopping() || !r->running.load()) return false;
-    std::lock_guard<std::mutex> lock(r->mutex);
-    if (r->Stopping() || !r->running.load() || r->videoEpoch.load() != previous ||
-        next <= previous || r->epochAuCount != 0) return false;
-    r->videoEpoch.store(next, std::memory_order_release);
-    r->epochAuCount = 0;
-    r->frames.clear(); r->queueBytes = 0; r->needIdr.store(true); r->cv.notify_all();
-    return true;
 }
 bool Observed(const RequestPtr &r, uint64_t epoch, uint32_t width, uint32_t height)
 {
@@ -479,19 +503,18 @@ bool ObservedSize(const RequestPtr &r, uint64_t epoch, uint32_t *width, uint32_t
 }
 bool SizeSupported(const RequestPtr &r, uint32_t width, uint32_t height)
 {
-    if (width < 2 || height < 2 || width > 8192 || height > 8192 || width % 2 || height % 2) return false;
+    if (width < 2 || height < 2 || width > s5video::kMaxViewerDimension || height > s5video::kMaxViewerDimension || width % 2 || height % 2) return false;
     if (!r || !r->accepting.load()) return false;
-    bool hardware = false;
-    { std::lock_guard<std::mutex> lock(r->diagnosticMutex); hardware = r->hardware; }
-    auto *cap = OH_AVCodec_GetCapabilityByCategory(r->codecType.load() == 2 ? OH_AVCODEC_MIMETYPE_VIDEO_HEVC : OH_AVCODEC_MIMETYPE_VIDEO_AVC, false, hardware ? HARDWARE : SOFTWARE);
-    return cap && width <= static_cast<uint32_t>(r->configWidth.load()) && height <= static_cast<uint32_t>(r->configHeight.load()) &&
+    auto *cap = r->selectedCapability.load();
+    const s5video::DecodeSize allocation{r->configWidth.load(), r->configHeight.load()};
+    return cap && s5video::FitsDecodeAllocation(allocation, {static_cast<int>(width),static_cast<int>(height)}) &&
         OH_AVCapability_IsVideoSizeSupported(cap, width, height);
 }
 int Submit(const RequestPtr &r, const uint8_t *bytes, size_t size, uint32_t ts, uint32_t flags, uint64_t epoch, uint32_t orientation = 0)
 {
     if (!s5video::ValidOrientation(orientation)) return 1;
     if (!r || epoch != r->videoEpoch.load() || !r->accepting.load() || r->Stopping() || r->error.load()) return 2;
-    if (!bytes || size == 0 || size > 1024 * 1024) { ++r->rejected; r->needIdr.store(true); return 1; }
+    if (!bytes || size == 0 || size > static_cast<size_t>(r->inputCapacity.load())) { ++r->rejected; r->needIdr.store(true); return 1; }
     ++r->au; r->firstAu.store(true);
     const auto nal = s5video::ObserveAnnexB(bytes, size, r->codecType.load());
     if (nal.sps) r->firstSps.store(true); if (nal.pps) r->firstPps.store(true); if (nal.idr) r->firstIdr.store(true);
@@ -502,8 +525,8 @@ int Submit(const RequestPtr &r, const uint8_t *bytes, size_t size, uint32_t ts, 
     // BeginEpoch uses this same lock. Never admit an old AU after it cleared the queue.
     if (epoch != r->videoEpoch.load() || !r->accepting.load() || r->Stopping()) return 2;
     const auto now = Clock::now();
-    if (r->frames.size() >= 8 || r->queueBytes + size > 2 * 1024 * 1024 ||
-        (!r->frames.empty() && now - r->frames.front().arrival > std::chrono::milliseconds(300))) r->needIdr.store(true);
+    if (s5video::QueueFull(r->frames.size(), r->queueBytes, size) ||
+        (!r->frames.empty() && now - r->frames.front().arrival > std::chrono::milliseconds(s5video::kQueueAgeMs))) r->needIdr.store(true);
     if (r->needIdr.load()) {
         r->discarded += r->frames.size(); r->frames.clear(); r->queueBytes = 0;
         // Preserve the existing SPS/PPS+IDR admission contract; observations above come from actual NALs.
@@ -538,6 +561,29 @@ extern "C" bool s5_video_ready_details(uint32_t *width, uint32_t *height, uint32
 }
 extern "C" bool s5_video_observed(uint64_t epoch, uint32_t w, uint32_t h) { return Observed(Legacy(), epoch, w, h); }
 extern "C" bool s5_video_observed_size(uint64_t epoch, uint32_t *w, uint32_t *h) { return ObservedSize(Legacy(), epoch, w, h); }
+// (0,0): current stream, falling back to the negotiated envelope until format is known.
+// Specific size: only return a verified capability of the active decoder, not a guess.
+uint32_t FpsForRequest(const RequestPtr &r, uint32_t w, uint32_t h) {
+    if (!r || !r->accepting.load() || r->Stopping() || r->error.load()) return 0;
+    if (!w && !h) {
+        const auto rate = r->pictureFpsLimit.load();
+        return rate ? rate : r->decoderFpsLimit.load();
+    }
+    return SizeSupported(r, w, h) ? DecoderFpsLimit(r->selectedCapability.load(), w, h) : 0;
+}
+extern "C" uint32_t s5_video_fps_for_size(uint32_t w, uint32_t h) { return FpsForRequest(Legacy(),w,h); }
+extern "C" uint32_t s5_video_slot_fps_for_size(uint32_t slot, uint32_t gen, uint32_t w, uint32_t h)
+{ return FpsForRequest(Lookup(slot,gen),w,h); }
+extern "C" uint32_t s5_video_slot_max_instances(uint32_t slot, uint32_t gen)
+{
+    const auto r = Lookup(slot,gen);
+    if (!r || !r->accepting.load() || r->Stopping() || r->error.load()) return 0;
+    auto *cap = r->selectedCapability.load();
+    if (!cap) return 0;
+    const int32_t instances = OH_AVCapability_GetMaxSupportedInstances(cap);
+    // Retain the existing offer size if the driver supplies no instance count.
+    return instances > 0 ? static_cast<uint32_t>(instances) : 3u;
+}
 extern "C" bool s5_video_size_supported(uint32_t w, uint32_t h) { return SizeSupported(Legacy(), w, h); }
 extern "C" int s5_submit_epoch(const uint8_t *bytes, size_t size, uint32_t ts, uint32_t flags, uint64_t epoch)
 { return Submit(Legacy(), bytes, size, ts, flags, epoch); }
@@ -576,29 +622,11 @@ extern "C" bool s5_video_slot_ready_details(uint32_t slot, uint32_t gen, uint32_
 extern "C" bool s5_video_slot_size_supported(uint32_t slot, uint32_t gen, uint32_t w, uint32_t h) { return SizeSupported(Lookup(slot, gen), w, h); }
 extern "C" bool s5_video_slot_observed(uint32_t slot, uint32_t gen, uint64_t epoch, uint32_t w, uint32_t h) { return Observed(Lookup(slot, gen), epoch, w, h); }
 extern "C" bool s5_video_slot_observed_size(uint32_t slot, uint32_t gen, uint64_t epoch, uint32_t *w, uint32_t *h) { return ObservedSize(Lookup(slot, gen), epoch, w, h); }
-void NoteEpochAu(const RequestPtr &r, uint64_t epoch)
-{
-    if (!r) return;
-    std::lock_guard<std::mutex> lock(r->mutex);
-    if (r->videoEpoch.load() == epoch && r->running.load() && !r->Stopping()) ++r->epochAuCount;
-}
-uint64_t EpochAus(const RequestPtr &r, uint64_t epoch)
-{
-    if (!r) return UINT64_MAX;
-    std::lock_guard<std::mutex> lock(r->mutex);
-    return r->videoEpoch.load() == epoch && r->running.load() && !r->Stopping() ? r->epochAuCount : UINT64_MAX;
-}
-extern "C" void s5_video_note_epoch_au(uint64_t epoch) { NoteEpochAu(Legacy(), epoch); }
-extern "C" void s5_video_slot_note_epoch_au(uint32_t slot, uint32_t gen, uint64_t epoch) { NoteEpochAu(Lookup(slot, gen), epoch); }
-extern "C" uint64_t s5_video_epoch_aus(uint64_t epoch) { return EpochAus(Legacy(), epoch); }
-extern "C" uint64_t s5_video_slot_epoch_aus(uint32_t slot, uint32_t gen, uint64_t epoch) { return EpochAus(Lookup(slot, gen), epoch); }
-extern "C" bool s5_video_begin_epoch_if_no_au(uint64_t previous, uint64_t next) { return BeginEpochIfNoAu(Legacy(), previous, next); }
-extern "C" bool s5_video_slot_begin_epoch_if_no_au(uint32_t slot, uint32_t gen, uint64_t previous, uint64_t next) { return BeginEpochIfNoAu(Lookup(slot, gen), previous, next); }
 extern "C" void s5_video_slot_rtp_queue_sample(uint32_t slot, uint32_t gen, uint64_t ms) { QueueSample(Lookup(slot, gen), ms); }
 extern "C" void s5_video_slot_stop(uint32_t slot, uint32_t gen, bool hard) { RequestStop(Lookup(slot, gen), hard); }
 extern "C" void s5_video_stop_all(bool hard)
 {
-    std::array<RequestPtr, s5video::kRendererSlots> requests;
+    std::vector<RequestPtr> requests;
     { std::lock_guard<std::mutex> lock(gRegistryMutex); requests = gSlots; }
     for (const auto &r : requests) RequestStop(r, hard);
 }
@@ -659,7 +687,7 @@ void Decode(Request &r)
         Frame frame; bool have = false, eos = false;
         {
             std::lock_guard<std::mutex> lock(r.mutex);
-            if (!r.frames.empty() && Clock::now() - r.frames.front().arrival > std::chrono::milliseconds(300)) r.needIdr.store(true);
+            if (!r.frames.empty() && Clock::now() - r.frames.front().arrival > std::chrono::milliseconds(s5video::kQueueAgeMs)) r.needIdr.store(true);
             if (r.needIdr.load() && !r.frames.empty()) { r.discarded += r.frames.size(); r.frames.clear(); r.queueBytes = 0; }
             if (!r.inputs.empty() && !r.eosInput) {
                 if (!r.frames.empty()) { b = r.inputs.front(); r.inputs.pop_front(); frame = std::move(r.frames.front()); r.frames.pop_front(); r.queueBytes -= frame.bytes.size(); have = true; }
@@ -669,10 +697,12 @@ void Decode(Request &r)
         if (have || eos) {
             // The worker may have popped a frame just before an epoch transition.
             // Return its input buffer to the local queue instead of submitting it.
-            if (have && frame.epoch != r.videoEpoch.load()) {
+            const bool oversized = have && frame.bytes.size() > static_cast<size_t>(r.inputCapacity.load());
+            if (have && (frame.epoch != r.videoEpoch.load() || oversized)) {
                 std::lock_guard<std::mutex> lock(r.mutex);
                 if (r.inputs.size() < 64) r.inputs.push_front(b);
                 else { r.Fail(-30, "InputCallbackBound"); }
+                if (oversized) r.needIdr.store(true);
                 ++r.discarded;
                 continue;
             }
@@ -728,11 +758,11 @@ void Decode(Request &r)
     }
     // Intentional stop/SurfaceDestroyed is a lifecycle outcome, never a decoder failure.
 }
-void Execute(napi_env, void *data)
+void Execute(const RequestPtr &request)
 {
-    const auto request = static_cast<Work *>(data)->request;
     auto &r = *request;
-    Log("BEGIN slot=%u gen=%u bounded_AU_frames=8 bytes=2097152 age_ms=300 init=1280x720 surface_first=true", r.renderSlot, r.generation);
+    Log("BEGIN slot=%u gen=%u bounded_AU_frames=%zu bytes=%d age_ms=%d surface_first=true", r.renderSlot, r.generation,
+        s5video::kQueueFrames, s5video::kMaxAccessUnitBytes, s5video::kQueueAgeMs);
     if (Initialize(r)) Decode(r);
     r.accepting.store(false);
     r.cleaning.store(true); r.Phase("cleanup");
@@ -761,21 +791,27 @@ void Execute(napi_env, void *data)
         r.report = r.SnapshotLocked(); r.SetStatus(r.report);
     }
     if (!r.safeToDelete) Quarantine(request);
+    r.running.store(false);
     Log("RELEASE slot=%u gen=%u au=%u submitted=%u decoded=%u rendered=%u error=%d cleanup_complete=%d", r.renderSlot, r.generation, r.au.load(), r.submitted.load(), r.decoded.load(), r.rendered.load(), r.error.load(), r.safeToDelete);
 }
-void Complete(napi_env env, napi_status status, void *data)
+void CancelWorker(void *data)
 {
-    auto *holder = static_cast<Work *>(data); const auto r = holder->request;
-    if (r->report.empty()) {
-        { std::lock_guard<std::mutex> lock(r->diagnosticMutex); r->workerDone = true; r->released = true; r->cleanupComplete = true; r->phase = "cancelled"; }
-        r->cancel.store(true); r->Publish(); r->report = r->Status();
-    }
-    napi_value result; napi_create_string_utf8(env, r->report.c_str(), r->report.size(), &result);
-    // Only this Request is completed. It never clears a successor or sibling slot.
-    r->running.store(false);
-    if (status == napi_ok) napi_resolve_deferred(env, r->deferred, result);
-    else { napi_value e; napi_create_error(env, nullptr, result, &e); napi_reject_deferred(env, r->deferred, e); }
-    napi_delete_async_work(env, r->work); r->work = nullptr; delete holder;
+    auto &work = *static_cast<Work *>(data);
+    work.cleanupHook = false;
+    RequestStop(work.request, true);
+}
+void FinalizeWorker(napi_env env, void *data, void *)
+{
+    const std::unique_ptr<Work> work(static_cast<Work *>(data));
+    if (env && work->cleanupHook) napi_remove_env_cleanup_hook(env, CancelWorker, work.get());
+}
+void Complete(napi_env env, napi_value, void *context, void *)
+{
+    if (!env) return;
+    const auto &r = static_cast<Work *>(context)->request;
+    napi_value result = nullptr;
+    if (napi_create_string_utf8(env, r->report.c_str(), r->report.size(), &result) == napi_ok)
+        napi_resolve_deferred(env, r->deferred, result);
 }
 bool Uint32(napi_env env, napi_value value, uint32_t &result)
 {
@@ -785,14 +821,14 @@ bool Uint32(napi_env env, napi_value value, uint32_t &result)
 }
 bool Identity(napi_env env, napi_value slotValue, napi_value generationValue, uint32_t &slot, uint32_t &gen)
 {
-    return Uint32(env, slotValue, slot) && slot < s5video::kRendererSlots && Uint32(env, generationValue, gen) && gen != 0;
+    return Uint32(env, slotValue, slot) && slot < s5video::kScreenInventoryLimit && Uint32(env, generationValue, gen) && gen != 0;
 }
 bool Surface(napi_env env, napi_value value, uint64_t &sid)
 {
     char surface[32]{}; size_t len = 0;
     return napi_get_value_string_utf8(env, value, surface, sizeof(surface), &len) == napi_ok && s5video::ParseSurfaceId(surface, len, sid);
 }
-napi_value StartRequest(napi_env env, const RequestPtr &r, uint64_t sid, uint32_t codec)
+napi_value StartRequest(napi_env env, const RequestPtr &r, uint64_t sid, uint32_t codec, s5video::DecodeSize desired = {})
 {
     const char *failure = nullptr;
     {
@@ -802,22 +838,41 @@ napi_value StartRequest(napi_env env, const RequestPtr &r, uint64_t sid, uint32_
             for (const auto &other : gSlots) {
                 if (other && other != r && other->surfaceId == sid && (other->running.load() || other->nativeBlocked.load())) { failure = "Surface is already leased by another renderer"; break; }
             }
-            if (!failure) { r->surfaceId = sid; r->requestedCodec = static_cast<int>(codec); r->startConsumed = true; }
+            if (!failure) { r->surfaceId = sid; r->requestedCodec = static_cast<int>(codec); r->desiredSize = desired; r->startConsumed = true; }
         }
     }
     if (failure) { napi_throw_error(env, nullptr, failure); return nullptr; }
     r->Phase("queued");
-    auto *holder = new Work{r};
+    auto work = std::make_unique<Work>(Work{r});
     napi_value promise = nullptr, name = nullptr;
+    napi_threadsafe_function complete = nullptr;
     auto ret = napi_create_promise(env, &r->deferred, &promise);
     if (ret == napi_ok) ret = napi_create_string_utf8(env, "S5LiveVideo", NAPI_AUTO_LENGTH, &name);
-    if (ret == napi_ok) ret = napi_create_async_work(env, nullptr, name, Execute, Complete, holder, &r->work);
-    if (ret == napi_ok) ret = napi_queue_async_work(env, r->work);
+    if (ret == napi_ok) {
+        ret = napi_create_threadsafe_function(env, nullptr, nullptr, name, 1, 1,
+            work.get(), FinalizeWorker, work.get(), Complete, &complete);
+    }
+    if (ret == napi_ok) {
+        auto *holder = work.release();
+        ret = napi_add_env_cleanup_hook(env, CancelWorker, holder);
+        if (ret == napi_ok) {
+            holder->cleanupHook = true;
+            try {
+                // Live decoders must not occupy the N-API pool used by signaling and input.
+                std::thread([r, complete] {
+                    Execute(r);
+                    if (napi_call_threadsafe_function(complete, r.get(), napi_tsfn_nonblocking) != napi_closing)
+                        napi_release_threadsafe_function(complete, napi_tsfn_release);
+                }).detach();
+            } catch (const std::system_error &) { ret = napi_generic_failure; }
+        }
+        if (ret != napi_ok) napi_release_threadsafe_function(complete, napi_tsfn_abort);
+    }
     if (ret != napi_ok) {
         { std::lock_guard<std::mutex> lock(r->diagnosticMutex); r->phase = "failed"; r->workerDone = true; r->released = true; r->cleanupComplete = true; }
-        r->Fail(-43, "QueueVideoWorker"); if (r->work) napi_delete_async_work(env, r->work); r->work = nullptr;
-        r->running.store(false); delete holder;
-        napi_throw_error(env, nullptr, "Cannot queue live video worker"); return nullptr;
+        r->Fail(-43, "QueueVideoWorker");
+        r->running.store(false);
+        napi_throw_error(env, nullptr, "Cannot start live video worker"); return nullptr;
     }
     return promise;
 }
@@ -848,27 +903,40 @@ napi_value Play(napi_env env, napi_callback_info info)
 napi_value ReserveSlot(napi_env env, napi_callback_info info)
 {
     size_t argc = 1; napi_value argv[1]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr); uint32_t slot = 0;
-    if (argc != 1 || !Uint32(env, argv[0], slot) || slot >= s5video::kRendererSlots) { napi_throw_error(env, nullptr, "Expected renderer slot 0 or 1"); return nullptr; }
+    if (argc != 1 || !Uint32(env, argv[0], slot) || slot >= s5video::kScreenInventoryLimit) { napi_throw_error(env, nullptr, "Renderer slot outside inventory range"); return nullptr; }
     const char *failure = nullptr; auto r = Reserve(slot, false, failure);
     if (!r) { napi_throw_error(env, nullptr, failure); return nullptr; }
     napi_value result; napi_create_uint32(env, r->generation, &result); return result;
 }
 napi_value PlaySlot(napi_env env, napi_callback_info info)
 {
-    size_t argc = 4; napi_value argv[4]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr); uint32_t slot = 0, gen = 0, codec = 0; uint64_t sid = 0;
-    if (argc < 3 || argc > 4 || !Identity(env, argv[0], argv[1], slot, gen) || !Surface(env, argv[2], sid) || (argc == 4 && (!Uint32(env, argv[3], codec) || codec > 2))) { napi_throw_error(env, nullptr, "Expected slot, native generation, Surface ID and optional codec"); return nullptr; }
-    return StartRequest(env, Lookup(slot, gen), sid, codec);
+    size_t argc = 6; napi_value argv[6]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    uint32_t slot = 0, gen = 0, codec = 0, width = 0, height = 0; uint64_t sid = 0;
+    if (argc < 3 || argc == 5 || !Identity(env, argv[0], argv[1], slot, gen) || !Surface(env, argv[2], sid) ||
+        (argc >= 4 && (!Uint32(env, argv[3], codec) || codec > 2)) ||
+        (argc == 6 && (!Uint32(env, argv[4], width) || !Uint32(env, argv[5], height) ||
+                       width > s5video::kMaxViewerDimension || height > s5video::kMaxViewerDimension))) {
+        napi_throw_error(env, nullptr, "Expected slot, native generation, Surface ID, optional codec and size");
+        return nullptr;
+    }
+    return StartRequest(env, Lookup(slot, gen), sid, codec, {static_cast<int>(width), static_cast<int>(height)});
 }
-napi_value Capabilities(napi_env env, napi_callback_info)
+std::string CodecCapabilities(int codec)
 {
-    const auto hw = QueryCapability(HARDWARE), sw = QueryCapability(SOFTWARE);
+    const auto hw = QueryCapability(HARDWARE, codec), sw = QueryCapability(SOFTWARE, codec);
     auto *cap = hw.cap && hw.hardware && hw.sizeSupported ? hw.cap : (sw.cap && !sw.hardware && sw.sizeSupported ? sw.cap : nullptr); OH_AVRange rate720{}, rate1080{};
     const bool p720 = cap && OH_AVCapability_IsVideoSizeSupported(cap, 1280, 720), p1080 = cap && OH_AVCapability_IsVideoSizeSupported(cap, 1920, 1080);
     const bool r720 = p720 && OH_AVCapability_GetVideoFrameRateRangeForSize(cap, 1280, 720, &rate720) == AV_ERR_OK;
     const bool r1080 = p1080 && OH_AVCapability_GetVideoFrameRateRangeForSize(cap, 1920, 1080, &rate1080) == AV_ERR_OK;
-    const std::string text = "{\"available\":" + Bool(cap) + ",\"hardware\":" + Bool(cap && OH_AVCapability_IsHardware(cap)) +
+    return "{\"available\":" + Bool(cap) + ",\"hardware\":" + Bool(cap && OH_AVCapability_IsHardware(cap)) +
         ",\"supports720p\":" + Bool(p720) + ",\"supports1080p\":" + Bool(p1080) + ",\"max720Fps\":" + (r720 ? std::to_string(rate720.maxVal) : "null") +
-        ",\"max1080Fps\":" + (r1080 ? std::to_string(rate1080.maxVal) : "null") + ",\"sessionFpsLimit\":60,\"decoders\":[" + hw.json + "," + sw.json + "]}";
+        ",\"max1080Fps\":" + (r1080 ? std::to_string(rate1080.maxVal) : "null") + ",\"decoders\":[" + hw.json + "," + sw.json + "]}";
+}
+napi_value Capabilities(napi_env env, napi_callback_info)
+{
+    auto text = CodecCapabilities(1);
+    text.pop_back();
+    text += ",\"hevc\":" + CodecCapabilities(2) + "}";
     napi_value v; napi_create_string_utf8(env, text.c_str(), text.size(), &v); return v;
 }
 napi_value SizeSupport(napi_env env, napi_callback_info info)

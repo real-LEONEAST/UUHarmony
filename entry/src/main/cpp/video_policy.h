@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -8,7 +9,57 @@ namespace s5video {
 constexpr int kInitialWidth = 1280;
 constexpr int kInitialHeight = 720;
 constexpr int kDrainMs = 1000;
-constexpr size_t kRendererSlots = 3;
+constexpr int kQueueAgeMs = 300;
+// Match the Rust RTP reassembler's AU budget, including Annex B parameter sets.
+constexpr int32_t kMaxAccessUnitBytes = 8 * 1024 * 1024;
+constexpr size_t kQueueFrames = (144 * kQueueAgeMs + 999) / 1000;
+constexpr bool QueueFull(size_t frames, size_t bytes, size_t nextBytes)
+{
+    return frames >= kQueueFrames || bytes + nextBytes > kMaxAccessUnitBytes;
+}
+// The viewer inventory bounds slot IDs. Renderers are allocated on demand.
+constexpr uint32_t kScreenInventoryLimit = 32;
+constexpr int kMaxViewerDimension = 8192;
+constexpr int64_t kMultiPixelsPerDecoder = 4096LL * 4096;
+struct DecodeSize {
+    int width = 0, height = 0;
+    constexpr int64_t Pixels() const { return static_cast<int64_t>(width) * height; }
+};
+constexpr bool FitsDecodeAllocation(DecodeSize allocation, DecodeSize picture)
+{
+    return picture.Pixels() <= allocation.Pixels();
+}
+
+template <typename HeightForWidth, typename WidthForHeight, typename Supported>
+constexpr DecodeSize ChooseDecodeSize(DecodeSize maximum, DecodeSize desired, int64_t pixelBudget,
+                            HeightForWidth heightForWidth, WidthForHeight widthForHeight, Supported supported)
+{
+    const auto fits = [&](DecodeSize size) {
+        return size.width >= 2 && size.height >= 2 && size.width <= maximum.width &&
+            size.height <= maximum.height && size.Pixels() <= pixelBudget && supported(size);
+    };
+    if (fits(desired)) return desired;
+    DecodeSize best, forOrientation;
+    const auto consider = [&](DecodeSize size) {
+        if (!fits(size)) return;
+        if (size.Pixels() > best.Pixels()) best = size;
+        if ((size.height > size.width) == (desired.height > desired.width) &&
+            size.Pixels() > forOrientation.Pixels()) forOrientation = size;
+    };
+    for (const auto size : {DecodeSize{kInitialWidth, kInitialHeight}, DecodeSize{1920,1080},
+                            DecodeSize{2560,1440}, DecodeSize{3840,2160}, DecodeSize{5120,1440},
+                            DecodeSize{7680,4320}, DecodeSize{1080,1920}, DecodeSize{1440,2560},
+                            DecodeSize{2160,3840}, DecodeSize{1440,5120}}) {
+        consider(size);
+    }
+    for (const int width : {maximum.width, desired.width, 7680, 5120, 4096, 3840, 2560, 2160, 1920, 1440, 1280, 1080, 720}) {
+        if (width >= 2 && width <= maximum.width) consider({width, heightForWidth(width, pixelBudget / width)});
+    }
+    for (const int height : {maximum.height, desired.height, 7680, 5120, 4096, 3840, 2560, 2160, 1920, 1440, 1280, 1080, 720}) {
+        if (height >= 2 && height <= maximum.height) consider({widthForHeight(height, pixelBudget / height), height});
+    }
+    return desired.Pixels() > 0 && forOrientation.Pixels() > 0 ? forOrientation : best;
+}
 
 struct FirstFailure {
     std::string stage, kind;

@@ -2,8 +2,9 @@ import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { TouchMode } from './MobileTouch';
 import { RemoteInputPreferences, normalizeInputPreferences } from './RemoteInteractionModel';
+import { FPS_TIERS } from './FrameRate';
 
-// Only local mode and speed are persisted. Capture, watch and account state are not.
+// Local interaction preferences and the last explicitly selected FPS for each owned target.
 export class RemotePreferences {
   available: boolean = true;
   private context: common.Context;
@@ -31,8 +32,9 @@ export class RemotePreferences {
       const x=store.getSync('mouseX',20); const y=store.getSync('mouseY',30);
       value.mouseSize=typeof size==='number'&&Number.isFinite(size)?Math.max(0.8,Math.min(1.4,size)):1;
       value.mouseOpacity=typeof opacity==='number'&&Number.isFinite(opacity)?Math.max(0.4,Math.min(1,opacity)):0.8;
-      value.mouseX=typeof x==='number'&&Number.isFinite(x)?Math.max(0,x):20;
-      value.mouseY=typeof y==='number'&&Number.isFinite(y)?Math.max(0,y):30;
+      // Signed values allow dragging left or up from the old 20/30 position defaults.
+      value.mouseX=typeof x==='number'&&Number.isFinite(x)?x:20;
+      value.mouseY=typeof y==='number'&&Number.isFinite(y)?y:30;
       this.available = true; return value;
     } catch (_) {
       this.available = false;
@@ -46,6 +48,41 @@ export class RemotePreferences {
   saveVideoCodec(value:number):Promise<boolean> {
     const selected=value===1?1:0;
     const next=this.tail.then(async()=>{try{const store=this.getStore();store.putSync('videoCodec',selected);store.putSync('videoCodecPolicy',2);await store.flush();return true;}catch(_){return false;}});
+    this.tail=next;return next;
+  }
+  loadWindowsCursorCapture(): boolean {
+    try { return this.getStore().getSync('captureWindowsCursor', false) === true; } catch (_) { return false; }
+  }
+  saveWindowsCursorCapture(enabled: boolean): Promise<boolean> {
+    const next = this.tail.then(async () => {
+      try {
+        const store = this.getStore();
+        const previous = store.getSync('captureWindowsCursor', false);
+        store.putSync('captureWindowsCursor', enabled);
+        try {
+          await store.flush();
+          return true;
+        } catch (_) {
+          store.putSync('captureWindowsCursor', previous);
+          return false;
+        }
+      } catch (_) { return false; }
+    });
+    this.tail = next;
+    return next;
+  }
+  loadTargetFps(deviceKey:string):number {
+    if(!/^[0-9a-f]{64}$/i.test(deviceKey)){return 0;}
+    try {
+      const fps=this.getStore().getSync('fps_'+deviceKey,0);
+      return typeof fps==='number'&&FPS_TIERS.includes(fps)?fps:0;
+    } catch (_) {return 0;}
+  }
+  saveTargetFps(deviceKey:string,fps:number):Promise<boolean> {
+    if(!/^[0-9a-f]{64}$/i.test(deviceKey)||!FPS_TIERS.includes(fps)){return Promise.resolve(false);}
+    const next=this.tail.then(async()=>{
+      try{const store=this.getStore();store.putSync('fps_'+deviceKey,fps);await store.flush();return true;}catch(_){return false;}
+    });
     this.tail=next;return next;
   }
   loadExternalKeyboard(defaultValue:boolean):boolean {

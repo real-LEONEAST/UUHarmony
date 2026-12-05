@@ -105,7 +105,7 @@ export const videoMetrics: () => string;
 export const reserveVideoSlot: (slot: number) => number;
 // Consumes one reservation. Promise completes after cleanup; poll matching status
 // for ready/firstRender. Moving Surface requires cleanup and a new reservation.
-export const startVideoSlot: (slot: number, generation: number, surfaceId: string, codec?: number) => Promise<string>;
+export const startVideoSlot: (slot: number, generation: number, surfaceId: string, codec?: number, width?: number, height?: number) => Promise<string>;
 export const videoSlotStatus: (slot: number, generation: number) => string;
 export const videoSlotMetrics: (slot: number, generation: number) => string;
 export const videoSlotSizeSupport: (slot: number, generation: number, width: number, height: number) => string;

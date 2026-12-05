@@ -5,12 +5,14 @@ interface Point {x:number; y:number;}
 export struct VirtualKeyControl {
  @Prop control:VirtualControl={id:'',kind:'unsupported',label:'',name:'',x:0,y:0,radius:24,opacity:0.7,visible:true,draggable:false,ownerId:'',order:0,actions:[],enabled:false,issues:[]};
  runtime:VirtualKeyRuntime|undefined=undefined;
+ observeContacts:(event:TouchEvent)=>void=()=>{};
  @Prop controlSize:number=48;
  @Prop highlight:boolean=false;
  @State private held:boolean=false;
  private points:Map<number,Point>=new Map();
  private touch(event:TouchEvent):void{
   event.stopPropagation();const runtime=this.runtime;if(!runtime){return;}
+  this.observeContacts(event);
   const live:number[]=[];for(const point of event.touches){if(!(event.type===TouchType.Up&&event.changedTouches.some((changed:TouchObject)=>changed.id===point.id))){live.push(point.id);}}runtime.observeContacts(live);
   if(event.type===TouchType.Down){for(const point of event.changedTouches){if(this.points.has(point.id)){continue;}this.points.set(point.id,{x:point.windowX,y:point.windowY});if(runtime.down(point.id,this.control,point.y<this.controlSize/2?120:-120)){this.held=true;if(this.control.kind==='direction'){const dx=(point.x-this.controlSize/2)/(this.controlSize/2);const dy=(point.y-this.controlSize/2)/(this.controlSize/2);runtime.move(point.id,this.control,dx,dy);}}}}
   else if(event.type===TouchType.Move){for(const point of event.touches){const prior=this.points.get(point.id);if(!prior){continue;}const dx=(point.x-this.controlSize/2)/(this.controlSize/2);const dy=(point.y-this.controlSize/2)/(this.controlSize/2);runtime.move(point.id,this.control,dx,dy,point.windowX-prior.x,point.windowY-prior.y);prior.x=point.windowX;prior.y=point.windowY;}}

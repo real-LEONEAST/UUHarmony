@@ -10,6 +10,17 @@ pub const H264_FMTP:&str="level-asymmetry-allowed=1;packetization-mode=1;profile
 // requests (402), even when enhanced privacy is advertised. CaptureParams still
 // follow remote resolution; runtime stream requests keep physical dimensions -1.
 pub const OWNED_DESKTOP_CONNECT_TYPE:u64=1;
+// Windows 4.47.0.5146 descriptors use this bool in CaptureParams and CaptureSettingRequest.
+// VideoSession passes it to the streamer as the capture cursor blend flag.
+pub(crate) const CURSOR_CAPTURE_FIELD:u32=3;
+pub(crate) fn cursor_capture_field(payload: &[u8]) -> i32 {
+    decode_wire(payload).ok().and_then(|fields| fields.into_iter().find_map(|field| {
+        match (field.number, field.value) {
+            (CURSOR_CAPTURE_FIELD, WireValue::Varint(value @ 0..=1)) => Some(value as i32),
+            _ => None,
+        }
+    })).unwrap_or(-1)
+}
 static LOCAL_DISPLAY:std::sync::Mutex<Option<(u32,u32,u32)>>=std::sync::Mutex::new(None);
 pub fn local_display(w:u64,h:u64,hz:u64)->Result<(),&'static str>{if !(2..=16384).contains(&w)||!(2..=16384).contains(&h)||!(1..=1000).contains(&hz){return Err("invalid_viewer_display")};*LOCAL_DISPLAY.lock().unwrap()=Some((w as u32,h as u32,hz as u32));Ok(())}
 #[cfg(test)]mod recovery_tests{
@@ -37,6 +48,7 @@ pub struct Shape {
     pub height:u32,
     pub fps:u32,
     pub chroma:u32,
+    pub cursor_capture:Option<bool>,
     pub decoders:Vec<Decoder>,
     pub display_modes:Vec<[u32;3]>,
     pub displays:Vec<Display>,
@@ -88,9 +100,14 @@ impl Shape {
         let mut out=Vec::new(); int(1,self.capture_type.into(),&mut out);
         if [1,8].contains(&self.capture_type) { int(2,u64::MAX,&mut out); }
         if [1,5].contains(&self.capture_type) {
-            let mut params=Vec::new(); int(1,1,&mut params); int(2,5,&mut params); int(4,3,&mut params);
+            let mut params=Vec::new();
+            let option=if self.capture_type==1 {crate::center::fps_option(self.fps.into())}else{1};
+            int(1,option,&mut params); int(2,5,&mut params); int(4,3,&mut params);
             let mut size=Vec::new(); int(1,self.width.into(),&mut size); int(2,self.height.into(),&mut size);
             bytes(5,&size,&mut params);
+            if self.capture_type==1 {
+                if let Some(enabled)=self.cursor_capture { int(CURSOR_CAPTURE_FIELD,enabled.into(),&mut params); }
+            }
             if self.capture_type==1 { int(7,self.chroma.into(),&mut params); int(10,2,&mut params); int(11,self.fps.into(),&mut params); }
             bytes(3,&params,&mut out);
             for d in &self.decoders {

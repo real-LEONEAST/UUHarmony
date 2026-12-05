@@ -96,6 +96,26 @@ export class WindowPolicy {
   setRemoteOrientation(value:number):void{if(!Number.isInteger(value)||value<0||value>4){return;}this.remoteOrientation=value;this.queuePolicy();}
   getRemoteOrientation():number{return this.remoteOrientation;}
   private orientation():window.Orientation{return this.phoneWindow()?(this.wantedRemote?([window.Orientation.USER_ROTATION_LANDSCAPE,window.Orientation.PORTRAIT,window.Orientation.LANDSCAPE,window.Orientation.PORTRAIT_INVERTED,window.Orientation.LANDSCAPE_INVERTED][this.remoteOrientation]):window.Orientation.AUTO_ROTATION_RESTRICTED):window.Orientation.UNSPECIFIED;}
+  observeDisplay(listener:(value:display.Display|undefined)=>void):()=>void {
+    const current=this.main;
+    const read=(displayId?:number):void=>{
+      let value:display.Display|undefined;
+      try{
+        const id=displayId??current?.getWindowProperties().displayId;
+        value=id===undefined?display.getDefaultDisplaySync():display.getDisplayByIdSync(id);
+      }catch(_){try{value=display.getDefaultDisplaySync();}catch(_){}}
+      listener(value);
+    };
+    const changed=(_id:number):void=>{read();};
+    const moved=(id:number):void=>{read(id);};
+    try{display.on('change',changed);}catch(_){}
+    try{current?.on('displayIdChange',moved);}catch(_){}
+    read();
+    return ()=>{
+      try{display.off('change',changed);}catch(_){}
+      try{current?.off('displayIdChange',moved);}catch(_){}
+    };
+  }
   ownWindowId():number{try{return this.main?.getWindowProperties().id??0;}catch(_){return 0;}}
   ownWindowFocused():boolean{try{return this.main?.isFocused()===true;}catch(_){return false;}}
   bindRemoteClose(action:()=>void):()=>void {

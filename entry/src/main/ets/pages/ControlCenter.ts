@@ -1,15 +1,16 @@
+import { selectableFps } from './FrameRate';
 import { DisplayState, displayStatus, displayErrorText } from './DisplayModel';
 export interface SettingRequest {kind:string;value?:number|string;enabled?:boolean;width?:number;height?:number;confirmed?:boolean;localFpsLimit?:number;}
-export interface SettingReply {seq?:number;sent?:boolean;sentMessages?:number;totalMessages?:number;remoteAck?:boolean|null;error?:string;watch?:boolean;localApplied?:boolean;inputUnreleased?:number;display?:DisplayState;}
-interface DecoderCaps {available?:boolean;hardware?:boolean;supports720p?:boolean;supports1080p?:boolean;max720Fps?:number|null;max1080Fps?:number|null;sessionFpsLimit?:number;}
+export interface SettingReply {seq?:number;sent?:boolean;sentMessages?:number;totalMessages?:number;remoteAck?:boolean|null;error?:string;watch?:boolean;localApplied?:boolean;inputUnreleased?:number;display?:DisplayState;cursorCaptureWire?:number;}
+interface DecoderCaps {available?:boolean;hardware?:boolean;supports720p?:boolean;supports1080p?:boolean;max720Fps?:number|null;max1080Fps?:number|null;}
 export interface DecoderSample {nowMs:number;lastFrameMs:number;decoded:number;rendered:number;received?:number;running:boolean;width?:number;height?:number;renderedEpoch?:number;videoEpoch?:number;renderSlot?:number;generation?:number;codec?:number;queueMs?:number;rtpQueueMs?:number;decoderMs?:number;arrivalToRenderMs?:number;discarded?:number;}
 interface SettingRecord {seq:number;request:SettingRequest;sentMessages:number;totalMessages:number;sent:boolean;remoteAck:boolean|null;ackSupported:boolean;}
-interface RemoteReport {fps?:number;quality?:number;width?:number;height?:number;customBps?:number;}
-interface CenterReport {remoteAutoLock?:boolean|null;autoLockSupported?:boolean;remoteLocked?:boolean|null;autoUnlockSupported?:boolean|null;privacyError?:string|null;privacyReplyError?:number|null;privacySaverError?:number|null;privacySupport?:number;privacyCurrent?:number;privacyOwned?:boolean;settings:SettingRecord[];reported:RemoteReport;syncCount:number;remoteMaxFps:number|null;remoteCapWidth:number|null;remoteCapHeight:number|null;localSessionFpsLimit:number;}
+interface RemoteReport {fps?:number;fpsLiteral?:number;quality?:number;width?:number;height?:number;customBps?:number;}
+interface CenterReport {remoteAutoLock?:boolean|null;autoLockSupported?:boolean;remoteLocked?:boolean|null;autoUnlockSupported?:boolean|null;privacyError?:string|null;privacyReplyError?:number|null;privacySaverError?:number|null;privacySupport?:number;privacyCurrent?:number;privacyOwned?:boolean;settings:SettingRecord[];reported:RemoteReport;syncCount:number;remoteMaxFps:number|null;remoteCapWidth:number|null;remoteCapHeight:number|null;initialFps?:number;localSessionFpsLimit:number;}
 interface LossSample {expected:number;receivedUnique:number;lostEstimate:number;lossPercent:number|null;method:string;}
 export interface ConnectionInfo {method?:string|null;protocol?:string|null;}
 interface LinkSample {bytesIn?:number|null;bytesOut?:number|null;nack?:number|null;pli?:number|null;}
-export interface NetworkSample {elapsedMs:number;videoRtpBytesApprox:number;videoPackets:number;loss:LossSample;rttMs:number|null;watch:boolean;inputSent:number;center:CenterReport;display?:DisplayState;link?:LinkSample|null;inputQueueMs?:number;coalescedPointer?:number;error?:string;}
+export interface NetworkSample {elapsedMs:number;videoRtpBytesApprox:number;videoPackets:number;loss:LossSample;rttMs:number|null;watch:boolean;inputSent:number;center:CenterReport;settingsChannelOpen?:boolean;display?:DisplayState;link?:LinkSample|null;inputQueueMs?:number;coalescedPointer?:number;error?:string;}
 function metric(value:number|null|undefined,unit:string='',digits:number=0):string {
   return typeof value==='number'&&Number.isFinite(value)?value.toFixed(digits)+unit:'—';
 }
@@ -42,10 +43,20 @@ export class ControlCenter {
   observe(fn:((v:ControlView)=>void)|undefined):void{this.notify=fn;if(fn){fn(this.view);}}
   connect(fn:(r:SettingRequest)=>Promise<string>):void{this.dispatch=fn;}
   private show():void{if(this.notify){this.notify(this.view);}}
-  capabilities(jsonText:string,refreshRate:number):void {
-    const cap=JSON.parse(jsonText) as DecoderCaps;this.screenRate=refreshRate;
+  capabilities(jsonText:string):void {
+    const cap=JSON.parse(jsonText) as DecoderCaps;
     this.view.supports720p=!!cap.supports720p;this.view.supports1080p=!!cap.supports1080p;
-    this.view.capability=`本地显示 ${refreshRate||'未知'} Hz · 等待会话解码能力`;this.show();
+    this.updateCapability();this.show();
+  }
+  setDisplayRefresh(refreshRate:number):void {
+    if(this.screenRate===refreshRate){return;}
+    this.screenRate=refreshRate;
+    this.updateCapability();this.show();
+  }
+  private updateCapability():void {
+    const c=this.last?.center;
+    const codec=this.lastVideo?.codec===2?'H.265':this.lastVideo?.codec===1?'H.264':'—';
+    this.view.capability=c?`本地显示 ${this.screenRate||'未知'} Hz · ${codec} 当前尺寸解码上限 ${c.localSessionFpsLimit} 帧/秒 · 被控端编码能力 ${metric(c.remoteMaxFps,' 帧/秒')} · 可选上限 ${this.view.maxFps} 帧/秒`:`本地显示 ${this.screenRate||'未知'} Hz · 等待会话解码能力`;
   }
   async apply(request:SettingRequest,label:string):Promise<void>{
     const row=this.view.rows.find((r:ControlRow)=>r.kind===request.kind);if(row){row.local=label;row.send='正在排队';row.ack='未确认';row.seq=0;}this.show();
@@ -65,7 +76,7 @@ export class ControlCenter {
     this.view.transportProtocol=protocol;
     this.show();
   }
-  reset():void{this.last=undefined;this.lastVideo=undefined;const cap=this.view;this.view=new ControlView();this.view.sessionReset=cap.sessionReset+1;this.view.supports720p=cap.supports720p;this.view.supports1080p=cap.supports1080p;this.view.capability='等待会话解码能力';this.show();}
+  reset():void{this.last=undefined;this.lastVideo=undefined;const cap=this.view;this.view=new ControlView();this.view.sessionReset=cap.sessionReset+1;this.view.supports720p=cap.supports720p;this.view.supports1080p=cap.supports1080p;this.updateCapability();this.show();}
   sample(p:NetworkSample,v:DecoderSample,width:number,height:number,keepDisplay:boolean=false):void {
     if(p.error){return;}
     const previous=this.last,elapsed=previous?p.elapsedMs-previous.elapsedMs:0;
@@ -92,9 +103,10 @@ export class ControlCenter {
     this.view.actualVideo=`${size} · 实收 ${metric(receivedFps,' 帧/秒',1)} · 送显 ${metric(fps,' 帧/秒',1)}`;
     const c=p.center;
     const requested=c.settings.filter((s:SettingRecord)=>s.request.kind==='fps').pop();
-    const requestedFps=requested?.request.value;
+    const requestedFps=requested?.request.value??c.initialFps;
+    const reportedFps=c.reported.fps??c.reported.fpsLiteral;
     const requestStatus=requested?.remoteAck===false?'（被控端拒绝）':requested?.remoteAck===true?'（被控端已确认请求）':requested?.sent?'（已发送，待确认）':requested?'（未发出）':'';
-    this.view.fpsStatus=`帧率目标 ${requestedFps===undefined?'默认':requestedFps+' 帧/秒'}${requestStatus} · 被控端设置回报 ${metric(c.reported.fps,' 帧/秒')}`;
+    this.view.fpsStatus=`帧率目标 ${requestedFps===undefined?'默认':requestedFps+' 帧/秒'}${requestStatus} · 被控端设置回报 ${metric(reportedFps,' 帧/秒')}`;
     this.view.network=[
       `往返时延 ${metric(p.rttMs,' ms',1)} · RTP 丢包估算 ${metric(p.loss.lossPercent,'%',2)}`,
       `传输接收 ${metric(receive,' Mbps',2)} · 发送 ${metric(send,' Mbps',2)}`,
@@ -106,11 +118,11 @@ export class ControlCenter {
       `解码 ${metric(frame?v.decoderMs:undefined,' ms')} · 帧到达后送显 ${metric(frame?v.arrivalToRenderMs:undefined,' ms')} · 解码队列丢弃 ${metric(frame?v.discarded:undefined)}`,
       `输入已发 ${p.inputSent} · 本机排队 ${metric(p.inputQueueMs,' ms')} · 合并移动 ${metric(p.coalescedPointer)}`
     ].join('\n');
-    this.view.privacyError=c.privacyError||'';this.view.privacyErrorCode=c.privacyReplyError||c.privacySaverError||0;this.view.autoLockKnown=typeof c.remoteAutoLock==='boolean';this.view.remoteAutoLock=c.remoteAutoLock===true;this.view.autoLockSupported=!!c.autoLockSupported;this.view.remoteLockKnown=typeof c.remoteLocked==='boolean';this.view.remoteLocked=c.remoteLocked===true;this.view.unlockCapabilityKnown=typeof c.autoUnlockSupported==='boolean';this.view.autoUnlockSupported=c.autoUnlockSupported===true;this.view.privacySupport=c.privacySupport||0;this.view.privacyCurrent=c.privacyCurrent||0;this.view.privacyOwned=!!c.privacyOwned;this.view.maxFps=Math.min(60,this.screenRate>0?this.screenRate:30,c.localSessionFpsLimit||30,c.remoteMaxFps||60);
-    this.view.capability=`本地显示 ${this.screenRate||'未知'} Hz · ${codec} 解码上限 ${c.localSessionFpsLimit} 帧/秒 · 被控端编码能力 ${metric(c.remoteMaxFps,' 帧/秒')} · 可选上限 ${this.view.maxFps} 帧/秒`;
+    this.view.privacyError=c.privacyError||'';this.view.privacyErrorCode=c.privacyReplyError||c.privacySaverError||0;this.view.autoLockKnown=typeof c.remoteAutoLock==='boolean';this.view.remoteAutoLock=c.remoteAutoLock===true;this.view.autoLockSupported=!!c.autoLockSupported;this.view.remoteLockKnown=typeof c.remoteLocked==='boolean';this.view.remoteLocked=c.remoteLocked===true;this.view.unlockCapabilityKnown=typeof c.autoUnlockSupported==='boolean';this.view.autoUnlockSupported=c.autoUnlockSupported===true;this.view.privacySupport=c.privacySupport||0;this.view.privacyCurrent=c.privacyCurrent||0;this.view.privacyOwned=!!c.privacyOwned;this.view.maxFps=selectableFps(c.localSessionFpsLimit,c.remoteMaxFps??null);
+    this.updateCapability();
     for(const row of this.view.rows){const record=c.settings.find((s:SettingRecord)=>s.seq===row.seq);if(record){row.send=record.sent?'已发送 '+record.sentMessages+'/'+record.totalMessages:'部分或未发送 '+record.sentMessages+'/'+record.totalMessages;row.ack=record.remoteAck===true?(row.kind==='privacy'?'电脑已确认防窥状态':row.kind==='auto_lock'?'电脑已回报相同设置':'远端ACK通过'):record.remoteAck===false?(row.kind==='auto_lock'?'电脑仍回报不同设置':'远端拒绝'):record.ackSupported?'未收到远端确认':'协议无对应ACK';}
       if(row.kind==='auto_lock'){row.reported=this.view.autoLockKnown?'电脑报告：'+(this.view.remoteAutoLock?'开启':'关闭'):'尚未收到电脑的自动锁屏状态';}
-      const q=c.reported;if(row.kind==='quality'&&q.quality!==undefined){row.reported='远端报告quality='+q.quality;}if(row.kind==='fps'&&q.fps!==undefined){row.reported='被控端设置回报 '+q.fps+' 帧/秒';}if(row.kind==='resolution'&&q.width&&q.height){row.reported=`远端报告${q.width}×${q.height}；解码${width}×${height}`;}
+      const q=c.reported;if(row.kind==='quality'&&q.quality!==undefined){row.reported='远端报告quality='+q.quality;}if(row.kind==='fps'){row.reported=reportedFps===undefined?'无远端状态回报':'被控端设置回报 '+reportedFps+' 帧/秒';}if(row.kind==='resolution'&&q.width&&q.height){row.reported=`远端报告${q.width}×${q.height}；解码${width}×${height}`;}
     }
     this.show();
   }

@@ -15,7 +15,7 @@ import { UiColor } from './UiFoundation';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { WindowPolicy, windowPolicy } from './WindowPolicy';
-import { detached } from './DetachedCoordinator';
+import { detached, DetachedScreenShortcut } from './DetachedCoordinator';
 import { session } from './SessionClient';
 import { MultiSnapshot } from './MultiVideoClient';
 import { HardwareInput } from './HardwareInputModel';
@@ -34,6 +34,7 @@ struct DetachedView {
   private ownedInput:OwnedInputDispatcher=new OwnedInputDispatcher((events:RemoteInput[])=>this.sendNative(events),()=>this.releaseWindowInputs());
   private virtualRuntime:VirtualKeyRuntime=new VirtualKeyRuntime(this.ownedInput.ownership(),(kind:string,id:string)=>this.virtualLocal(kind,id),(delta:number)=>this.virtualWheel(delta),(id:number,dx:number,dy:number,end:boolean)=>this.virtualDrag(id,dx,dy,end),(id:number,controlId:string,dx:number,dy:number,end:boolean,commit:boolean)=>this.virtualRound(id,controlId,dx,dy,end,commit));
   @State private screenLabel: string = '显示器';
+  @State private screenShortcuts: DetachedScreenShortcut[] = [];
   @State private headerWidth: number = 800;
   @State private titleMerged: boolean = false;
   @State private titleInset: number = 0;
@@ -107,7 +108,7 @@ struct DetachedView {
 
   aboutToAppear(): void {
     this.offVirtualAccount=client.monitor((view:AuthView)=>{const scope=view.loggedIn?(view.wallpaperAccountKey||'unavailable'):'offline';if(this.virtualAccount&&scope!==this.virtualAccount){this.releaseWindowInputs();this.virtualKeysOn=false;this.virtualPlan=undefined;}this.virtualAccount=scope;});
-    this.offCoordinator = detached.observe(() => { this.gate(); });
+    this.offCoordinator = detached.observe(() => { this.updateScreenShortcuts(); this.gate(); });
     this.policy = detached.getPolicy(this.lease);
     this.policy?.applyRemote(true);
     if (this.policy) {
@@ -122,6 +123,7 @@ struct DetachedView {
         const index = state.screens.findIndex((item) => item.id === this.screenId);
         const row = index >= 0 ? state.screens[index] : undefined;
         this.screenLabel = index >= 0 ? '显示器 ' + (index + 1) + (row?.name ? ' · ' + row.name : '') : '显示器';
+        this.updateScreenShortcuts();
         const stream = state.streams.find((item) => item.screenId === this.screenId);
         this.ready = !!stream?.mappingConfirmed && !!stream?.videoFrameObserved;
         this.message = stream?.error || (!this.ready ? '等待此显示器的新画面' : '');
@@ -134,7 +136,9 @@ struct DetachedView {
       });
     }
     this.offSession = session.observe(() => {
-      if (!session.busy && !session.isClosing) { detached.disconnected(); }this.gate();
+      if (!session.busy && !session.isClosing) { detached.disconnected(); }
+      this.updateScreenShortcuts();
+      this.gate();
     });
   }
 
@@ -160,6 +164,14 @@ struct DetachedView {
     this.offSession();
     this.input.resetLocal();
     detached.focus(this.lease, false);
+  }
+
+  private updateScreenShortcuts(): void {
+    const shortcuts = detached.screenShortcuts(this.lease);
+    if (shortcuts.length !== this.screenShortcuts.length || shortcuts.some((shortcut: DetachedScreenShortcut, index: number) =>
+      shortcut.lease !== this.screenShortcuts[index].lease || shortcut.label !== this.screenShortcuts[index].label)) {
+      this.screenShortcuts = shortcuts;
+    }
   }
 
   private gate(): void {
@@ -234,7 +246,6 @@ struct DetachedView {
           .gesture(TapGesture({ count: 2 }).onAction(() => {
             if (this.titleMerged) { this.policy?.toggleRemoteWindowSize(); }
           }));
-        Row({space:3}){ForEach([0,1,2],(id:number)=>{if(detached.hasScreen(id)){Button('屏'+(id+1),{type:ButtonType.Normal}).fontColor(UiColor.text).backgroundColor(UiColor.primarySoft).fontColor(UiColor.primary).id('focusDetachedScreen'+id).fontSize(12).height(36).borderRadius(12).onClick(()=>{detached.showScreen(id);})}})} 
         Button(this.virtualKeysOn?'关闭按键':'虚拟按键').id('detachedVirtualToggle').onClick(()=>this.toggleVirtualKeys())
         if(this.virtualKeysOn&&this.virtualPlan?.camera?.enabled){Button(this.cameraMode?'指针':'视角').id('detachedCameraToggle').onClick(()=>{this.releaseWindowInputs();this.cameraMode=!this.cameraMode;this.syncVirtualGate();})}
         Button('关闭此屏幕',{type:ButtonType.Normal}).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).id('closeDetachedScreen'+this.screenId).borderRadius(12).height(40).fontSize(12).onClick(()=>{detached.close(this.lease).catch(()=>{this.message='关闭失败，请重试';});})
@@ -248,6 +259,25 @@ struct DetachedView {
           .onClick(() => { session.disconnectAllWindows(); });
       }.height(48).padding({ left: 12, right: this.titleMerged ? this.titleInset : 12 })
         .width('100%').backgroundColor(UiColor.surface)
+
+      if (this.screenShortcuts.length > 0) {
+        Scroll() {
+          Row({ space: 4 }) {
+            ForEach(this.screenShortcuts, (shortcut: DetachedScreenShortcut) => {
+              Button({ type: ButtonType.Normal }) {
+                Text(shortcut.label).fontSize(12).maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .fontColor(this.lease === shortcut.lease ? UiColor.onPrimary : UiColor.primary)
+              }.height(34).constraintSize({ maxWidth: 220 }).padding({ left: 10, right: 10 })
+                .borderRadius(12).backgroundColor(this.lease === shortcut.lease ? UiColor.primary : UiColor.primarySoft)
+                .id('focusDetachedScreen' + shortcut.screenId)
+                .accessibilityText(shortcut.label + (this.lease === shortcut.lease ? '，本窗口' : '，切换到此窗口'))
+                .onClick(() => { detached.showScreen(shortcut.screenId, shortcut.lease); })
+            }, (shortcut: DetachedScreenShortcut) => shortcut.lease + '/' + shortcut.label)
+          }.height(42).padding({ left: 12, right: 12 })
+        }.width('100%').height(42).scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
+          .scrollBar(BarState.Auto).backgroundColor(UiColor.surface)
+      }
 
       Stack() {
         XComponent({ id: 'detachedDesktop', type: XComponentType.SURFACE, controller: this.controller })
