@@ -2,15 +2,15 @@
 
 **在鸿蒙手机、平板和电脑上远程控制电脑、传输文件与共享屏幕。** UUHarmony 兼容网易 UU 远程服务，支持用鸿蒙设备连接 Windows 电脑或开启共享的鸿蒙电脑。
 
-[下载最新版 v1.1.2](https://github.com/real-LEONEAST/UUHarmony/releases/latest) · [构建与发行](docs/BUILD-RELEASE.md) · [问题反馈](https://github.com/real-LEONEAST/UUHarmony/issues)
+[下载最新版 v1.1.13](https://github.com/real-LEONEAST/UUHarmony/releases/latest) · [构建与发行](docs/BUILD-RELEASE.md) · [问题反馈](https://github.com/real-LEONEAST/UUHarmony/issues)
 
-> **版本说明**：GitHub Releases 当前最新安装包为 [**v1.1.2**](https://github.com/real-LEONEAST/UUHarmony/releases/tag/v1.1.2)；`main` 分支源码已更新至 **1.1.13**，包含新版远控操作面板、紧凑虚拟鼠标、触控板手势和多屏媒体更新，可直接按下方步骤从源码构建体验。
+> [**v1.1.13**](https://github.com/real-LEONEAST/UUHarmony/releases/tag/v1.1.13) 包含新版远控操作面板、紧凑虚拟鼠标、触控板手势和多屏媒体更新。也可按下方步骤从源码构建。
 
 ![UUHarmony 功能海报，展示远程控制、文件传输与屏幕共享](docs/media/uuharmony-hero.jpg)
 
 ## 快速开始
 
-1. **获取安装包**：前往 [GitHub Releases](https://github.com/real-LEONEAST/UUHarmony/releases/latest) 下载 `UUHarmony-v1.1.2.hap`（未签名 ARM64 Release 构建，手机、平板与鸿蒙电脑共用同一包，需 **HarmonyOS API 26 及以上**，发行页附有 SHA-256 校验值）。如需体验 `1.1.13` 的最新功能，请见 [从源码构建](#从源码构建)。
+1. **获取安装包**：前往 [GitHub Releases](https://github.com/real-LEONEAST/UUHarmony/releases/latest) 下载 `UUHarmony-v1.1.13.hap`（未签名 ARM64 Release 构建，手机、平板与鸿蒙电脑共用同一包，需 **HarmonyOS API 26 及以上**，发行页附有 SHA-256 校验值）。
 2. **签名并安装**：在 DevEco Studio 中配置调试签名并登记目标设备后安装；覆盖安装时保持应用标识与签名身份一致。详见 [安装和分发说明](docs/BUILD-RELEASE.md#安装和分发)。
 3. **登录并连接**：打开 UUHarmony，使用 UU 账号**扫码登录**或**短信验证码登录**。在「我的设备」中选择已启用 UU 远程的 Windows 电脑，或在 UUHarmony 中开启共享的鸿蒙电脑即可开始远控。
 
@@ -42,7 +42,7 @@ $env:DEVECO_HOME = 'C:/DevEco Studio'
 node scripts/build.cjs release
 ```
 
-将 `DEVECO_HOME` 改为本机的 DevEco Studio 安装路径。构建脚本会从 `build-profile.example.json5` 生成无签名配置，并在 `.build/release/` 输出未签名的 ARM64 Release HAP 与 APP。如需复现已发行版本，请切换到对应版本标签（例如 `v1.1.2`）。详见 [完整构建指南](docs/BUILD-RELEASE.md)。
+将 `DEVECO_HOME` 改为本机的 DevEco Studio 安装路径。构建脚本会从 `build-profile.example.json5` 生成无签名配置，并在 `.build/release/` 输出未签名的 ARM64 Release HAP 与 APP。如需复现已发行版本，请切换到对应版本标签（例如 `v1.1.13`）。详见 [完整构建指南](docs/BUILD-RELEASE.md)。
 
 ## 项目结构与文档
 
