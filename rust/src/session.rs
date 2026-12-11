@@ -52,7 +52,7 @@ impl RoomLeave {
   let path=format!("/api/v1/room/clear/{}/{}",segment(&self.device),segment(participant));
   // This request must not replace Core.pending: account refresh and teardown have independent lifetimes.
   let binding=if self.participant.is_none(){"unobserved"}else if participant==self.client{"confirmed"}else{"registered_device"};
-  Some(json!({"id":0,"url":format!("{BASE}{path}"),"headers":c.headers("POST",&path,""),"body":"","timeoutMs":2200,"participantBinding":binding}))
+  Some(json!({"id":0,"url":format!("{BASE}{path}"),"headers":c.headers("POST",&path,"","room_leave"),"body":"","timeoutMs":2200,"participantBinding":binding}))
  }
 }
 static LAB:OnceLock<Mutex<Lab>>=OnceLock::new();
@@ -94,10 +94,18 @@ fn bind_port_mapping(c: &Core, dev: &Value, options: &Value) -> Result<BoundMapp
  })
 }
 fn segment(s:&str)->String{s.bytes().map(|b|if b.is_ascii_alphanumeric()||b"-._~".contains(&b){(b as char).to_string()}else{format!("%{b:02X}")}).collect()}
+fn join_rejection_reason(status:u64,b:&Value)->Option<&'static str>{
+ if status!=400||b["code"].as_i64()!=Some(2007){return None}
+ let msg=b["msg"].as_str().map(str::trim).unwrap_or("");
+ if msg.is_empty(){return Some("empty_or_missing")}
+ if matches!(msg,"当前客户端版本较低，请更新到最新版后再试"|"控制端版本较低，请更新到最新版后再试"){return Some("controller_version_too_low")}
+ Some("unrecognized")
+}
 fn join_data(status:u64,b:&Value)->Result<Value,&'static str>{
  if b["code"]==2002{return Err("remote_session_busy")}
  if status==429{return Err("join_rate_limited")}
  if status>=500{return Err("join_service_unavailable")}
+ if matches!(status,200|400)&&b["code"]==2007{return Err("join_room_rejected_2007")}
  if status!=200{return Err("join_http_rejected")}
  if b["code"]!=0{return Err("join_service_rejected")}
  let d=&b["data"];
@@ -294,7 +302,7 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
     },
     Err(e)=>{
      l.port_mapping=None;l.client_type=None;l.leave=None;l.decoder_envelope=None;
-     let mut out=err(e);out["joinHttp"]=json!(c.last_http);out["joinCode"]=json!(c.last_code);out
+     let mut out=err(e);out["joinHttp"]=json!(c.last_http);out["joinCode"]=json!(c.last_code);out["joinReason"]=json!(join_rejection_reason(c.last_http as u64,&b));out
     }
    }
   },
@@ -379,7 +387,20 @@ pub fn cleanup(){let _=crate::peer::call(json!({"op":"peer_close"}));let mut l=l
   let r=dispatch(&mut c,json!({"op":"join","deviceKey":"a".repeat(64),"confirmed":true}));assert_eq!(r["request"]["body"],"{\"force_join\":false}");assert_eq!(r["request"]["method"],"POST");assert!(r["request"]["url"].as_str().unwrap().ends_with("synthetic%2Fa"));let id=r["request"]["id"].clone();
   dispatch(&mut c,json!({"op":"session_cancel"}));assert!(c.pending.is_none());let late=dispatch(&mut c,json!({"op":"join_response","id":id,"httpStatus":200,"body":"{}"}));assert_eq!(late["error"],"stale_join_response");*lab().lock().unwrap()=Lab::default();
  }
- #[test]fn join_response_requires_https_room_and_required_report_fields(){let mut b=json!({"code":0,"msg":"","data":{"token":"synthetic","signaling_list":["wss://synthetic.invalid"],"report_token":"synthetic","report_url":"https://synthetic.invalid"}});assert!(join_data(200,&b).is_ok());assert!(join_data(503,&b).is_err());b["code"]=json!(2002);assert!(join_data(200,&b).is_err());b["code"]=json!(0);b["data"]["signaling_list"]=json!(["ws://unsafe.invalid"]);assert!(join_data(200,&b).is_err());}
+  #[test]fn join_response_requires_https_room_and_required_report_fields(){let mut b=json!({"code":0,"msg":"","data":{"token":"synthetic","signaling_list":["wss://synthetic.invalid"],"report_token":"synthetic","report_url":"https://synthetic.invalid"}});assert!(join_data(200,&b).is_ok());assert!(join_data(503,&b).is_err());b["code"]=json!(2002);assert!(join_data(200,&b).is_err());b["code"]=json!(0);b["data"]["signaling_list"]=json!(["ws://unsafe.invalid"]);assert!(join_data(200,&b).is_err());}
+  #[test]fn join_rejection_reason_matches_only_the_bounded_whitelist(){
+   let known=["当前客户端版本较低，请更新到最新版后再试","控制端版本较低，请更新到最新版后再试"];
+   for msg in known{let b=json!({"code":2007,"msg":msg});assert_eq!(join_rejection_reason(400,&b),Some("controller_version_too_low"));let padded=json!({"code":2007,"msg":format!("  {msg}\n")});assert_eq!(join_rejection_reason(400,&padded),Some("controller_version_too_low"));}
+   assert_eq!(join_rejection_reason(400,&json!({"code":2007,"msg":""})),Some("empty_or_missing"));
+   assert_eq!(join_rejection_reason(400,&json!({"code":2007})),Some("empty_or_missing"));
+   assert_eq!(join_rejection_reason(400,&json!({"code":2007,"msg":"synthetic-server-secret"})),Some("unrecognized"));
+   assert_eq!(join_rejection_reason(400,&json!({"code":2007,"msg":"当前客户端版本较低，请更新到最新版后再试 extra"})),Some("unrecognized"));
+   assert_eq!(join_rejection_reason(400,&json!({"code":7777,"msg":known[0]})),None);
+   assert_eq!(join_rejection_reason(500,&json!({"code":2007,"msg":known[0]})),None);
+   assert_eq!(join_rejection_reason(200,&json!({"code":2007,"msg":known[0]})),None);
+  }
+  #[test]fn join_code_2007_is_distinct_and_never_masks_rate_limit_or_service_failures(){for(status,expected)in[(400,"join_room_rejected_2007"),(200,"join_room_rejected_2007"),(429,"join_rate_limited"),(500,"join_service_unavailable"),(503,"join_service_unavailable")]{let b=json!({"code":2007,"msg":"synthetic","data":{"token":"synthetic-secret"}});assert_eq!(join_data(status,&b),Err(expected));}assert_eq!(join_data(400,&json!({"code":7777})),Err("join_http_rejected"));assert_eq!(join_data(200,&json!({"code":2002})),Err("remote_session_busy"));}
+
  #[test]fn only_own_online_windows_selection_and_encoded_path(){assert!(allowed(&json!({"device_id":"a","platform":1,"status":"CONNECTED"}),"self",""));for d in [json!({"device_id":"self","platform":1,"status":"CONNECTED"}),json!({"device_id":"a","platform":4,"status":"CONNECTED"}),json!({"device_id":"a","platform":1,"status":"DISCONNECTED"})]{assert!(!allowed(&d,"self",""));}assert!(!allowed(&json!({"device_id":"old","platform":1,"status":"CONNECTED"}),"new","old"));assert_eq!(segment("a/b?c"),"a%2Fb%3Fc");}
  #[test]fn harmony_host_requires_reported_pc_platform_and_os(){
     assert!(harmony_host(&json!({"platform":1,"os":"HarmonyOS"})));
@@ -558,6 +579,24 @@ pub fn cleanup(){let _=crate::peer::call(json!({"op":"peer_close"}));let mut l=l
   select(&mut c,&key);let request=join(&mut c,&key);assert_eq!(dispatch(&mut c,json!({"op":"join_response","id":request["request"]["id"],"httpStatus":401,"body":"{\"code\":1120}"}))["error"],"authentication_expired");assert!(!c.logged());assert_eq!(join(&mut c,&key)["error"],"authentication_required");*lab().lock().unwrap()=Lab::default();
  }
  #[test]fn data_only_entries_join_without_a_viewer_display(){let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());*lab().lock().unwrap()=Lab::default();let mut c=core();let key=refresh(&mut c);for mode in ["filesOnly","catalogOnly","lockOnly","terminalOnly"]{select(&mut c,&key);let mut request=json!({"op":"join","deviceKey":key,"confirmed":true,"viewerWidth":0,"viewerHeight":0,"viewerRefresh":0});request[mode]=json!(true);let r=dispatch(&mut c,request);assert!(r["request"].is_object(),"{mode}: {r}");dispatch(&mut c,json!({"op":"session_cancel"}));}*lab().lock().unwrap()=Lab::default();}
- #[test]fn detail_lock_is_ct5_and_cancellation_never_falls_back_to_desktop(){let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());*lab().lock().unwrap()=Lab::default();let mut c=core();let key=refresh(&mut c);for _ in 0..4{select(&mut c,&key);let r=dispatch(&mut c,json!({"op":"join","deviceKey":key,"confirmed":true,"lockOnly":true}));assert!(r["request"].is_object());assert_eq!(lab().lock().unwrap().capture_type,5);dispatch(&mut c,json!({"op":"session_cancel"}));assert_eq!(dispatch(&mut c,json!({"op":"join_response","id":r["request"]["id"],"httpStatus":200,"body":"{}"}))["error"],"stale_join_response");}select(&mut c,&key);assert!(join(&mut c,&key)["request"].is_object());assert_eq!(lab().lock().unwrap().capture_type,1);dispatch(&mut c,json!({"op":"session_cancel"}));*lab().lock().unwrap()=Lab::default();}
+  #[test]fn detail_lock_is_ct5_and_cancellation_never_falls_back_to_desktop(){let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());*lab().lock().unwrap()=Lab::default();let mut c=core();let key=refresh(&mut c);for _ in 0..4{select(&mut c,&key);let r=dispatch(&mut c,json!({"op":"join","deviceKey":key,"confirmed":true,"lockOnly":true}));assert!(r["request"].is_object());assert_eq!(lab().lock().unwrap().capture_type,5);dispatch(&mut c,json!({"op":"session_cancel"}));assert_eq!(dispatch(&mut c,json!({"op":"join_response","id":r["request"]["id"],"httpStatus":200,"body":"{}"}))["error"],"stale_join_response");}select(&mut c,&key);assert!(join(&mut c,&key)["request"].is_object());assert_eq!(lab().lock().unwrap().capture_type,1);dispatch(&mut c,json!({"op":"session_cancel"}));*lab().lock().unwrap()=Lab::default();}
+  #[test]fn http_400_code_2007_is_a_clean_rejection_without_signaling_leave_or_retry(){let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());
+   *lab().lock().unwrap()=Lab::default();let mut c=core();let key=refresh(&mut c);select(&mut c,&key);
+   let secret="synthetic-server-secret-msg";
+   let body=json!({"code":2007,"msg":secret,"data":{"token":secret,"signaling_list":["wss://synthetic.invalid"],"report_token":secret,"report_url":secret}}).to_string();
+   let request=join(&mut c,&key);let response=dispatch(&mut c,json!({"op":"join_response","id":request["request"]["id"],"httpStatus":400,"body":body}));
+   assert_eq!(response["error"],"join_room_rejected_2007");assert_eq!(response["joinHttp"],400);assert_eq!(response["joinCode"],2007);
+   assert!(response["joinPassed"].is_null());assert_eq!(response["actions"],json!([]));
+   assert!(!response.to_string().contains(secret),"{response}");
+   assert!(c.logged());assert_eq!(c.account.token,"synthetic-token");assert_eq!(c.account.csrf,"synthetic-csrf");
+   assert_eq!(c.id.device_id,"synthetic-viewer");assert_eq!(c.id.client_id,"synthetic-install");assert!(!c.devices.is_empty());
+   assert!(c.pending.is_none());
+   {let l=lab().lock().unwrap();assert!(l.leave.is_none());assert!(!l.signal.active());assert!(l.selected.is_none());}
+   let cancel=dispatch(&mut c,json!({"op":"session_cancel"}));assert!(cancel["leaveRequest"].is_null());
+   assert_eq!(join(&mut c,&key)["error"],"device_selection_required");
+   select(&mut c,&key);assert!(join(&mut c,&key)["request"].is_object());
+   dispatch(&mut c,json!({"op":"session_cancel"}));*lab().lock().unwrap()=Lab::default();
+  }
+
 
 }

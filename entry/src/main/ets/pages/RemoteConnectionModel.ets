@@ -45,6 +45,7 @@ export function remoteFailureMessage(reason: string): string {
     case 'control_channel_closed':
     case 'remote_socket_lost':
     case 'websocket_transport_error': return '远控连接已中断。';
+    case 'join_room_rejected_2007': return 'UU 服务判定控制端版本过低（2007），请更新 UUHarmony。';
     default: return '连接失败：' + reason;
   }
 }

@@ -66,7 +66,10 @@ impl Identity {
 }
 impl Drop for Account { fn drop(&mut self){self.user_id.zeroize();self.token.zeroize();self.csrf.zeroize();} }
 #[derive(Default)]
-struct Core { id:Identity, device_removal:Option<device_removal::DeviceRemoval>, device_removal_status:&'static str, manual_name_status:String, manual_name_pending:Option<(String,String,String)>, name_sync_status:String, name_sync_attempted:bool, name_sync_pending:Option<(String,String,String)>, migration_attempted:bool, migration_alias:Option<String>, migration_alias_owner:String, migration_status:String, migration_diagnostic:String, migration_validation:String, migration_readback:i64, migration_http:i64, migration_api:i64, alias_restore_attempts:u8, device_profile:Value, account:Account, account_label:String, ticket:String, qr:String, last:i64, qr_created_ms:u64, qr_expires_ms:u64, qr_clock:Option<std::time::Instant>, suspended:bool, serial:u64, pending:Option<(u64,String)>, state:String, message:String, devices:Vec<Value>, wallpapers:BTreeMap<String,device_wallpaper::WallpaperSource>, devices_updated_ms:u64, devices_clock:Option<std::time::Instant>, devices_refresh_failed:bool, devices_incomplete:usize, refreshes:u64, last_http:i64, last_code:i64, sms:sms_login::SmsLogin }
+struct Core { id:Identity, device_removal:Option<device_removal::DeviceRemoval>, device_removal_status:&'static str, manual_name_status:String, manual_name_pending:Option<(String,String,String)>, name_sync_status:String, name_sync_attempted:bool, name_sync_pending:Option<(String,String,String)>, migration_attempted:bool, migration_alias:Option<String>, migration_alias_owner:String, migration_status:String, migration_diagnostic:String, migration_validation:String, migration_readback:i64, migration_http:i64, migration_api:i64, alias_restore_attempts:u8, device_profile:Value, account:Account, account_label:String, ticket:String, qr:String, last:i64, qr_created_ms:u64, qr_expires_ms:u64, qr_clock:Option<std::time::Instant>, suspended:bool, serial:u64, pending:Option<(u64,String)>, state:String, message:String, client_version_override:Option<(String,String)>, client_version_status:&'static str, devices:Vec<Value>, wallpapers:BTreeMap<String,device_wallpaper::WallpaperSource>, devices_updated_ms:u64, devices_clock:Option<std::time::Instant>, devices_refresh_failed:bool, devices_incomplete:usize, refreshes:u64, last_http:i64, last_code:i64, sms:sms_login::SmsLogin }
+fn valid_client_version(v:&str)->bool{let parts:Vec<&str>=v.split('.').collect();(parts.len()==3||parts.len()==4)&&parts.iter().all(|p|!p.is_empty()&&p.bytes().all(|b|b.is_ascii_digit()))}
+fn valid_client_build(c:&str)->bool{!c.is_empty()&&c.len()<=8&&c.bytes().all(|b|b.is_ascii_digit())}
+fn ua_version(vn:&str)->String{vn.split('.').take(3).collect::<Vec<_>>().join(".")}
 impl Core {
  fn new_uuid()->Result<String,&'static str>{let mut b=[0u8;16]; getrandom::getrandom(&mut b).map_err(|_|"secure_random_failed")?; b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;let s=hex::encode(b);Ok(format!("{}-{}-{}-{}-{}",&s[..8],&s[8..12],&s[12..16],&s[16..20],&s[20..]))}
  fn clear_qr(&mut self){self.qr.zeroize();self.ticket.zeroize();self.last=1;self.qr_created_ms=0;self.qr_expires_ms=0;self.qr_clock=None;}
@@ -75,16 +78,19 @@ impl Core {
   if expected||self.logged(){return self.id.registered();}
   self.id.empty()||self.id.has_local_ids()
  }
- fn view(&self)->Value { let live=self.qr_live_at(auth_resume::now_ms()); json!({"state":self.state,"message":self.message,"registeredIdentity":self.id.registered(),"nameSyncStatus":self.name_sync_status,"manualNameStatus":self.manual_name_status,"deviceMigration":self.migration_status,"deviceRemovalStatus":self.device_removal_status,"migrationDiagnostic":self.migration_diagnostic,"migrationValidation":self.migration_validation,"migrationReadback":self.migration_readback,"migrationHttp":self.migration_http,"migrationApi":self.migration_api,"loggedIn":self.logged(),"accountLabel":if self.logged(){if self.account_label.is_empty(){"UU账号已登录"}else{&self.account_label}}else{""},"qr":if live&&!self.suspended{self.qr.as_str()}else{""},"devices":self.devices,"wallpaperAccountKey":self.wallpaper_account_key(),"devicesUpdatedAtMs":self.devices_updated_ms,"devicesRefreshFailed":self.devices_refresh_failed,"devicesIncomplete":self.devices_incomplete,"refreshes":self.refreshes,"httpStatus":self.last_http,"apiCode":self.last_code,"pending":self.pending.is_some(),"suspended":self.suspended,"canResume":live&&!self.logged(),"qrExpiresAtMs":if live{self.qr_expires_ms}else{0},"qrPersistence":self.qr_persistence(),"qrExportAllowed":live&&!self.suspended&&self.last!=4,"authMode":if self.sms.in_sms_mode(){"sms"}else{"qr"},"smsSupported":self.sms.supported(),"smsState":self.sms.state(),"smsMessage":self.sms.message(),"smsRetryAfterSec":self.sms.retry_after_sec(),"smsCodeExpiresInSec":self.sms.code_expires_in_sec(),"smsMaskedPhone":self.sms.masked_phone(),"sameDeviceDeepLinkSupported":false}) }
+ fn view(&self)->Value { let live=self.qr_live_at(auth_resume::now_ms()); json!({"state":self.state,"clientVersionStatus":self.client_version_status,"message":self.message,"registeredIdentity":self.id.registered(),"nameSyncStatus":self.name_sync_status,"manualNameStatus":self.manual_name_status,"deviceMigration":self.migration_status,"deviceRemovalStatus":self.device_removal_status,"migrationDiagnostic":self.migration_diagnostic,"migrationValidation":self.migration_validation,"migrationReadback":self.migration_readback,"migrationHttp":self.migration_http,"migrationApi":self.migration_api,"loggedIn":self.logged(),"accountLabel":if self.logged(){if self.account_label.is_empty(){"UU账号已登录"}else{&self.account_label}}else{""},"qr":if live&&!self.suspended{self.qr.as_str()}else{""},"devices":self.devices,"wallpaperAccountKey":self.wallpaper_account_key(),"devicesUpdatedAtMs":self.devices_updated_ms,"devicesRefreshFailed":self.devices_refresh_failed,"devicesIncomplete":self.devices_incomplete,"refreshes":self.refreshes,"httpStatus":self.last_http,"apiCode":self.last_code,"pending":self.pending.is_some(),"suspended":self.suspended,"canResume":live&&!self.logged(),"qrExpiresAtMs":if live{self.qr_expires_ms}else{0},"qrPersistence":self.qr_persistence(),"qrExportAllowed":live&&!self.suspended&&self.last!=4,"authMode":if self.sms.in_sms_mode(){"sms"}else{"qr"},"smsSupported":self.sms.supported(),"smsState":self.sms.state(),"smsMessage":self.sms.message(),"smsRetryAfterSec":self.sms.retry_after_sec(),"smsCodeExpiresInSec":self.sms.code_expires_in_sec(),"smsMaskedPhone":self.sms.masked_phone(),"sameDeviceDeepLinkSupported":false}) }
  fn reply(&self,req:Option<Value>)->Value{json!({"view":self.view(),"request":req})}
  fn error(&mut self,code:&str)->Value{self.pending=None;self.state="error".into();self.message=if code=="unknown_local_device_type"{"无法识别此设备类型，请确认系统设备信息后重试".into()}else{code.into()};self.reply(None)}
  fn validate_pending_alias_owner(&mut self){if !self.id.pending_alias_restore.is_empty()&&(self.id.pending_alias_owner.is_empty()||self.account.user_id.is_empty()||self.id.pending_alias_owner!=self.account.user_id){self.id.pending_alias_restore.clear();self.id.pending_alias_owner.clear();self.migration_status="alias_owner_changed".into();}}
- fn headers(&self,method:&str,path:&str,body:&str)->BTreeMap<String,String>{
-  let elapsed=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-  let mobile = self.local_kind() == Some("mobile");
-  let ts=if mobile{elapsed.as_millis().to_string()}else{elapsed.as_secs().to_string()};
-  // PC uses the tested version/build-code pair from uu-remote-linux #265.
-  let mut h:BTreeMap<String,String>=[("x-param-plat",if mobile{"2"}else{"1"}),("x-param-vn","4.48.4.0"),("x-param-vc","4318"),("x-param-pkgn","com.netease.gameviewer"),("x-param-chn","gwqd"),("x-param-lang","zh-CN"),("x-param-cnt","CN")].into_iter().map(|(k,v)|(k.into(),v.into())).collect();
+  fn headers(&self,method:&str,path:&str,body:&str,kind:&str)->BTreeMap<String,String>{
+   let elapsed=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+   let mobile = self.local_kind() == Some("mobile");
+   let ts=if mobile{elapsed.as_millis().to_string()}else{elapsed.as_secs().to_string()};
+   // Priority: user override (boot) > join default 4.49.0.6162/6162 > other-request default 4.48.4.0/4318. Mobile ignores the override.
+   let join_upgrade = !mobile && matches!(kind,"join"|"assist_join");
+   let (fallback_vn,fallback_vc) = if join_upgrade{("4.49.0.6162","6162")}else{("4.48.4.0","4318")};
+   let (vn,vc) = match self.client_version_override.as_ref(){Some((v,c)) if !mobile=>(v.as_str(),c.as_str()),_=>(fallback_vn,fallback_vc)};
+   let mut h:BTreeMap<String,String>=[("x-param-plat",if mobile{"2"}else{"1"}),("x-param-vn",vn),("x-param-vc",vc),("x-param-pkgn","com.netease.gameviewer"),("x-param-chn","gwqd"),("x-param-lang","zh-CN"),("x-param-cnt","CN")].into_iter().map(|(k,v)|(k.into(),v.into())).collect();
   if mobile {
    for (k,v) in [("x-param-vn",wire::CLIENT_VERSION),("x-param-vc","445000"),("x-param-pkgn","com.netease.uuremote"),("x-param-chn","nochannel"),("x-param-rel","prod")] {h.insert(k.into(),v.into());}
    if let Some(abi)=self.device_profile["cpu"].as_str().filter(|s|!s.is_empty()&&*s!="Unknown"){h.insert("x-param-abi".into(),abi.into());}
@@ -92,17 +98,26 @@ impl Core {
   for (k,v) in [("x-param-client-id",&self.id.client_id),("x-param-system-id",&self.id.system_id),("x-param-device-id",&self.id.device_id),("x-param-user-id",&self.account.user_id)]{if !v.is_empty(){h.insert(k.into(),v.clone());}}
   h.insert("x-param-ts".into(),ts);
   let sig=sign(method,path,&h,body);
-  h.insert("X-Param-SIGN".into(),sig);h.insert("Content-Type".into(),"application/json".into());h.insert("Accept".into(),"application/json".into());if !mobile{h.insert("User-Agent".into(),format!("UURemote/{} (Windows NT 10.0; Win64; x64)",wire::CLIENT_VERSION));}
+  h.insert("X-Param-SIGN".into(),sig);h.insert("Content-Type".into(),"application/json".into());h.insert("Accept".into(),"application/json".into());if !mobile{h.insert("User-Agent".into(),format!("UURemote/{} (Windows NT 10.0; Win64; x64)",ua_version(vn)));}
   if self.logged(){h.insert("Authorization".into(),format!("Bearer {}",self.account.token));h.insert("Cookie".into(),format!("nrd_access_token={}; nrd_csrf_access_token={}",self.account.token,self.account.csrf));h.insert("X-CSRF-TOKEN".into(),self.account.csrf.clone());} h
+ }
+ fn apply_client_version_override(&mut self,v:&Value){
+  let version=v["clientVersion"].as_str().unwrap_or("");
+  let code=v["clientVersionCode"].as_str().unwrap_or("");
+  if version.is_empty()&&code.is_empty(){self.client_version_override=None;self.client_version_status="default";return;}
+  if !valid_client_version(version){self.client_version_override=None;self.client_version_status="invalid_version";return;}
+  if !valid_client_build(code){self.client_version_override=None;self.client_version_status="invalid_build";return;}
+  self.client_version_override=Some((version.into(),code.into()));self.client_version_status="override";
  }
  fn request(&mut self,kind:&str,path:&str,body:Option<Value>)->Value{
   let text=body.map(|v|v.to_string()).unwrap_or_default();let method=if matches!(kind,"devices"|"unbind_preflight"){"GET"}else if matches!(kind,"rename_self"|"rename_manual"|"restore_migration_alias"){"PUT"}else{"POST"};self.serial+=1;self.pending=Some((self.serial,kind.into()));
-  let r=json!({"id":self.serial,"kind":kind,"url":format!("{BASE}{path}"),"method":method,"headers":self.headers(method,path,&text),"body":text,"timeoutMs":if matches!(kind,"init"|"init_migrate"|"devices"|"unbind_preflight"|"unbind_device"|"rename_self"|"rename_manual"|"restore_migration_alias"|"sms_code"|"sms_verify"){12000}else{60000}});self.reply(Some(r))
+  let r=json!({"id":self.serial,"kind":kind,"url":format!("{BASE}{path}"),"method":method,"headers":self.headers(method,path,&text,kind),"body":text,"timeoutMs":if matches!(kind,"init"|"init_migrate"|"devices"|"unbind_preflight"|"unbind_device"|"rename_self"|"rename_manual"|"restore_migration_alias"|"sms_code"|"sms_verify"){12000}else{60000}});self.reply(Some(r))
  }
  fn generate(&mut self)->Value{self.clear_qr();self.state="loading_qr".into();self.message="正在获取真实二维码".into();self.request("generate","/api/v1/qrcode/gen/login",None)}
  fn poll(&mut self)->Value{if self.suspended{return self.reply(None);}if self.expire_qr_at(auth_resume::now_ms()){return self.reply(None);}if self.qr.is_empty()||self.ticket.is_empty(){return self.error("no_active_qr");}self.request("poll","/api/v1/qrcode/login/status",Some(json!({"token":self.ticket,"qrcode_jump_url":self.qr,"login_status":self.last})))}
  fn call(&mut self,v:Value)->Value{
   if v["op"]=="boot"||v["op"]=="refresh" { self.accept_device_profile(&v["deviceProfile"]); }
+  if v["op"]=="boot" { self.apply_client_version_override(&v); }
   self.expire_qr_at(auth_resume::now_ms());
   match v["op"].as_str().unwrap_or("") {
    "boot"=>{if self.id.client_id.is_empty(){let a=Self::new_uuid();let b=Self::new_uuid();let c=Self::new_uuid();match (a,b,c){(Ok(a),Ok(b),Ok(c))=>self.id=Identity{client_id:a,system_id:b.to_uppercase(),machine_guid:c,..Default::default()},_=>return self.error("secure_random_failed")}}self.state=if self.logged(){"restored"}else if self.qr_live_at(auth_resume::now_ms()){"suspended"}else{"signed_out"}.into();self.message=if self.logged(){"安全存储已恢复，请刷新验证登录状态"}else if self.qr_live_at(auth_resume::now_ms()){"已从系统安全存储恢复待授权二维码，回到前台后继续"}else{"请点击登录，由官方 UU 手机应用扫码并确认"}.into();self.reply(None)},
@@ -232,19 +247,62 @@ fn cstring(s:String)->*mut c_char{CString::new(s).unwrap().into_raw()}
 #[cfg(test)] mod tests{
  #[test]
  fn controller_requests_report_platform_compatible_versions() {
-  let mut core = Core::default();
-  core.device_profile = json!({"deviceType": "2in1"});
-  for kind in ["join", "assist_join"] {
-   let request = core.request(kind, "/test/room", Some(json!({"force_join": false})));
-   let headers = &request["request"]["headers"];
-   assert_eq!(headers["x-param-vn"], "4.48.4.0");
-   assert_eq!(headers["x-param-vc"], "4318");
-   assert_eq!(headers["User-Agent"], "UURemote/4.48.4 (Windows NT 10.0; Win64; x64)");
+  for device in ["2in1", "pc"] {
+   let mut core = Core::default();
+   core.device_profile = json!({"deviceType": device});
+   for kind in ["join", "assist_join"] {
+    let request = core.request(kind, "/test/room", Some(json!({"force_join": false})));
+    let body = request["request"]["body"].as_str().unwrap().to_string();
+    let headers: BTreeMap<String, String> = request["request"]["headers"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().into())).collect();
+    assert_eq!(headers["x-param-vn"], "4.49.0.6162");
+    assert_eq!(headers["x-param-vc"], "6162");
+    assert_eq!(headers["User-Agent"], "UURemote/4.49.0 (Windows NT 10.0; Win64; x64)");
+    assert_eq!(headers["X-Param-SIGN"], sign("POST", "/test/room", &headers, &body));
+   }
+   let request = core.request("devices", "/test/devices", None);
+   assert_eq!(request["request"]["headers"]["x-param-vn"], "4.48.4.0");
+   assert_eq!(request["request"]["headers"]["x-param-vc"], "4318");
+   assert_eq!(request["request"]["headers"]["User-Agent"], "UURemote/4.48.4 (Windows NT 10.0; Win64; x64)");
   }
+
+  let mut core = Core::default();
+  core.device_profile = json!({"deviceType": "phone"});
+  let request = core.request("join", "/test/room", None);
+  assert_eq!(request["request"]["headers"]["x-param-vn"], "4.48.4");
+  assert_eq!(request["request"]["headers"]["x-param-vc"], "445000");
+ }
+
+ #[test]
+ fn boot_client_version_override_applies_to_pc_and_falls_back_when_invalid() {
+  let mut core = Core::default();
+  core.call(json!({"op":"boot","deviceProfile":{"name":"Test","deviceType":"2in1"},"clientVersion":"5.0.1.9000","clientVersionCode":"9000"}));
+  assert_eq!(core.client_version_status, "override");
+  let request = core.request("join", "/test/room", None);
+  assert_eq!(request["request"]["headers"]["x-param-vn"], "5.0.1.9000");
+  assert_eq!(request["request"]["headers"]["x-param-vc"], "9000");
+  assert_eq!(request["request"]["headers"]["User-Agent"], "UURemote/5.0.1 (Windows NT 10.0; Win64; x64)");
+  let request = core.request("devices", "/test/devices", None);
+  assert_eq!(request["request"]["headers"]["x-param-vn"], "5.0.1.9000");
+  assert_eq!(request["request"]["headers"]["x-param-vc"], "9000");
+
+  core.call(json!({"op":"boot","deviceProfile":{"name":"Test","deviceType":"2in1"},"clientVersion":"5.0","clientVersionCode":"9000"}));
+  assert_eq!(core.client_version_status, "invalid_version");
+  assert!(core.client_version_override.is_none());
+  let request = core.request("join", "/test/room", None);
+  assert_eq!(request["request"]["headers"]["x-param-vn"], "4.49.0.6162");
+  assert_eq!(request["request"]["headers"]["x-param-vc"], "6162");
+
+  core.call(json!({"op":"boot","deviceProfile":{"name":"Test","deviceType":"2in1"},"clientVersion":"5.0.1","clientVersionCode":"123456789"}));
+  assert_eq!(core.client_version_status, "invalid_build");
   let request = core.request("devices", "/test/devices", None);
   assert_eq!(request["request"]["headers"]["x-param-vn"], "4.48.4.0");
+  assert_eq!(request["request"]["headers"]["x-param-vc"], "4318");
 
-  core.device_profile = json!({"deviceType": "phone"});
+  core.call(json!({"op":"boot","deviceProfile":{"name":"Test","deviceType":"2in1"},"clientVersion":"","clientVersionCode":""}));
+  assert_eq!(core.client_version_status, "default");
+  assert!(core.client_version_override.is_none());
+
+  core.call(json!({"op":"boot","deviceProfile":{"name":"Test","deviceType":"phone"},"clientVersion":"5.0.1","clientVersionCode":"9000"}));
   let request = core.request("join", "/test/room", None);
   assert_eq!(request["request"]["headers"]["x-param-vn"], "4.48.4");
   assert_eq!(request["request"]["headers"]["x-param-vc"], "445000");

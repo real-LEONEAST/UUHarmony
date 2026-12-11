@@ -10,12 +10,13 @@ const arkCode = name => source(name).replace(/^import .*\r?\n/gm, '').replace(/^
 const desktop = source('RemoteDesktop.ets');
 const retryMethods = desktop.slice(desktop.indexOf('  private maybeResumeMobileDesktop()'),
   desktop.indexOf('  private retrySingleWindow()'));
-const code = stripTypeScriptTypes(arkCode('RemoteConnectionModel.ets') + arkCode('DisplayModel.ts') +
-  arkCode('FrameRate.ts') + arkCode('RemotePreferences.ets') + arkCode('SessionClient.ets') + `
+const code = stripTypeScriptTypes(arkCode('ConnectionDiagnostics.ets') + arkCode('RemoteConnectionModel.ets') +
+  arkCode('DisplayModel.ts') + arkCode('FrameRate.ts') + arkCode('RemotePreferences.ets') +
+  arkCode('SessionClient.ets') + `
   class DesktopPage {
     ${retryMethods}
   }
-  ({ session, DesktopPage, offerAvcRetry, RemotePreferences });
+  ({ session, DesktopPage, offerAvcRetry, RemotePreferences, diag, joinRequestProfile });
 `);
 
 const key = 'a'.repeat(64);
@@ -26,8 +27,8 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
   let now = 10000;
   const calls = [];
   const view = { loggedIn: true, wallpaperAccountKey: 'account', devices: [] };
-  const { session, DesktopPage, offerAvcRetry, RemotePreferences } = vm.runInNewContext(code, {
-    Date: { now: () => now },
+  const { session, DesktopPage, offerAvcRetry, RemotePreferences, diag } = vm.runInNewContext(code, {
+    Date: class extends Date { static now() { return now; } },
     setTimeout: (callback, delay) => setTimeout(callback, delay).unref(), clearTimeout,
     deviceLockRequest: { cancel() {} },
     micNative: { stop() {} },
@@ -38,6 +39,7 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
     client: { view, refreshDevices: async () => true },
     detached: { hasPane: () => false },
     pcHost: { supported: false },
+    webSocket: overrides.webSocket,
     async invoke(raw) {
       const command = JSON.parse(raw);
       calls.push(command);
@@ -54,7 +56,7 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
   Object.assign(page, { getUIContext: () => ({ getRouter: () => ({ getParams: () => route }) }),
     safeReset() {}, retryRevision: 0, visible: true, surfaceId: 'surface', codecPreference: 0,
     desktopName: 'Test desktop', failureText: '' });
-  return { session, page, route, view, calls, offerAvcRetry, RemotePreferences, advanceTime: ms => { now += ms; } };
+  return { session, page, route, view, calls, offerAvcRetry, RemotePreferences, diag, advanceTime: ms => { now += ms; } };
 }
 
 test('saved single-window FPS reaches the join and is restored after a lower setting report', async () => {
@@ -367,3 +369,248 @@ for (const [httpStatus, apiCode, sendFallback] of [[200, 0, false], [200, 1, tru
     assert.equal(session.busy, false);
   });
 }
+
+test('HTTP 400 business code 2007 shows the rejection prompt without signaling or recovery', async () => {
+  const httpCalls = [];
+  const { session, calls } = setup(command => {
+    if (command.op === 'join') {
+      return { request: { id: 77, url: 'https://synthetic.invalid/api/v1/room/join/by_device/synthetic',
+        headers: { 'Content-Type': 'application/json' }, body: '{"force_join":false}' } };
+    }
+    if (command.op === 'join_response') {
+      return { error: 'join_room_rejected_2007', joinHttp: 400, joinCode: 2007 };
+    }
+  }, {
+    http: {
+      RequestMethod: { POST: 'POST' },
+      HttpDataType: { STRING: 'string' },
+      createHttp: () => ({
+        request(url, options) {
+          httpCalls.push({ url, options });
+          return Promise.resolve({ responseCode: 400,
+            result: '{"code":2007,"msg":"synthetic-server-secret","data":{"token":"synthetic-secret"}}' });
+        },
+        destroy() {},
+      }),
+    },
+  });
+  Object.assign(session, { busy: false, filesOnly: true });
+  await session.joinConfirmed(key);
+  assert.equal(session.text, 'UU 服务判定控制端版本过低（2007），请更新 UUHarmony。');
+  assert.equal(httpCalls.length, 1);
+  assert.deepEqual(calls.map(call => call.op), ['join', 'join_response', 'session_cancel', 'peer_close']);
+  assert.equal(calls.filter(call => call.op === 'join').length, 1);
+  assert.equal(calls.some(call => call.op === 'signal_offer' || call.op === 'signal_start'), false);
+  assert.equal(session.ws, undefined);
+  assert.equal(session.busy, false);
+  assert.equal(session.text.includes('synthetic-server-secret'), false);
+  assert.equal(session.text.includes('刚断线'), false);
+});
+
+function fakeSocket() {
+  const handlers = {};
+  return {
+    handlers,
+    on(name, fn) { handlers[name] = fn; },
+    off(name) { delete handlers[name]; },
+    async connect() { return true; },
+    async close() { if (handlers.close) handlers.close({}, { code: 1000 }); },
+    async send() { return true; },
+  };
+}
+
+test('join diagnostics keep only validated request profile fields and no secrets', async () => {
+  const scenarios = [
+    { platform: '1', version: '4.49.0.6162', build: '6162', kind: 'normal', op: 'join' },
+    { platform: '2', version: '4.45.0', build: '445000', kind: 'assist', op: 'assist_join' },
+  ];
+  for (const scenario of scenarios) {
+    const { session, diag } = setup(command => {
+      if (command.op === 'join' || command.op === 'assist_join') {
+        return { request: { id: 9, url: 'https://synthetic.invalid/room?token=synthetic-url-token',
+          headers: { 'x-param-plat': scenario.platform, 'x-param-vn': scenario.version,
+            'x-param-vc': scenario.build, Authorization: 'Bearer synthetic-token',
+            'X-Param-SIGN': 'synthetic-signature' }, body: '{"force_join":false}' } };
+      }
+      if (command.op === 'join_response') {
+        return { error: 'join_room_rejected_2007', joinHttp: 400, joinCode: 2007,
+          joinReason: 'controller_version_too_low' };
+      }
+    }, {
+      http: {
+        RequestMethod: { POST: 'POST' },
+        HttpDataType: { STRING: 'string' },
+        createHttp: () => ({
+          request() {
+            return Promise.resolve({ responseCode: 400,
+              result: '{"code":2007,"msg":"当前客户端版本较低，请更新到最新版后再试"}' });
+          },
+          destroy() {},
+        }),
+      },
+    });
+    session.prepareVideo = async () => true;
+    Object.assign(session, { busy: false });
+    if (scenario.kind === 'assist') {
+      session.prepareAssistance('synthetic-assist-id', 'synthetic-assist-code');
+      await session.joinConfirmed('assistance');
+    } else {
+      await session.joinConfirmed(key);
+    }
+    const report = diag.render('1.0.0(1)', 'HarmonyOS / phone');
+    assert.match(report, new RegExp(`join attempt=\\d+ kind=${scenario.kind} platform=${scenario.platform === '1' ? 'pc' : 'mobile'} wire=${scenario.platform}`));
+    assert.match(report, new RegExp(`version=${scenario.version.replace(/\./g, '\\.')} build=${scenario.build}`));
+    assert.match(report, /http=400 code=2007 reason=controller_version_too_low/);
+    for (const secret of ['synthetic.invalid', 'synthetic-url-token', 'synthetic-token',
+      'synthetic-signature', 'synthetic-assist-code', '当前客户端版本较低']) {
+      assert.equal(report.includes(secret), false, secret);
+    }
+  }
+});
+
+test('join diagnostics keep the real HTTP status and mark a missing business code as unknown', async () => {
+  const { session, diag } = setup(command => {
+    if (command.op === 'join') {
+      return { request: { id: 5, url: 'https://synthetic.invalid/room',
+        headers: { 'x-param-plat': '1', 'x-param-vn': '4.49.0.6162', 'x-param-vc': '6162' }, body: '{}' } };
+    }
+    if (command.op === 'join_response') {
+      return { error: 'authentication_expired' };
+    }
+  }, {
+    http: {
+      RequestMethod: { POST: 'POST' },
+      HttpDataType: { STRING: 'string' },
+      createHttp: () => ({
+        request() {
+          return Promise.resolve({ responseCode: 401, result: '{"code":1120}' });
+        },
+        destroy() {},
+      }),
+    },
+  });
+  session.prepareVideo = async () => true;
+  Object.assign(session, { busy: false, filesOnly: true });
+  await session.joinConfirmed(key);
+  const report = diag.render('1.0.0(1)', 'HarmonyOS / phone');
+  assert.match(report, /join attempt=1 kind=normal platform=pc wire=1 version=4\.49\.0\.6162 build=6162 http=401 code=-1 reason=none/);
+  assert.equal(report.includes('http=0'), false);
+  assert.equal(report.includes('synthetic.invalid'), false);
+});
+
+test('join diagnostics refuse unrecognized or malicious reason text and invalid profile values', async () => {
+  const { session, diag } = setup(command => {
+    if (command.op === 'join') {
+      return { request: { id: 3, url: 'https://synthetic.invalid/room',
+        headers: { 'x-param-plat': 'synthetic', 'x-param-vn': 'not-a-version',
+          'x-param-vc': 'x'.repeat(40) }, body: '{}' } };
+    }
+    if (command.op === 'join_response') {
+      return { error: 'join_room_rejected_2007', joinHttp: 400, joinCode: 2007,
+        joinReason: '当前客户端版本较低，请更新到最新版后再试' };
+    }
+  }, {
+    http: {
+      RequestMethod: { POST: 'POST' },
+      HttpDataType: { STRING: 'string' },
+      createHttp: () => ({
+        request() {
+          return Promise.resolve({ responseCode: 400, result: '{"code":2007,"msg":"synthetic"}' });
+        },
+        destroy() {},
+      }),
+    },
+  });
+  session.prepareVideo = async () => true;
+  Object.assign(session, { busy: false, filesOnly: true });
+  await session.joinConfirmed(key);
+  const report = diag.render('1.0.0(1)', 'HarmonyOS / phone');
+  assert.match(report, /platform=unknown wire=unknown version=invalid build=invalid/);
+  assert.match(report, /reason=none/);
+  assert.equal(report.includes('当前客户端版本较低'), false);
+  assert.equal(report.includes('synthetic'), false);
+});
+
+test('socket diagnostics separate 101, phase and HTTP status across instances', async () => {
+  const socket = fakeSocket();
+  const { session, diag } = setup(command => {
+    if (command.op === 'signal_text') return { signal: { state: 'socket_wait', message: 'waiting_for_socket_connect' } };
+  }, {
+    webSocket: { createWebSocket: () => socket },
+  });
+  const run = session.epoch;
+  await session.connect({ kind: 'connect', url: 'wss://synthetic.invalid/path?token=synthetic-token',
+    headers: { Authorization: 'Bearer synthetic-token' } }, run);
+  socket.handlers.open({}, { status: 101, message: '' });
+  socket.handlers.message(undefined, '0{"sid":"synthetic-token"}');
+  await session.chain;
+  socket.handlers.error({ code: 7, data: '503' });
+  const report = diag.render('1.0.0(1)', 'HarmonyOS / phone');
+  assert.match(report, /event=requested phase=pre_upgrade sdk=0 http=0/);
+  assert.match(report, /event=upgrade phase=post_upgrade_waiting_engineio sdk=0 http=101/);
+  assert.match(report, /event=engineio_confirmed phase=after_engineio sdk=0 http=0/);
+  assert.match(report, /event=failure phase=after_engineio sdk=7 http=503/);
+  assert.equal(report.includes('synthetic.invalid'), false);
+  assert.equal(report.includes('synthetic-token'), false);
+
+  const early = fakeSocket();
+  const second = setup(() => undefined, { webSocket: { createWebSocket: () => early } });
+  const secondRun = second.session.epoch;
+  await second.session.connect({ kind: 'connect', url: 'wss://synthetic.invalid/path' }, secondRun);
+  early.handlers.error({ code: 3, data: 'not-a-status' });
+  const earlyReport = second.diag.render('1.0.0(1)', 'HarmonyOS / phone');
+  assert.match(earlyReport, /event=failure phase=pre_upgrade sdk=3 http=0/);
+
+  const stale = fakeSocket();
+  const third = setup(() => undefined, { webSocket: { createWebSocket: () => stale } });
+  const thirdRun = third.session.epoch;
+  await third.session.connect({ kind: 'connect', url: 'wss://synthetic.invalid/path' }, thirdRun);
+  const staleHandlers = { open: stale.handlers.open, error: stale.handlers.error };
+  await third.session.connect({ kind: 'connect', url: 'wss://synthetic.invalid/path' }, thirdRun);
+  const before = third.diag.count();
+  staleHandlers.open({}, { status: 101, message: '' });
+  staleHandlers.error({ code: 9, data: '502' });
+  assert.equal(third.diag.count(), before);
+  third.session.epoch = thirdRun + 1;
+  stale.handlers.error({ code: 9, data: '502' });
+  assert.equal(third.diag.count(), before);
+  assert.equal(third.diag.render('1.0.0(1)', 'HarmonyOS / phone').includes('502'), false);
+});
+
+test('a received message without Rust Engine.IO confirmation never reports after_engineio', async () => {
+  const socket = fakeSocket();
+  const { session, diag } = setup(() => undefined, {
+    webSocket: { createWebSocket: () => socket },
+  });
+  const run = session.epoch;
+  await session.connect({ kind: 'connect', url: 'wss://synthetic.invalid/path' }, run);
+  socket.handlers.open({}, { status: 101, message: '' });
+  socket.handlers.message(undefined, '0{"sid":"synthetic-token"}');
+  await session.chain;
+  socket.handlers.close({}, { code: 1006 });
+  const report = diag.render('1.0.0(1)', 'HarmonyOS / phone');
+  assert.match(report, /event=closed phase=post_upgrade_waiting_engineio sdk=1006 http=0/);
+  assert.equal(report.includes('phase=after_engineio'), false);
+});
+
+test('socket diagnostics record a normal 101 handshake without private payloads', async () => {
+  const socket = fakeSocket();
+  const { session, diag } = setup(command => {
+    if (command.op === 'signal_text') return { signal: { state: 'socket_wait', message: 'waiting_for_socket_connect' } };
+  }, {
+    webSocket: { createWebSocket: () => socket },
+  });
+  const run = session.epoch;
+  await session.connect({ kind: 'connect', url: 'wss://synthetic.invalid/path?token=synthetic-token',
+    headers: { Authorization: 'Bearer synthetic-token' } }, run);
+  socket.handlers.open({}, { status: 101, message: '' });
+  socket.handlers.message(undefined, '0{"sid":"synthetic-token"}');
+  await session.chain;
+  socket.handlers.close({}, { code: 1000 });
+  const report = diag.render('1.0.0(1)', 'HarmonyOS / phone');
+  assert.match(report, /event=upgrade phase=post_upgrade_waiting_engineio sdk=0 http=101/);
+  assert.match(report, /event=closed phase=after_engineio sdk=1000 http=0/);
+  assert.equal(report.includes('event=failure'), false);
+  assert.equal(report.includes('synthetic.invalid'), false);
+  assert.equal(report.includes('synthetic-token'), false);
+});

@@ -8,10 +8,12 @@ import { invoke } from 'libs3c.so';
 import { DeviceRow } from './DeviceListModel';
 import { LocalDeviceProfile } from './LocalDeviceProfile';
 import { validatedLocalName } from './LocalNameModel';
-export interface AuthView { registeredIdentity?:boolean; manualNameStatus?:string; deviceRemovalStatus?:string; nameSyncStatus?:string; deviceMigration?:string; migrationDiagnostic?:string; migrationValidation?:string; migrationReadback?:number; migrationHttp?:number; migrationApi?:number; wallpaperAccountKey?:string; state: string; message: string; loggedIn: boolean; accountLabel: string; qr: string; devices: DeviceRow[]; devicesUpdatedAtMs: number; devicesRefreshFailed: boolean; devicesIncomplete: number; refreshes: number; httpStatus: number; apiCode: number; pending: boolean; suspended: boolean; canResume: boolean; qrExpiresAtMs: number; qrPersistence: string; qrExportAllowed: boolean; smsSupported: boolean; authMode: string; smsState: string; smsMessage: string; smsRetryAfterSec: number; smsCodeExpiresInSec: number; smsMaskedPhone: string; sameDeviceDeepLinkSupported: boolean; }
+import { ClientVersionOverride, emptyClientVersionOverride, loadClientVersionOverride } from './ClientVersionOverride';
+import { diag } from './ConnectionDiagnostics';
+export interface AuthView { registeredIdentity?:boolean; manualNameStatus?:string; deviceRemovalStatus?:string; nameSyncStatus?:string; deviceMigration?:string; migrationDiagnostic?:string; migrationValidation?:string; migrationReadback?:number; migrationHttp?:number; migrationApi?:number; wallpaperAccountKey?:string; state: string; clientVersionStatus?:string; message: string; loggedIn: boolean; accountLabel: string; qr: string; devices: DeviceRow[]; devicesUpdatedAtMs: number; devicesRefreshFailed: boolean; devicesIncomplete: number; refreshes: number; httpStatus: number; apiCode: number; pending: boolean; suspended: boolean; canResume: boolean; qrExpiresAtMs: number; qrPersistence: string; qrExportAllowed: boolean; smsSupported: boolean; authMode: string; smsState: string; smsMessage: string; smsRetryAfterSec: number; smsCodeExpiresInSec: number; smsMaskedPhone: string; sameDeviceDeepLinkSupported: boolean; }
 interface WireRequest { id: number; kind: string; url: string; method: string; headers: Record<string, string>; body: string; timeoutMs: number; }
 interface Envelope { view: AuthView; request: WireRequest | null; qrExport?: string; }
-interface Command { op: string; id?: number; httpStatus?: number; body?: string; timeout?: boolean; confirmed?: boolean; name?:string; deviceKey?:string; participantToken?:string; deviceProfile?:LocalDeviceProfile; phone?:string; code?:string; }
+interface Command { op: string; id?: number; httpStatus?: number; body?: string; timeout?: boolean; confirmed?: boolean; name?:string; deviceKey?:string; participantToken?:string; deviceProfile?:LocalDeviceProfile; phone?:string; code?:string; clientVersion?:string; clientVersionCode?:string; }
 export function emptyView(): AuthView { return { state: 'starting', message: '初始化系统安全存储…', loggedIn: false, accountLabel: '', qr: '', devices: [], devicesUpdatedAtMs: 0, devicesRefreshFailed: false, devicesIncomplete: 0, refreshes: 0, httpStatus: 0, apiCode: 0, pending: false, suspended: false, canResume: false, qrExpiresAtMs: 0, qrPersistence: 'none', qrExportAllowed: false, smsSupported: false, authMode: 'qr', smsState: 'off', smsMessage: '', smsRetryAfterSec: 0, smsCodeExpiresInSec: 0, smsMaskedPhone: '', sameDeviceDeepLinkSupported: false }; }
 
 class AuthClient {
@@ -32,10 +34,12 @@ class AuthClient {
   private nextMonitor:number=0;
   private beforeLoad:(()=>Promise<void>)|undefined=undefined;
   private registrationStore:preferences.Preferences|undefined=undefined;
+  private versionContext:common.Context|undefined=undefined;
   private expectRegisteredIdentity:boolean=false;
   private registrationSaved:boolean=false;
   setRegistrationStore(context:common.UIAbilityContext):void {
     if(this.registrationStore){return;}
+    this.versionContext=context;
     try {
       const store=preferences.getPreferencesSync(context,{name:'uu.auth.continuity'});
       this.expectRegisteredIdentity=store.getSync('registered',false)===true;
@@ -101,7 +105,9 @@ class AuthClient {
     const run = this.epoch;
     try {
       if(this.beforeLoad){await this.beforeLoad();}
-      let e = await this.command({ op: 'boot',deviceProfile:this.profile }); this.ready = true;
+      const override:ClientVersionOverride=this.versionContext?loadClientVersionOverride(this.versionContext):emptyClientVersionOverride();
+      let e = await this.command({ op: 'boot',deviceProfile:this.profile,clientVersion:override.version,clientVersionCode:override.build }); this.ready = true;
+      if(e.view.clientVersionStatus==='invalid_version'||e.view.clientVersionStatus==='invalid_build'){diag.addVersionOverride(e.view.clientVersionStatus);hilog.warn(0x0303,'UUS3C','client_version_override=%{public}s',e.view.clientVersionStatus);}
       if (!this.foreground) { e = await this.command({ op: 'suspend' }); }
       if (run === this.epoch) { this.show(e.view); }
     } catch (_) { this.storageError(); }
