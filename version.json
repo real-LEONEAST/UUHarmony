@@ -1,0 +1,7 @@
+{
+  "versionCode": 1001013,
+  "versionName": "1.1.13",
+  "notes": "重新整理远控操作面板；虚拟鼠标新增左右键、中键与滚动键；触控板支持双指滚动；按设备解码能力协商分辨率与帧率。",
+  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.1.13/UUHarmony-v1.1.13.hap",
+  "store": "https://www.sydxky.cn/detail.php?id=1341"
+}
