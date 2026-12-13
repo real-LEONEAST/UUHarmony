@@ -17,7 +17,11 @@ import { pcHost } from '../pc/PcHostService';
 import { pcFileWindows } from '../pc/PcFileWindows';
 import { AppNavigation } from '../pc/AppNavigation';
 import { client, AuthView, emptyView } from './AuthClient';
-import { DeviceCard, deviceCards, visibleDeviceCards, listIsStale, refreshTimeLabel, selectionMatches } from './DeviceListModel';
+import { accounts } from './AccountRegistry';
+import { accountMeta } from './AccountMeta';
+import { setLoginSlot, accountLoginBlocked, reloginActiveBlocked } from './AccountIntent';
+import { AccountGroup, accountDisplayLabel, myAccountDisplayLabel, groupCards, isFolded, toggleFold } from './MultiAccountModel';
+import { DeviceCard, deviceCards, visibleDeviceCards, listIsStale, selectionMatches } from './DeviceListModel';
 import { UiColor, UiStatusBadge, UiSecondaryButton, UiNotice } from './UiFoundation';
 import { session } from './SessionClient';
 import { RemoteRoute } from './RemoteRoute';
@@ -50,13 +54,22 @@ struct Devices {
   private lockNoticeTimer:number=-1;
   @State private accountOpen:boolean=libraryTabState.selected==='account';
   @State private folded:string[]=[];
+  @State private accountGroups:AccountGroup[]=[];
+  @State private selectedAccount:number=0;
+  @State private defaultAccount:number=0;
+  @State private filterAllAccounts:boolean=true;
+  @State private slotViews:AuthView[]=accounts.views();
+  @State private refreshBusySlots:boolean[]=[];
+  @State private refreshQueuedSlots:boolean[]=[];
+  @State private noteSlot:number=-1;
+  @State private noteDraft:string='';
   @StorageLink('uuWindowWidth') private windowWidth:number=0;
   @StorageLink('uuWindowHeight') private windowHeight:number=0;
   private offShare:()=>void=()=>{};
   @State private view: AuthView = emptyView();
   @State private cards: DeviceCard[] = [];
   @State private stale: boolean = true;
-  @State private updatedLabel: string = '尚未成功更新';
+  private allocatingLogin:boolean=false;
   @State private message: string = '';
   @State private navigating: boolean = false;
   @State private confirming: boolean = false;
@@ -67,58 +80,107 @@ struct Devices {
   @StorageLink('uuSafeBottom') private safeBottom: number = 12;
   private visible: boolean = false;
   private timer: number = -1;
-  private refreshDueAt:number=0;
+  private refreshDueAtSlots:number[]=[];
   @State private refreshBusy:boolean=false;
   @State private refreshQueued:boolean=false;
   private actionEpoch:number=0;
   private stopObserving: () => void = () => {};
+  private offAccounts:()=>void=()=>{};
 
 
   aboutToAppear(): void {
+    this.prepareSlots(true);
     const context=this.getUIContext().getHostContext() as common.UIAbilityContext;deviceWallpapers.setContext(context);this.orderPrefs=new DeviceMenuOrder(context);
+    this.filterAllAccounts=accountMeta.filterAllAccounts();
     this.visible = true;this.offThumbnails=remoteThumbnails.observe((version:number)=>{this.thumbnailVersion=version;});deviceWallpapers.setVisible(true);this.offWallpapers=deviceWallpapers.observe((version:number)=>{this.wallpaperVersion=version;});
     this.offSession=session.monitorState((blocked:boolean)=>{this.sessionBlocked=blocked;if(!blocked&&this.refreshQueued){this.autoRefresh(true);}});
     this.offShare=pcHost.observe(()=>{this.sharing=pcHost.blocksOutgoing;});
     windowPolicy.applyRemote(false);
-    this.stopObserving = client.observe((value: AuthView) => {
-      this.view = value;
-      this.rebuild();
-      if (!value.loggedIn && this.visible) {this.closeDetailSession();
-        this.getUIContext().getRouter().replaceUrl({ url: 'pages/Index' }).catch(() => {});
-      }
-    });
-    this.timer = setInterval(() => { this.view = client.view; this.rebuild();this.autoRefresh(); }, 5000);
+    this.offAccounts=accounts.monitor(()=>this.onAccountsChanged());
+    this.timer = setInterval(() => { this.rebuild();this.autoRefresh(); }, 5000);
     this.autoRefresh(true);
   }
   aboutToDisappear(): void {
     this.clearNotice();deviceLockRequest.takeResult(this.selectedKey);this.actionEpoch++;this.confirming=false;this.closeDetailSession();this.visible = false;this.offThumbnails();this.offWallpapers();deviceWallpapers.setVisible(false);
-    this.stopObserving();this.offShare();this.offSession();
+    this.offAccounts();this.offShare();this.offSession();
     if (this.timer >= 0) { clearInterval(this.timer); this.timer = -1; }
   }
   onPageShow(): void {
-    this.visible = true;deviceWallpapers.setVisible(true);
+    this.visible = true;this.prepareSlots(true);deviceWallpapers.setVisible(true);
     this.navigating = false;this.confirming=false;
     windowPolicy.applyRemote(false);
     deviceLockRequest.takeResult(this.selectedKey);
     this.clearNotice();
-    this.view = client.view;this.refreshQueued=true;
+    this.filterAllAccounts=accountMeta.filterAllAccounts();
+    this.ensureActiveAccount();this.refreshQueuedSlots=accounts.views().map((view:AuthView)=>view.loggedIn);this.refreshQueued=true;
     this.autoRefresh(true);this.rebuild();
   }
   onPageHide(): void { this.refreshQueued=false;this.clearNotice();deviceLockRequest.takeResult(this.selectedKey);this.actionEpoch++;this.confirming=false;this.closeDetailSession();this.visible = false;deviceWallpapers.setVisible(false); }
+  private prepareSlots(show:boolean):void{
+    for(let slot:number=0;slot<client.slotCount();slot++){
+      if(show||(this.visible&&slot>=this.refreshDueAtSlots.length)){client.setForegroundSlot(slot,true);}
+      if(slot>=this.refreshDueAtSlots.length){this.refreshDueAtSlots.push(0);}
+      if(slot>=this.refreshBusySlots.length){this.refreshBusySlots.push(false);}
+      if(slot>=this.refreshQueuedSlots.length){this.refreshQueuedSlots.push(false);}
+    }
+  }
+  private slotStale(slot:number):boolean{const v=client.viewSlot(slot);return listIsStale(v.devicesUpdatedAtMs,v.devicesRefreshFailed,Date.now());}
+  private slotBusy(slot:number):boolean{return this.refreshBusySlots[slot]===true;}
   private rebuild(): void {
     this.thumbnailVersion=remoteThumbnails.version;
     const now: number = Date.now();
+    this.view=client.view;
+    this.defaultAccount=accountMeta.defaultSlot();
+    this.slotViews=accounts.views();
+    const savedSlot=accountMeta.selectedSlot();
+    const loggedSlots=accounts.loggedSlots();
+    this.selectedAccount=this.slotViews[savedSlot]?.loggedIn?savedSlot:loggedSlots.length>0?loggedSlots[0]:client.activeSlot();
+    this.prepareSlots(false);
     this.stale = listIsStale(this.view.devicesUpdatedAtMs,this.view.devicesRefreshFailed,now);
-    this.updatedLabel = refreshTimeLabel(this.view.devicesUpdatedAtMs, now);
     this.cards = deviceCards(this.view.devices, this.stale, session.checkingEndedDevice);
+    const groups:AccountGroup[]=[];
+    for(let slot:number=0;slot<client.slotCount();slot++){
+      const view=client.viewSlot(slot);
+      if(!view.loggedIn){continue;}
+      accountMeta.bind(slot,view.wallpaperAccountKey||'');
+      const stale=listIsStale(view.devicesUpdatedAtMs,view.devicesRefreshFailed,now);
+      groups.push({slot:slot,accountKey:view.wallpaperAccountKey||'',accountLabel:accountDisplayLabel(view,slot,accountMeta.note(slot)),note:accountMeta.note(slot),isDefault:accountMeta.defaultSlot()===slot,stale:stale,cards:deviceCards(view.devices,stale,slot===client.activeSlot()?session.checkingEndedDevice:'')});
+    }
+    this.accountGroups=groups;
     if(this.detailSessionKey&&detailSessionInvalidated(this.cards,this.detailSessionKey,this.detailSessionName,this.detailListStartedAt,this.view.devicesUpdatedAtMs,this.view.devicesRefreshFailed)){this.closeDetailSession();}
-    deviceWallpapers.sync(this.cards,this.view.refreshes,this.selectedKey);
+    for(const group of groups){
+      const slot=group.slot;
+      deviceWallpapers.syncAccount(slot,visibleDeviceCards(group.cards,false),this.slotViews[slot].refreshes,
+        slot===client.activeSlot()?this.selectedKey:'');
+    }
+  }
+  private ensureActiveAccount():void{
+    if(client.view.loggedIn){return;}
+    const logged=accounts.loggedSlots();
+    if(logged.length>0){client.activate(logged[0]);}
+  }
+  private onAccountsChanged():void{
+    this.rebuild();
+    if(!this.visible){return;}
+    const logged=accounts.loggedSlots();
+    if(logged.length===0){this.closeDetailSession();this.getUIContext().getRouter().replaceUrl({url:'pages/Index'}).catch(()=>{});return;}
+    if(!client.view.loggedIn){this.resetAccountSelection();client.activate(logged[0]);this.rebuild();}
   }
   private autoRefresh(force:boolean=false):void{
-    if(!this.visible||!client.view.loggedIn||this.refreshBusy||this.navigating||this.confirming||this.controlDisconnecting||session.busy||session.isClosing||session.detailSessionActive){return;}
-    const now=Date.now();if(!force&&now<this.refreshDueAt&&this.refreshDueAt-now<=30000){return;}
-    this.refreshDueAt=now+30000;this.refreshQueued=false;this.refreshBusy=true;
-    client.refreshDevices(true).finally(()=>{this.refreshBusy=false;this.refreshQueued=false;if(this.visible){this.view=client.view;this.rebuild();}});
+    if(!this.visible||this.navigating||this.confirming||this.controlDisconnecting||session.busy||session.isClosing||session.detailSessionActive){return;}
+    const now=Date.now();
+    for(let slot:number=0;slot<client.slotCount();slot++){
+      const view=client.viewSlot(slot);
+      if(!view.loggedIn||this.refreshBusySlots[slot]){continue;}
+      const due=this.refreshDueAtSlots[slot];
+      if(!force&&now<due&&due-now<=30000){continue;}
+      this.refreshQueued=false;this.refreshDueAtSlots[slot]=now+30000;this.refreshQueuedSlots[slot]=false;this.refreshBusySlots[slot]=true;this.refreshBusy=true;
+      accounts.refresh(slot,true).finally(()=>{
+        this.refreshBusySlots[slot]=false;this.refreshQueuedSlots[slot]=false;
+        this.refreshBusy=this.refreshBusySlots.indexOf(true)>=0;
+        if(this.visible){this.rebuild();}
+      });
+    }
   }
   private refresh():void{this.autoRefresh(true);}
   private async freshTarget(key:string,name:string):Promise<DeviceCard|undefined>{
@@ -216,8 +278,11 @@ struct Devices {
         .onClick(()=>this.requestControlDisconnect(key))
     }
   }
-  private visibleCards():DeviceCard[] {
-    return visibleDeviceCards(this.cards,this.allDevices);
+  private controllable(slot:number,presence:string):DeviceCard[]{
+    return visibleDeviceCards(groupCards(this.accountGroups,slot,presence),false);
+  }
+  private groupId(group:AccountGroup):string{
+    return JSON.stringify(group)+'|'+client.activeSlot().toString()+'|'+this.wallpaperVersion.toString()+'|'+accountMeta.offlineCollapsed(group.slot).toString();
   }
   private connect(card: DeviceCard, initialTool: string = '', appName:string=''): void {
     this.clearNotice();this.rebuild();
@@ -254,24 +319,50 @@ struct Devices {
     try { await this.getUIContext().getRouter().pushUrl({ url: initialTool==='terminal'?'pages/Terminal':'pages/RemoteDesktop', params: params }); }
     catch (_) { deviceLockRequest.cancel();this.message = '暂时无法打开远程桌面，请重试。'; this.navigating = false; }
   }
-  private logout(): void {
-    if (this.navigating || this.confirming || session.busy) { return; }
-    this.getUIContext().showAlertDialog({ title: '退出当前账号？', message: pcHost.busy?'将先停止共享此电脑，再退出当前账号。之后需要重新扫码登录。':'退出后需要重新扫码登录。',
-      primaryButton: { value: '取消', action: () => {} },
-      secondaryButton: { value: '退出', action: async () => { if(await pcHost.stop()){await client.logout();} } } });
-  }
   private compact():boolean{return compactPhoneLayout(deviceInfo.deviceType,this.windowWidth,this.windowHeight,this.safeTop,this.safeBottom);}
   private sideNavigation():boolean{return phoneLandscape(deviceInfo.deviceType,this.windowWidth,this.windowHeight);}
   private split():boolean{return this.windowWidth-(pcHost.supported&&this.windowWidth>=840?232:0)>=720;}
   private selected():DeviceCard|undefined {return this.cards.find((card:DeviceCard)=>card.key===this.selectedKey);}
-  private categoryCards(category:string):DeviceCard[]{return this.cards.filter((card:DeviceCard)=>card.category===category).sort((a:DeviceCard,b:DeviceCard)=>Number(b.current)-Number(a.current)||a.name.localeCompare(b.name)||a.key.localeCompare(b.key));}
-  private groupCards(presence:string):DeviceCard[]{return this.visibleCards().filter((card:DeviceCard)=>card.presence===presence);}
-  private artwork(card:DeviceCard):Resource|image.PixelMap{const wallpaper=deviceWallpapers.get(card.key);if(wallpaper){return wallpaper;}return $r('app.media.device_landscape');}
-  private coverLabel(card:DeviceCard):string{const wallpaper=deviceWallpapers.label(card.key);if(deviceWallpapers.get(card.key)){return wallpaper;}return '默认插画';}
+  private categoryCardsFor(slot:number,category:string):DeviceCard[]{
+    const group=this.accountGroups.find((item:AccountGroup)=>item.slot===slot);
+    return group?group.cards.filter((card:DeviceCard)=>card.category===category).sort((a:DeviceCard,b:DeviceCard)=>Number(b.current)-Number(a.current)||a.name.localeCompare(b.name)||a.key.localeCompare(b.key)):[];
+  }
+
+  private artwork(card:DeviceCard,slot:number):Resource|image.PixelMap{const wallpaper=deviceWallpapers.get(card.key,slot);if(wallpaper){return wallpaper;}return $r('app.media.device_landscape');}
+  private coverLabel(card:DeviceCard,slot:number):string{const wallpaper=deviceWallpapers.label(card.key,slot);if(deviceWallpapers.get(card.key,slot)){return wallpaper;}return '默认插画';}
   private ready(card:DeviceCard):boolean{return card.connectable&&!this.sharing&&!this.navigating&&!this.confirming&&!this.sessionBlocked&&!session.busy&&!session.isClosing&&!session.detailSessionActive;}
   onBackPress():boolean{this.clearNotice();if(this.moreOpen){this.actionEpoch++;this.navigating=false;this.confirming=false;this.closeDetailSession();this.moreOpen=false;return true;}if(this.detailSessionKey){this.closeDetailSession();this.autoRefresh(true);return true;}if(this.detailOpen||this.accountOpen){this.navigating=false;this.confirming=false;this.detailOpen=false;this.accountOpen=false;this.actionEpoch++;this.autoRefresh(true);return true;}if(this.allDevices){this.allDevices=false;return true;}return false;}
   private closeDetailSession():void{this.detailRequestId++;this.detailSessionKey='';this.detailSessionName='';this.detailLockToken='';deviceLockRequest.cancel();}
   private closeDetails():void{this.clearNotice();this.actionEpoch++;this.navigating=false;this.confirming=false;this.moreOpen=false;this.closeDetailSession();this.detailOpen=false;this.selectedKey='';this.autoRefresh(true);}
+  private resetAccountSelection():void{
+    this.actionEpoch++;this.detailOpen=false;this.moreOpen=false;this.selectedKey='';
+    this.noteSlot=-1;this.noteDraft='';this.closeDetailSession();
+  }
+  private visibleGroups():AccountGroup[]{
+    return this.filterAllAccounts?this.accountGroups:this.accountGroups.filter((group:AccountGroup)=>group.slot===this.selectedAccount);
+  }
+  private setFilterAll(value:boolean):void{
+    if(this.filterAllAccounts===value){return;}
+    this.filterAllAccounts=value;accountMeta.setFilterAllAccounts(value);
+    this.resetAccountSelection();this.rebuild();
+  }
+  // Switching which account is being operated is allowed while the local host is
+  // only waiting for a viewer (the share is bound to the default controlled
+  // account). A real share, remote session or transfer still blocks it.
+  private switchBlocked():boolean{
+    const shareActive=(pcHost.busy||pcHost.accountTransitionBusy||this.sharing)&&!pcHost.waitingForConnection;
+    return this.navigating||this.confirming||this.controlDisconnecting||this.removingDevice||!!pcFileWindows.route||shareActive||session.busy||session.isClosing||this.detailSessionKey.length>0||session.detailSessionActive;
+  }
+  private switchAccount(slot:number):boolean{
+    if(!client.viewSlot(slot).loggedIn){return false;}
+    if(client.activeSlot()===slot){return true;}
+    if(this.switchBlocked()){
+      this.message=this.sharing||pcHost.busy?'请先停止共享，再切换操作账号。':'正在远程控制、共享或传输，结束后再切换账号。';return false;
+    }
+    this.resetAccountSelection();client.activate(slot);this.rebuild();return true;
+  }
+  // Detail tools use the active client without saving a library selection.
+  private chooseAccountDevice(slot:number,card:DeviceCard):void{if(!this.switchAccount(slot)){return;}this.chooseDevice(card);}
   private chooseDevice(card:DeviceCard):void{this.clearNotice();this.moreOpen=false;this.actionEpoch++;this.navigating=false;this.confirming=false;if(card.key!==this.selectedKey){this.closeDetailSession();}this.selectedKey=card.key;this.detailOpen=true;this.accountOpen=false;this.message='';this.rebuild();this.autoRefresh(true);}
   private detailSessionIds():number[]{return [this.detailRequestId];}
   private requestDetailSession(card:DeviceCard,lock:boolean=false):void{
@@ -325,45 +416,69 @@ struct Devices {
   }
   private navigate(page:string):void{if(page==='share'){this.getUIContext().getRouter().replaceUrl({url:'pages/PcShare'}).catch(()=>{});}else{this.selectLibraryTab(page);}}
   @Builder
-  deviceCard(card:DeviceCard){
+  deviceCard(card:DeviceCard,slot:number){
     Button({type:ButtonType.Normal}){
       Row({space:this.compact()?8:14}){
         Stack({alignContent:Alignment.BottomStart}){
-          Image(this.artwork(card)).width('100%').height('100%').objectFit(ImageFit.Cover).opacity(card.presence==='offline'?0.5:1)
+          Image(this.artwork(card,slot)).width('100%').height('100%').objectFit(ImageFit.Cover).opacity(card.presence==='offline'?0.5:1)
           Text(card.statusLabel).fontSize(11).fontColor(Color.White).padding(5).backgroundColor('#660F2630').borderRadius(5).margin(5)
         }.width(this.compact()?72:112).height(this.compact()?58:92).clip(true).accessibilityLevel('no')
         Column({space:this.compact()?2:6}){
-          Text(card.name).fontSize(this.compact()?15:16).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%').maxLines(this.compact()?1:2).textOverflow({overflow:TextOverflow.Ellipsis}).wordBreak(WordBreak.BREAK_ALL).id('deviceName_'+card.key)
-          if(this.compact()){Text(card.platformLabel+' · '+(this.stale&&this.refreshBusy?'正在更新设备状态…':this.stale&&this.refreshQueued?'等待更新设备状态…':card.controlLabel)).fontSize(12).fontColor(UiColor.secondary).width('100%').maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})}else{Text(card.platformLabel).fontSize(13).fontColor(UiColor.secondary).width('100%');Text(this.stale&&this.refreshBusy?'正在更新设备状态…':this.stale&&this.refreshQueued?'等待更新设备状态…':card.controlLabel).fontSize(12).fontColor(UiColor.secondary).width('100%').maxLines(3)}
+          Text(card.name).fontSize(this.compact()?15:16).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%').maxLines(this.compact()?1:2).textOverflow({overflow:TextOverflow.Ellipsis}).wordBreak(WordBreak.BREAK_ALL).id('deviceName_'+slot.toString()+'_'+card.key)
+          if(this.compact()){Text(card.platformLabel+' · '+(this.slotStale(slot)&&this.slotBusy(slot)?'正在更新设备状态…':this.slotStale(slot)&&this.refreshQueuedSlots[slot]?'等待更新设备状态…':card.controlLabel)).fontSize(12).fontColor(UiColor.secondary).width('100%').maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})}else{Text(card.platformLabel).fontSize(13).fontColor(UiColor.secondary).width('100%');Text(this.slotStale(slot)&&this.slotBusy(slot)?'正在更新设备状态…':this.slotStale(slot)&&this.refreshQueuedSlots[slot]?'等待更新设备状态…':card.controlLabel).fontSize(12).fontColor(UiColor.secondary).width('100%').maxLines(3)}
           if(card.recordLabel.length>0){Text(card.recordLabel).fontSize(12).fontColor(UiColor.secondary).width('100%')}
         }.layoutWeight(1).padding({top:this.compact()?4:8,bottom:this.compact()?4:8}).alignItems(HorizontalAlign.Start)
         Image($r('app.media.device_chevron')).width(16).height(16).fillColor(UiColor.secondary).flexShrink(0)
       }.width('100%').constraintSize({minHeight:this.compact()?58:92}).padding({right:this.compact()?8:16})
     }.width('100%').height('auto').padding(0).backgroundColor(UiColor.surface)
-      .border({width:this.split()&&this.selectedKey===card.key?2:0,color:UiColor.primary}).borderRadius(18).clip(true)
+      .border({width:this.split()&&client.activeSlot()===slot&&this.selectedKey===card.key?2:0,color:UiColor.primary}).borderRadius(18).clip(true)
       .accessibilityText(card.name+'，'+card.statusLabel+'，查看详情')
-      .onClick(()=>this.chooseDevice(card))
+      .onClick(()=>this.chooseAccountDevice(slot,card))
   }
   @Builder
-  otherDeviceCard(card:DeviceCard){
+  otherDeviceCard(card:DeviceCard,slot:number){
     Row({space:12}){Column({space:6}){Text(card.name).fontSize(16).fontColor(UiColor.text).width('100%');Text(card.platformLabel+(card.current?' · 本机':'')).fontSize(13).fontColor(UiColor.secondary).width('100%');if(card.recordLabel.length>0){Text(card.recordLabel).fontSize(12).fontColor(UiColor.secondary).width('100%')}}.layoutWeight(1);Text(card.statusLabel).fontSize(13).fontColor(UiColor.secondary)}.width('100%').padding(16).backgroundColor(UiColor.surface).borderRadius(18)
   }
   @Builder
-  group(title:string,presence:string){
-    if(this.groupCards(presence).length>0){
-      Button({type:ButtonType.Normal}){
-        Row({space:8}){
-          Text(title).fontSize(14).fontWeight(FontWeight.Medium).fontColor(UiColor.secondary)
-          Text(this.groupCards(presence).length.toString()).fontSize(12).fontColor(UiColor.secondary).layoutWeight(1)
-          Image($r('app.media.device_chevron')).width(16).height(16).fillColor(UiColor.secondary).rotate({angle:this.folded.includes(presence)?0:90})
-        }.width('100%')
-      }.width('100%').height(this.compact()?36:48).padding(4).backgroundColor(Color.Transparent)
-        .accessibilityText(title+(this.folded.includes(presence)?'，展开':'，收起'))
-        .onClick(()=>{this.folded=this.folded.includes(presence)?this.folded.filter((item:string)=>item!==presence):this.folded.concat([presence]);})
-      if(!this.folded.includes(presence)){
-        ForEach(this.groupCards(presence),(card:DeviceCard)=>{if(card.category==='computer'){this.deviceCard(card)}else{this.otherDeviceCard(card)}},(card:DeviceCard)=>card.key+'|'+JSON.stringify(card)+'|'+this.thumbnailVersion+'|'+this.wallpaperVersion)
+  accountHeader(group:AccountGroup){
+    Column({space:5}){
+      Row({space:8}){
+        Text(group.accountLabel).id('accountHeaderTitle_'+group.slot).fontSize(16).fontWeight(FontWeight.Bold).fontColor(UiColor.text).layoutWeight(1).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+        if(group.isDefault){Text('默认被控').fontSize(11).fontColor(UiColor.primary).padding({left:6,right:6,top:2,bottom:2}).backgroundColor(UiColor.primarySoft).borderRadius(5)}
+      }.width('100%')
+    }.width('100%').padding({left:4,right:4,top:10,bottom:4})
+  }
+  @Builder
+  presenceGroup(group:AccountGroup,title:string,presence:string,foldable:boolean){
+    if(this.controllable(group.slot,presence).length>0){
+      if(foldable){
+        Button({type:ButtonType.Normal}){
+          Row({space:8}){
+            Text(title).fontSize(14).fontWeight(FontWeight.Medium).fontColor(UiColor.secondary)
+            Text(this.controllable(group.slot,presence).length.toString()).fontSize(12).fontColor(UiColor.secondary).layoutWeight(1)
+            Image($r('app.media.device_chevron')).width(16).height(16).fillColor(UiColor.secondary).rotate({angle:isFolded(this.folded,group.slot,presence,accountMeta.offlineCollapsed(group.slot))?0:90})
+          }.width('100%')
+        }.width('100%').height(this.compact()?36:44).padding(4).backgroundColor(Color.Transparent)
+          .accessibilityText(group.accountLabel+title+(isFolded(this.folded,group.slot,presence,accountMeta.offlineCollapsed(group.slot))?'，展开':'，收起'))
+          .onClick(()=>{this.folded=toggleFold(this.folded,group.slot,presence,accountMeta.offlineCollapsed(group.slot));})
+      }else{
+        Row({space:8}){Text(title).fontSize(14).fontWeight(FontWeight.Medium).fontColor(UiColor.secondary);Text(this.controllable(group.slot,presence).length.toString()).fontSize(12).fontColor(UiColor.secondary)}.width('100%').height(32).padding(4)
+      }
+      if(!foldable||!isFolded(this.folded,group.slot,presence,accountMeta.offlineCollapsed(group.slot))){
+        ForEach(this.controllable(group.slot,presence),(card:DeviceCard)=>{if(card.category==='computer'){this.deviceCard(card,group.slot)}else{this.otherDeviceCard(card,group.slot)}},(card:DeviceCard)=>group.slot.toString()+'|'+card.key+'|'+JSON.stringify(card)+'|'+this.thumbnailVersion+'|'+this.wallpaperVersion)
       }
     }
+  }
+  @Builder
+  accountSection(group:AccountGroup){
+    Column({space:8}){
+      this.accountHeader(group)
+      if(this.slotViews[group.slot].devicesRefreshFailed){UiNotice({text:'此账号刷新失败，请重试。',tone:'error'})}
+      else if(visibleDeviceCards(group.cards,false).length===0&&!this.slotBusy(group.slot)){Text('暂无可控电脑').fontSize(14).fontColor(UiColor.secondary).width('100%')}
+      this.presenceGroup(group,'在线设备','online',false)
+      this.presenceGroup(group,'离线设备','offline',true)
+      this.presenceGroup(group,'状态待确认','unknown',true)
+    }.width('100%').padding({left:10,right:10,top:4,bottom:8}).backgroundColor(UiColor.surface).borderRadius(18)
   }
   private showDeviceInfo(card:DeviceCard):void {
     const detail=card.platformLabel+(card.current?' · 本机':'')+(card.recordLabel?'\n'+card.recordLabel:'');
@@ -375,18 +490,18 @@ struct Devices {
     this.getUIContext().showAlertDialog({title:card.name,message:detail,primaryButton:{value:'关闭',action:()=>{}}});
   }
   @Builder
-  allDeviceRow(card:DeviceCard){
+  allDeviceRow(card:DeviceCard,slot:number){
     Button({type:ButtonType.Normal}){Row({space:14}){
       if(card.category==='computer'){Image($r('app.media.device_display')).width(25).height(25).fillColor(UiColor.secondary).accessibilityLevel('no')}else if(card.category==='mobile'){Image($r('app.media.device_mobile')).width(25).height(25).fillColor(UiColor.secondary).accessibilityLevel('no')}else{Text('◇').fontSize(26).fontColor(UiColor.secondary).width(25).textAlign(TextAlign.Center).accessibilityLevel('no')}
       Column({space:4}){Row({space:6}){Text(card.name).id('allDeviceName_'+card.key).fontSize(16).fontColor(UiColor.text).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1);if(card.current){Text('本机').fontSize(11).fontColor(UiColor.primary).padding({left:6,right:6,top:2,bottom:2}).backgroundColor(UiColor.primarySoft).borderRadius(5)}}.width('100%');if(card.recordLabel){Text(card.recordLabel).fontSize(12).fontColor(UiColor.secondary).width('100%')}}.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Image($r('app.media.device_chevron')).width(16).height(16).fillColor(UiColor.secondary)
-    }.width('100%').constraintSize({minHeight:58}).padding({left:16,right:16,top:8,bottom:8})}.width('100%').height('auto').padding(0).backgroundColor(UiColor.surface).accessibilityText(card.name+(card.current?'，本机':'')+'，查看详情').onClick(()=>{if(card.category==='computer'){this.chooseDevice(card);}else{this.showDeviceInfo(card);}})
+    }.width('100%').constraintSize({minHeight:58}).padding({left:16,right:16,top:8,bottom:8})}.width('100%').height('auto').padding(0).backgroundColor(UiColor.surface).accessibilityText(card.name+(card.current?'，本机':'')+'，查看详情').onClick(()=>{if(card.category==='computer'){this.chooseAccountDevice(slot,card);}else if(this.switchAccount(slot)){this.showDeviceInfo(card);}})
   }
   @Builder
-  allDeviceSection(title:string,category:string){
-    if(this.categoryCards(category).length>0){
-      Text(title+' '+this.categoryCards(category).length.toString()).fontSize(14).fontWeight(FontWeight.Medium).fontColor(UiColor.secondary).width('100%').padding({top:16,bottom:6})
-      Column(){ForEach(this.categoryCards(category),(card:DeviceCard)=>{this.allDeviceRow(card)},(card:DeviceCard)=>card.key+'|'+JSON.stringify(card))}.width('100%').borderRadius(16).clip(true)
+  allDeviceSection(group:AccountGroup,title:string,category:string){
+    if(this.categoryCardsFor(group.slot,category).length>0){
+      Text(group.accountLabel+' · '+title+' '+this.categoryCardsFor(group.slot,category).length.toString()).fontSize(14).fontWeight(FontWeight.Medium).fontColor(UiColor.secondary).width('100%').padding({top:16,bottom:6})
+      Column(){ForEach(this.categoryCardsFor(group.slot,category),(card:DeviceCard)=>{this.allDeviceRow(card,group.slot)},(card:DeviceCard)=>group.slot.toString()+'|'+card.key+'|'+JSON.stringify(card))}.width('100%').borderRadius(16).clip(true)
     }
   }
   @Builder
@@ -397,12 +512,23 @@ struct Devices {
         if(this.view.devicesRefreshFailed&&this.cards.length===0){UiNotice({text:'暂时无法获取设备，请稍后重试。',tone:'error'})}
         if(this.view.devicesIncomplete>0){UiNotice({text:'部分设备记录缺少有效标识，暂时无法展示。'})}
         if(this.message.length>0){UiNotice({text:this.message})}
-        this.allDeviceSection('电脑','computer')
-        this.allDeviceSection('手机/平板','mobile')
-        this.allDeviceSection('其他设备','unknown')
-        if(this.cards.length===0){Text(this.view.pending?'正在获取设备':'还没有设备').fontSize(16).fontColor(UiColor.secondary).width('100%').textAlign(TextAlign.Center).padding(24)}
+        ForEach(this.visibleGroups(),(group:AccountGroup)=>{
+          this.allDeviceSection(group,'电脑','computer')
+          this.allDeviceSection(group,'手机/平板','mobile')
+          this.allDeviceSection(group,'其他设备','unknown')
+        },(group:AccountGroup)=>this.groupId(group))
+        if(this.visibleGroups().length===0){Text(this.view.pending?'正在获取设备':'还没有设备').fontSize(16).fontColor(UiColor.secondary).width('100%').textAlign(TextAlign.Center).padding(24)}
       }.width('100%')}.layoutWeight(1).width('100%').align(Alignment.TopStart).id('allDevicesScroll').scrollBar(BarState.Off)
     }.width('100%').height('100%')
+  }
+  @Builder
+  accountFilterBar(){
+    Row({space:8}){
+      Row({space:0}){
+        Button('全部账号',{type:ButtonType.Normal}).id('accountFilterAll').fontSize(12).fontColor(this.filterAllAccounts?UiColor.primary:UiColor.secondary).height(32).padding({left:10,right:10}).backgroundColor(this.filterAllAccounts?UiColor.primarySoft:Color.Transparent).borderRadius(8).onClick(()=>this.setFilterAll(true))
+        Button('仅当前账号',{type:ButtonType.Normal}).id('accountFilterCurrent').fontSize(12).fontColor(!this.filterAllAccounts?UiColor.primary:UiColor.secondary).height(32).padding({left:10,right:10}).backgroundColor(!this.filterAllAccounts?UiColor.primarySoft:Color.Transparent).borderRadius(8).onClick(()=>this.setFilterAll(false))
+      }.backgroundColor(UiColor.neutralSoft).borderRadius(10)
+    }.width('100%')
   }
   @Builder
   library(){
@@ -412,10 +538,7 @@ struct Devices {
         Button(this.view.pending?'刷新中':'刷新').id('refreshDevices').fontSize(13).fontColor(UiColor.primary).backgroundColor(Color.Transparent).height(this.compact()?40:48).enabled(!this.view.pending&&!this.navigating).onClick(()=>this.refresh())
         Button(this.allDevices?'返回':'全部设备').id('allDevicesToggle').fontSize(13).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).height(this.compact()?40:48).padding({left:12,right:12}).onClick(()=>{this.allDevices=!this.allDevices;this.folded=[];this.detailOpen=false;this.closeDetailSession();})
       }.width('100%')
-      if(this.view.pending&&this.cards.length===0){Row({space:8}){
-        Text(this.view.pending?'正在更新设备状态…':this.updatedLabel).id('deviceRefreshTime').fontSize(12).fontColor(UiColor.secondary).layoutWeight(1)
-
-      }.width('100%')}
+      if(this.view.pending&&this.cards.length===0){Text('正在更新设备状态…').fontSize(12).fontColor(UiColor.secondary).width('100%')}
       Scroll(){Column({space:8}){
         if(this.sharing){UiNotice({text:'此电脑正在共享，请先停止共享再连接其他设备。'})}
         if(this.view.deviceMigration==='failed'){UiNotice({text:'本机设备类型更新未完成（HTTP '+(this.view.migrationHttp||0)+'，服务代码 '+(this.view.migrationApi??-1)+'），已保留原身份。',tone:'error'})}
@@ -424,9 +547,8 @@ struct Devices {
         if(this.view.devicesRefreshFailed&&this.cards.length===0){UiNotice({text:'暂时无法获取设备，请稍后重试。',tone:'error'})}
         if(this.message.length>0){UiNotice({text:this.message})}
         if(this.view.devicesIncomplete>0){UiNotice({text:'部分设备记录缺少有效标识，暂时无法展示。'})}
-        this.group('在线设备','online')
-        this.group('离线设备','offline');this.group('状态待确认','unknown')
-        if(this.visibleCards().length===0){Column({space:14}){
+        ForEach(this.visibleGroups(),(group:AccountGroup)=>{this.accountSection(group)},(group:AccountGroup)=>this.groupId(group))
+        if(this.visibleGroups().length===0){Column({space:14}){
           Image($r('app.media.ui_computer')).width(52).height(52)
           Text(this.view.pending?'正在获取设备':'还没有设备').fontSize(18).fontColor(UiColor.text)
           Text(this.allDevices?'刷新以获取最新设备列表。':'在电脑上登录同一 UU 账号并保持在线，然后刷新。').fontSize(14).fontColor(UiColor.secondary).textAlign(TextAlign.Center)
@@ -469,10 +591,10 @@ struct Devices {
         }else{
         Button({type:ButtonType.Normal}){
           Stack({alignContent:Alignment.BottomStart}){
-            if(this.compact()){Image(this.artwork(card)).width('100%').height(compactDeviceCoverHeight(this.windowHeight,this.safeTop,this.safeBottom)).objectFit(ImageFit.Cover)}else{Image(this.artwork(card)).width('100%').aspectRatio(1.7).objectFit(ImageFit.Cover)}
+            if(this.compact()){Image(this.artwork(card,client.activeSlot())).width('100%').height(compactDeviceCoverHeight(this.windowHeight,this.safeTop,this.safeBottom)).objectFit(ImageFit.Cover)}else{Image(this.artwork(card,client.activeSlot())).width('100%').aspectRatio(1.7).objectFit(ImageFit.Cover)}
             Column({space:6}){
               Text(this.navigating?'正在打开…':card.connectable?'进入桌面  ↗':card.actionLabel).fontSize(this.compact()?17:22).fontWeight(FontWeight.Bold).fontColor(Color.White)
-              Text(this.coverLabel(card)).fontSize(12).fontColor('#DDE9F2')
+              Text(this.coverLabel(card,client.activeSlot())).fontSize(12).fontColor('#DDE9F2')
             }.width('100%').alignItems(HorizontalAlign.Start).padding(this.compact()?6:20).backgroundColor('#550B203A')
           }.width('100%').borderRadius(22).clip(true)
         }.id('connectDevice_'+card.key).width('100%').height('auto').padding(0).backgroundColor(Color.Transparent).enabled(this.ready(card)).onClick(()=>this.connect(card))
@@ -506,22 +628,128 @@ struct Devices {
       }.width('100%').padding({bottom:24})}.layoutWeight(1).width('100%').scrollBar(BarState.Off)
     }.width('100%').height('100%')
   }
+  private accountTitle(slot:number):string{return myAccountDisplayLabel(this.slotViews[slot],slot,accountMeta.note(slot));}
+  private accountBusy():boolean{return this.navigating||this.confirming||this.controlDisconnecting||this.removingDevice||!!pcFileWindows.route||pcHost.accountTransitionBusy||session.busy||session.isClosing||this.sharing||pcHost.busy||this.detailSessionKey.length>0||session.detailSessionActive;}
+  private accountSlots():number[]{
+    const slots:number[]=[];
+    this.slotViews.forEach((view:AuthView,slot:number)=>{
+      if(view.loggedIn||view.state==='expired'||view.state==='storage_error'){slots.push(slot);}
+    });
+    return slots;
+  }
+  private accountRowKey(slot:number):string{
+    const view=this.slotViews[slot];
+    return slot.toString()+'|'+(view.loggedIn?'logged':view.state)+'|'+this.accountTitle(slot)+'|'+(view.wallpaperAccountKey||'')+'|'+accountMeta.offlineCollapsed(slot).toString();
+  }
+  // Adding or re-logging a non-active account is allowed while the PC is only
+  // waiting for a viewer, but never while sharing/preparing/cleaning or in a session.
+  private accountLoginBusy():boolean{return accountLoginBlocked({navigating:this.navigating,confirming:this.confirming,controlDisconnecting:this.controlDisconnecting,removingDevice:this.removingDevice,fileRoute:!!pcFileWindows.route,shareBlocks:pcHost.blocksAccountLogin,sessionBusy:session.busy,sessionClosing:session.isClosing,detailOpen:this.detailSessionKey.length>0,detailActive:session.detailSessionActive});}
+  private async addAccount():Promise<void>{
+    if(this.allocatingLogin||this.navigating){return;}
+    if(this.accountLoginBusy()){this.message='正在远程控制、共享或传输，结束后再添加账号。';return;}
+    this.allocatingLogin=true;
+    const epoch=this.actionEpoch;
+    let slot:number=-1;
+    try{
+      slot=await accounts.allocateLoginSlot();
+    }catch(_){
+      slot=-1;
+    }finally{
+      this.allocatingLogin=false;
+    }
+    if(!this.visible||!this.accountOpen||epoch!==this.actionEpoch){return;}
+    if(slot<0){this.message='无法保存账号配置';return;}
+    const view=client.viewSlot(slot);
+    if(view.loggedIn||view.state==='expired'||view.state==='storage_error'){this.message='无法保存账号配置';return;}
+    this.reloginAccount(slot);
+  }
+  private reloginAccount(slot:number):void{
+    if(this.allocatingLogin||this.navigating){return;}
+    if(this.accountLoginBusy()){this.message='正在远程控制、共享或传输，结束后再重新登录。';return;}
+    if(reloginActiveBlocked(pcHost.waitingForConnection,slot,client.activeSlot())){this.message='当前账号正在等待远控连接，请先停止共享或等待连接结束后再重新登录。';return;}
+    this.resetAccountSelection();this.folded=this.folded.filter((key:string)=>!key.startsWith(slot.toString()+':')&&!key.startsWith('-'+slot.toString()+':'));this.navigating=true;setLoginSlot(slot);
+    this.getUIContext().getRouter().pushUrl({url:'pages/Index'}).catch(()=>{this.navigating=false;setLoginSlot(-1);this.message='暂时无法打开登录页。';});
+  }
+  private switchFromMy(slot:number):void{if(this.switchAccount(slot)){accountMeta.rememberSelection(slot);this.rebuild();}}
+  private requestLogoutSlot(slot:number):void{
+    if(this.accountBusy()){this.message='正在远程控制、共享或传输，结束后再退出该账号。';return;}
+    const label=accountMeta.note(slot)||this.accountTitle(slot);
+    this.getUIContext().showAlertDialog({title:'退出该账号？',message:label+'\n只退出这一个账号，其他账号仍保持登录。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'退出',action:()=>{if(this.accountBusy()){return;}this.resetAccountSelection();accounts.logout(slot).then(()=>{this.view=client.view;this.rebuild();});}}});
+  }
+  private startNote(slot:number):void{this.noteSlot=slot;this.noteDraft=accountMeta.note(slot);}
+  private saveNote():void{if(this.noteSlot>=0){accountMeta.setNote(this.noteSlot,this.noteDraft);this.noteSlot=-1;this.rebuild();}}
+  private setDefaultAccount(slot:number):void{
+    if(!this.slotViews[slot].loggedIn){return;}
+    if(this.sharing||pcHost.busy||pcHost.accountTransitionBusy){this.message='需先停止共享，才能更改默认被控账号。';return;}
+    this.clearNotice();
+    accountMeta.setDefaultSlot(slot);
+    this.defaultAccount=accountMeta.defaultSlot();
+    this.rebuild();
+  }
+  @Builder
+  accountRow(slot:number){
+    Column({space:5}){
+      Row({space:8}){
+        Column(){
+          Text(this.accountTitle(slot)).id('accountTitle_'+slot).fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%').maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).wordBreak(WordBreak.BREAK_ALL)
+        }.layoutWeight(1).constraintSize({minHeight:32}).justifyContent(FlexAlign.Center)
+          .onClick(()=>this.switchFromMy(slot))
+        if(this.slotViews[slot].loggedIn){
+          Column({space:4}){
+            if(this.defaultAccount===slot){
+              Row(){Text('默认被控').fontSize(11).fontColor(UiColor.primary)}.justifyContent(FlexAlign.Center).width(72).height(26).backgroundColor(UiColor.primarySoft).borderRadius(6)
+            }else{
+              Button('设为默认',{type:ButtonType.Normal}).id('setDefaultAccount_'+slot).fontSize(11).fontColor(UiColor.primary).width(72).height(26).padding(0).backgroundColor(UiColor.primarySoft).borderRadius(6).onClick(()=>{this.setDefaultAccount(slot);})
+            }
+            if(this.selectedAccount===slot){
+              Row(){Text('使用中').fontSize(11).fontColor(UiColor.success)}.justifyContent(FlexAlign.Center).width(72).height(26).backgroundColor(UiColor.neutralSoft).borderRadius(6)
+            }
+          }.width(72)
+        }
+      }.width('100%').alignItems(VerticalAlign.Top)
+      if(this.slotViews[slot].state==='storage_error'&&!this.slotViews[slot].loggedIn){
+        Text('安全存储暂不可用').fontSize(12).fontColor(UiColor.secondary).width('100%')
+      }
+      if(this.noteSlot===slot){
+        Row({space:8}){
+          TextInput({placeholder:'备注（仅本机显示）',text:this.noteDraft}).id('accountNoteInput').maxLength(96).layoutWeight(1).height(44).backgroundColor(UiColor.neutralSoft).borderRadius(10).onChange((value:string)=>{this.noteDraft=value;})
+          Button('保存').height(44).onClick(()=>{this.saveNote();})
+          Button('取消').height(44).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>{this.noteSlot=-1;})
+        }.width('100%')
+      }
+      if(this.slotViews[slot].loggedIn){
+        Flex({wrap:FlexWrap.Wrap,alignItems:ItemAlign.Center,justifyContent:FlexAlign.SpaceBetween}){
+          Row({space:8}){
+            Button('备注').width(64).height(34).fontSize(14).padding(0).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>{this.startNote(slot);})
+            Button('退出').width(64).height(34).fontSize(14).padding(0).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.error).onClick(()=>{this.requestLogoutSlot(slot);})
+          }.margin({right:8})
+          Row({space:6}){
+            Text('离线设备默认折叠').fontSize(13).fontColor(UiColor.text)
+            Toggle({type:ToggleType.Switch,isOn:accountMeta.offlineCollapsed(slot)}).id('offlineFoldDefault_'+slot).onChange((value:boolean)=>{accountMeta.setOfflineCollapsed(slot,value);this.folded=this.folded.filter((key:string)=>key!==slot.toString()+':offline'&&key!=='-'+slot.toString()+':offline');this.rebuild();})
+          }
+        }.width('100%')
+      }else{
+        UiSecondaryButton({label:this.slotViews[slot].state==='expired'?'重新登录此账号':'登录此账号',onAction:()=>this.reloginAccount(slot)}).id('loginAccount_'+slot)
+      }
+    }.width('100%').padding(12).backgroundColor(UiColor.surface).borderRadius(20)
+      .border({width:this.selectedAccount===slot&&this.slotViews[slot].loggedIn?2:0,color:UiColor.primary})
+      .shadow({radius:this.selectedAccount===slot&&this.slotViews[slot].loggedIn?10:0,color:UiColor.primarySoft,offsetX:0,offsetY:0})
+  }
   @Builder
   account(){
     Scroll(){
-    Column({space:20}){
+    Column({space:10}){
       Text('我的').fontSize(28).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%')
-      Column({space:12}){
-        Text('UU 账号').fontSize(20).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%')
-        Text(this.view.accountLabel||'已登录').fontSize(16).fontColor(UiColor.secondary).width('100%').wordBreak(WordBreak.BREAK_ALL)
-        UiSecondaryButton({label:'退出账号',onAction:()=>this.logout()})
-      }.width('100%').padding(22).backgroundColor(UiColor.surface).borderRadius(20)
+      if(this.message.length>0){UiNotice({text:this.message})}
+      this.accountFilterBar()
+      ForEach(this.accountSlots(),(slot:number)=>{
+        this.accountRow(slot)
+      },(slot:number)=>this.accountRowKey(slot))
+      UiSecondaryButton({label:'添加账号',onAction:()=>{this.addAccount();}}).id('addAccount')
       Button({type:ButtonType.Normal}){
         Row({space:12}){Column({space:5}){Text('设置').fontSize(20).fontColor(UiColor.text).width('100%')}.layoutWeight(1);Text('›').fontSize(26).fontColor(UiColor.secondary)}.width('100%')
-      }.id('openAppSettings').width('100%').padding(22).borderRadius(18).backgroundColor(UiColor.surface).onClick(()=>{this.getUIContext().getRouter().pushUrl({url:'pages/AppSettings'}).catch(()=>{});})
-      Text('UUHarmony · 非官方客户端').fontSize(13).fontColor(UiColor.secondary)
-      Blank()
-    }.width('100%').height('100%')
+      }.id('openAppSettings').width('100%').padding(14).borderRadius(18).backgroundColor(UiColor.surface).onClick(()=>{this.getUIContext().getRouter().pushUrl({url:'pages/AppSettings'}).catch(()=>{});})
+    }.width('100%').padding({left:5,right:5,bottom:12})
     }.width('100%').height('100%').scrollBar(BarState.Off)
   }
   @Builder

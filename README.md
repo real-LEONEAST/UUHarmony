@@ -2,19 +2,19 @@
 
 **在鸿蒙手机、平板和电脑上远程控制电脑、传输文件与共享屏幕。** UUHarmony 兼容网易 UU 远程服务，支持用鸿蒙设备连接 Windows 电脑或开启共享的鸿蒙电脑。
 
-[下载最新版 v1.1.13](https://github.com/real-LEONEAST/UUHarmony/releases/latest) · [构建与发行](docs/BUILD-RELEASE.md) · [问题反馈](https://github.com/real-LEONEAST/UUHarmony/issues)
+[下载最新版 v1.1.14](https://github.com/real-LEONEAST/UUHarmony/releases/latest) · [构建与发行](docs/BUILD-RELEASE.md) · [问题反馈](https://github.com/real-LEONEAST/UUHarmony/issues)
 
-> [**v1.1.13**](https://github.com/real-LEONEAST/UUHarmony/releases/tag/v1.1.13) 包含新版远控操作面板、紧凑虚拟鼠标、触控板手势和多屏媒体更新。也可按下方步骤从源码构建。
+> [**v1.1.14**](https://github.com/real-LEONEAST/UUHarmony/releases/tag/v1.1.14) 支持多账号登录与默认被控账号，优化账号备注、设备分组、封面缓存和“关于”页面。也可按下方步骤从源码构建。
 
 ![UUHarmony 功能海报，展示远程控制、文件传输与屏幕共享](docs/media/uuharmony-hero.jpg)
 
 ## 快速开始
 
-1. **获取安装包**：前往 [GitHub Releases](https://github.com/real-LEONEAST/UUHarmony/releases/latest) 下载 `UUHarmony-v1.1.13.hap`（未签名 ARM64 Release 构建，手机、平板与鸿蒙电脑共用同一包，需 **HarmonyOS API 26 及以上**，发行页附有 SHA-256 校验值）。
+1. **获取安装包**：前往 [GitHub Releases](https://github.com/real-LEONEAST/UUHarmony/releases/latest) 下载 `UUHarmony-v1.1.14.hap`（未签名 ARM64 Release 构建，手机、平板与鸿蒙电脑共用同一包，需 **HarmonyOS API 26 及以上**，发行页附有 SHA-256 校验值）。
 2. **签名并安装**：在 DevEco Studio 中配置调试签名并登记目标设备后安装；覆盖安装时保持应用标识与签名身份一致。详见 [安装和分发说明](docs/BUILD-RELEASE.md#安装和分发)。
 3. **登录并连接**：打开 UUHarmony，使用 UU 账号**扫码登录**或**短信验证码登录**。在「我的设备」中选择已启用 UU 远程的 Windows 电脑，或在 UUHarmony 中开启共享的鸿蒙电脑即可开始远控。
 
-## 主要功能
+## 主要功能`r`n`r`n- **多账号与凭证隔离**：可添加多个 UU 账号，分别保存登录状态、设备列表、备注、封面和传输记录；在「我的」中切换操作账号，并单独指定默认被控账号。
 
 - **新版远控操作面板**：在「操作」面板内按「鼠标操作」（触控板、虚拟鼠标）和「触控操作」（屏幕触控、平板触控）两组快速切换，支持一键进入「仅观看」或「恢复操作」，并在「按键映射」子页管理自定义方案与视角开关。
 - **紧凑虚拟鼠标**：在画面下方中央分置左右键、右侧布置中键与竖向滚轮，支持调节面板大小、不透明度和显示位置；按住鼠标按键的同时，另一指仍可在画面空白区移动指针或拖动。
@@ -34,7 +34,7 @@
 
 ## 从源码构建
 
-当前 `main` 分支源码版本为 **1.1.13**。在 Windows 上准备 DevEco Studio 26.0.0 Release（含 HarmonyOS API 26 SDK、Native SDK 和 OHPM）、Node.js 及 Rust 工具链后执行：
+当前 `main` 分支源码版本为 **1.1.14**。在 Windows 上准备 DevEco Studio 26.0.0 Release（含 HarmonyOS API 26 SDK、Native SDK 和 OHPM）、Node.js 及 Rust 工具链后执行：
 
 ```powershell
 rustup target add aarch64-unknown-linux-ohos
@@ -42,7 +42,7 @@ $env:DEVECO_HOME = 'C:/DevEco Studio'
 node scripts/build.cjs release
 ```
 
-将 `DEVECO_HOME` 改为本机的 DevEco Studio 安装路径。构建脚本会从 `build-profile.example.json5` 生成无签名配置，并在 `.build/release/` 输出未签名的 ARM64 Release HAP 与 APP。如需复现已发行版本，请切换到对应版本标签（例如 `v1.1.13`）。详见 [完整构建指南](docs/BUILD-RELEASE.md)。
+将 `DEVECO_HOME` 改为本机的 DevEco Studio 安装路径。构建脚本会从 `build-profile.example.json5` 生成无签名配置，并在 `.build/release/` 输出未签名的 ARM64 Release HAP 与 APP。如需复现已发行版本，请切换到对应版本标签（例如 `v1.1.14`）。详见 [完整构建指南](docs/BUILD-RELEASE.md)。
 
 ## 项目结构与文档
 

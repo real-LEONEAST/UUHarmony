@@ -1,8 +1,13 @@
-use super::{core, cstring, peer, session, Core};
+use super::{cores, cstring, peer, session, Core};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+// Match the authenticated desktop, even if the default account has changed.
+fn bound_core(all: &std::collections::BTreeMap<u32, Core>) -> Option<&Core> {
+    all.values().find(|core| session::unlock_context(core).is_some())
+}
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -98,8 +103,9 @@ pub unsafe extern "C" fn s5_unlock_binding(out: *mut c_char, capacity: usize, ge
     if out.is_null() || generation.is_null() || capacity < 130 { return 1; }
     *out = 0;
     *generation = 0;
-    let core = core().lock().unwrap();
-    let Some((binding, current)) = session::unlock_context(&core) else { return 1 };
+    let all = cores().lock().unwrap();
+    let Some(core) = bound_core(&all) else { return 1 };
+    let Some((binding, current)) = session::unlock_context(core) else { return 1 };
     binding.as_ptr().copy_to_nonoverlapping(out.cast(), binding.len());
     *out.add(binding.len()) = 0;
     *generation = current;
@@ -113,25 +119,28 @@ unsafe fn matches(c: &Core, binding: *const c_char, generation: u64) -> bool {
 
 #[no_mangle]
 pub unsafe extern "C" fn s5_unlock_validate(binding: *const c_char, generation: u64) -> i32 {
-    i32::from(!matches(&core().lock().unwrap(), binding, generation))
+    i32::from(!bound_core(&cores().lock().unwrap()).is_some_and(|core| matches(core, binding, generation)))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn s5_unlock_permitted(binding: *const c_char, generation: u64) -> i32 {
-    let core = core().lock().unwrap();
-    i32::from(!matches(&core, binding, generation) || !peer::unlock_permitted(generation))
+    let all = cores().lock().unwrap();
+    let Some(core) = bound_core(&all) else { return 1 };
+    i32::from(!matches(core, binding, generation) || !peer::unlock_permitted(generation))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn s5_unlock_observed_unlocked(binding: *const c_char, generation: u64) -> i32 {
-    let core = core().lock().unwrap();
-    i32::from(!matches(&core, binding, generation) || !peer::unlock_observed_unlocked(generation))
+    let all = cores().lock().unwrap();
+    let Some(core) = bound_core(&all) else { return 1 };
+    i32::from(!matches(core, binding, generation) || !peer::unlock_observed_unlocked(generation))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn s5_unlock_send(binding: *const c_char, generation: u64, password: *const u8, len: usize) -> *mut c_char {
-    let core = core().lock().unwrap();
-    let result = if password.is_null() || len == 0 || len > 4096 || !matches(&core, binding, generation) {
+    let all = cores().lock().unwrap();
+    let Some(core) = bound_core(&all) else { return cstring(json!({"sent":false,"error":"unlock_context_changed"}).to_string()) };
+    let result = if password.is_null() || len == 0 || len > 4096 || !matches(core, binding, generation) {
         json!({"sent":false, "error":"unlock_context_changed"})
     } else {
         // Keep native session dispatch serialized through final delivery. No target or

@@ -2,6 +2,7 @@
 #include <napi/native_api.h>
 #include <string>
 #include <cstdint>
+#include <cmath>
 extern "C" {
 int uu_unified_bind(const char*, const char*);
 int uu_unified_export_slot(unsigned, uint8_t*, size_t);
@@ -41,9 +42,15 @@ int RestoreMissingIdentity(const std::string& account, const std::string& alias)
 }
 napi_value Code(napi_env env,int code) { napi_value v; napi_create_int32(env,code,&v); return v; }
 const std::string kIdentity="uus3c.identity.v1",kAccount="uus3c.account.v1";
-napi_value Bind(napi_env env,napi_callback_info) {
+napi_value Bind(napi_env env,napi_callback_info info) {
+  size_t argc=1;
+  napi_value args[1];
+  double slot=0;
+  if(napi_get_cb_info(env,info,&argc,args,nullptr,nullptr)!=napi_ok || argc!=1 ||
+     napi_get_value_double(env,args[0],&slot)!=napi_ok || !std::isfinite(slot) || slot<0 || slot>UINT32_MAX || std::trunc(slot)!=slot) return Code(env,-1);
+  const std::string suffix=slot==0?"":".a"+std::to_string(static_cast<unsigned>(slot));
   std::string account,identity; int result=-1;
-  if(Read(kAccount,account)==0 && Read(kIdentity,identity)==0) result=uu_unified_bind(account.c_str(),identity.c_str());
+  if(Read(kAccount+suffix,account)==0 && Read(kIdentity+suffix,identity)==0) result=uu_unified_bind(account.c_str(),identity.c_str());
   Wipe(account);Wipe(identity);return Code(env,result);
 }
 napi_value Adopt(napi_env env,napi_callback_info) {

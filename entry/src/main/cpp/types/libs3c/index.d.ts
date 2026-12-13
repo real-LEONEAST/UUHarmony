@@ -1,4 +1,4 @@
-export const invoke: (input: string, expectRegisteredIdentity?: boolean) => Promise<string>;
+export const invoke: (input: string, expectRegisteredIdentity?: boolean, accountSlot?: number) => Promise<string>;
 
 export interface VideoStageResult {
   stage: string;

@@ -1,7 +1,7 @@
 {
-  "versionCode": 1001013,
-  "versionName": "1.1.13",
-  "notes": "重新整理远控操作面板；虚拟鼠标新增左右键、中键与滚动键；触控板支持双指滚动；按设备解码能力协商分辨率与帧率。",
-  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.1.13/UUHarmony-v1.1.13.hap",
+  "versionCode": 1001014,
+  "versionName": "1.1.14",
+  "notes": "支持多账号登录、凭证隔离与默认被控账号；优化账号备注、设备分组和封面缓存；整理“我的”和“关于”页面，保留版本信息与检查更新入口。",
+  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.1.14/UUHarmony-v1.1.14.hap",
   "store": "https://www.sydxky.cn/detail.php?id=1341"
 }

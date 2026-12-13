@@ -172,6 +172,7 @@ function load({ verify = 'success', devices = 'ok', verifyResponse = null } = {}
   const api = vm.runInNewContext(code, {
     http, invoke, hilog: { info() {}, warn() {}, error() {} },
     preferences: { getPreferencesSync: () => { throw new Error('unused'); } },
+    emptyClientVersionOverride: () => ({ version: '', build: '' }),
     validatedLocalName: () => '', setTimeout, clearTimeout, Date, JSON, Math, Promise,
   });
   const client = new api.AuthClient();

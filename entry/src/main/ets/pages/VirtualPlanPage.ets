@@ -33,7 +33,7 @@ struct VirtualPlanPage {
  @StorageLink('uuSafeTop') private safeTop:number=12;
  @StorageLink('uuSafeBottom') private safeBottom:number=12;
  private context:common.UIAbilityContext|undefined=undefined;private store:VirtualPlanStore|undefined=undefined;
- private library:OfficialKeyLibrary=new OfficialKeyLibrary(()=>this.account());private editor:VirtualPlanEditor|undefined=undefined;
+ private library:OfficialKeyLibrary=new OfficialKeyLibrary(()=>this.account(),()=>client.activeSlot());private editor:VirtualPlanEditor|undefined=undefined;
  private editing:StoredVirtualPlan|undefined=undefined;private version:string='';private scopeValue:string='';private epoch:number=0;private off:()=>void=()=>{};private offLifecycle:()=>void=()=>{};
  private localSerial:number=0;
  private dragId:number=-1;private dragX:number=0;private dragY:number=0;private dragStartX:number=0;private dragStartY:number=0;

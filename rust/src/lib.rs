@@ -1,4 +1,5 @@
 mod auth_resume;
+mod account_label;
 mod devices;
 mod local_device;
 mod migration_diagnostic;
@@ -56,17 +57,23 @@ use zeroize::Zeroize;
 const SIGN_KEY:&str="alWiSzXZTLu3WfFnw13uBru3"; // Public upstream client-wide signing constant, not an account secret.
 const BASE:&str="https://api.nrd.nie.163.com";
 #[derive(Default,Serialize,Deserialize)]
-struct Identity { client_id:String, system_id:String, machine_guid:String, device_id:String, #[serde(default)] reported_name:String, #[serde(default)] reported_name_owner:String, #[serde(default)] manual_name_owners:BTreeMap<String,String>, #[serde(default)] name_migration_version:u32, #[serde(default)] registered_kind:String, #[serde(default)] previous_mobile_device_id:String, #[serde(default)] pending_alias_restore:String, #[serde(default)] pending_alias_owner:String }
+struct Identity { client_id:String, system_id:String, machine_guid:String, device_id:String, #[serde(default)] reported_name:String, #[serde(default)] reported_name_owner:String, #[serde(default)] manual_name_owners:BTreeMap<String,String>, #[serde(default)] name_migration_version:u32, #[serde(default)] registered_kind:String, #[serde(default)] previous_mobile_device_id:String, #[serde(default)] pending_alias_restore:String, #[serde(default)] pending_alias_owner:String, #[serde(default,skip_serializing_if="Option::is_none")] split_ids:Option<[String;3]> }
 #[derive(Default,Serialize,Deserialize)]
 struct Account { user_id:String, token:String, csrf:String }
 impl Identity {
+ fn new_local_ids()->Result<[String;3],&'static str>{
+  Ok([Core::new_uuid()?,Core::new_uuid()?.to_uppercase(),Core::new_uuid()?])
+ }
+ fn from_local_ids([client_id,system_id,machine_guid]:[String;3])->Self {
+  Self{client_id,system_id,machine_guid,..Default::default()}
+ }
  fn has_local_ids(&self)->bool{[&self.client_id,&self.system_id,&self.machine_guid].iter().all(|id|!id.is_empty())}
  fn empty(&self)->bool{[&self.client_id,&self.system_id,&self.machine_guid,&self.device_id].iter().all(|id|id.is_empty())}
  fn registered(&self)->bool{self.has_local_ids()&&!self.device_id.is_empty()}
 }
 impl Drop for Account { fn drop(&mut self){self.user_id.zeroize();self.token.zeroize();self.csrf.zeroize();} }
 #[derive(Default)]
-struct Core { id:Identity, device_removal:Option<device_removal::DeviceRemoval>, device_removal_status:&'static str, manual_name_status:String, manual_name_pending:Option<(String,String,String)>, name_sync_status:String, name_sync_attempted:bool, name_sync_pending:Option<(String,String,String)>, migration_attempted:bool, migration_alias:Option<String>, migration_alias_owner:String, migration_status:String, migration_diagnostic:String, migration_validation:String, migration_readback:i64, migration_http:i64, migration_api:i64, alias_restore_attempts:u8, device_profile:Value, account:Account, account_label:String, ticket:String, qr:String, last:i64, qr_created_ms:u64, qr_expires_ms:u64, qr_clock:Option<std::time::Instant>, suspended:bool, serial:u64, pending:Option<(u64,String)>, state:String, message:String, client_version_override:Option<(String,String)>, client_version_status:&'static str, devices:Vec<Value>, wallpapers:BTreeMap<String,device_wallpaper::WallpaperSource>, devices_updated_ms:u64, devices_clock:Option<std::time::Instant>, devices_refresh_failed:bool, devices_incomplete:usize, refreshes:u64, last_http:i64, last_code:i64, sms:sms_login::SmsLogin }
+struct Core { id:Identity, split_required:bool, peer_device_ids:Vec<String>, slot:u32, device_removal:Option<device_removal::DeviceRemoval>, device_removal_status:&'static str, manual_name_status:String, manual_name_pending:Option<(String,String,String)>, name_sync_status:String, name_sync_attempted:bool, name_sync_pending:Option<(String,String,String)>, migration_attempted:bool, migration_alias:Option<String>, migration_alias_owner:String, migration_status:String, migration_diagnostic:String, migration_validation:String, migration_readback:i64, migration_http:i64, migration_api:i64, alias_restore_attempts:u8, device_profile:Value, account:Account, account_label:String, ticket:String, qr:String, last:i64, qr_created_ms:u64, qr_expires_ms:u64, qr_clock:Option<std::time::Instant>, suspended:bool, serial:u64, pending:Option<(u64,String)>, state:String, message:String, client_version_override:Option<(String,String)>, client_version_status:&'static str, devices:Vec<Value>, wallpapers:BTreeMap<String,device_wallpaper::WallpaperSource>, devices_updated_ms:u64, devices_clock:Option<std::time::Instant>, devices_refresh_failed:bool, devices_incomplete:usize, refreshes:u64, last_http:i64, last_code:i64, secondary:bool, sms:sms_login::SmsLogin }
 fn valid_client_version(v:&str)->bool{let parts:Vec<&str>=v.split('.').collect();(parts.len()==3||parts.len()==4)&&parts.iter().all(|p|!p.is_empty()&&p.bytes().all(|b|b.is_ascii_digit()))}
 fn valid_client_build(c:&str)->bool{!c.is_empty()&&c.len()<=8&&c.bytes().all(|b|b.is_ascii_digit())}
 fn ua_version(vn:&str)->String{vn.split('.').take(3).collect::<Vec<_>>().join(".")}
@@ -78,7 +85,7 @@ impl Core {
   if expected||self.logged(){return self.id.registered();}
   self.id.empty()||self.id.has_local_ids()
  }
- fn view(&self)->Value { let live=self.qr_live_at(auth_resume::now_ms()); json!({"state":self.state,"clientVersionStatus":self.client_version_status,"message":self.message,"registeredIdentity":self.id.registered(),"nameSyncStatus":self.name_sync_status,"manualNameStatus":self.manual_name_status,"deviceMigration":self.migration_status,"deviceRemovalStatus":self.device_removal_status,"migrationDiagnostic":self.migration_diagnostic,"migrationValidation":self.migration_validation,"migrationReadback":self.migration_readback,"migrationHttp":self.migration_http,"migrationApi":self.migration_api,"loggedIn":self.logged(),"accountLabel":if self.logged(){if self.account_label.is_empty(){"UU账号已登录"}else{&self.account_label}}else{""},"qr":if live&&!self.suspended{self.qr.as_str()}else{""},"devices":self.devices,"wallpaperAccountKey":self.wallpaper_account_key(),"devicesUpdatedAtMs":self.devices_updated_ms,"devicesRefreshFailed":self.devices_refresh_failed,"devicesIncomplete":self.devices_incomplete,"refreshes":self.refreshes,"httpStatus":self.last_http,"apiCode":self.last_code,"pending":self.pending.is_some(),"suspended":self.suspended,"canResume":live&&!self.logged(),"qrExpiresAtMs":if live{self.qr_expires_ms}else{0},"qrPersistence":self.qr_persistence(),"qrExportAllowed":live&&!self.suspended&&self.last!=4,"authMode":if self.sms.in_sms_mode(){"sms"}else{"qr"},"smsSupported":self.sms.supported(),"smsState":self.sms.state(),"smsMessage":self.sms.message(),"smsRetryAfterSec":self.sms.retry_after_sec(),"smsCodeExpiresInSec":self.sms.code_expires_in_sec(),"smsMaskedPhone":self.sms.masked_phone(),"sameDeviceDeepLinkSupported":false}) }
+ fn view(&self)->Value { let live=self.qr_live_at(auth_resume::now_ms()); json!({"state":self.state,"clientVersionStatus":self.client_version_status,"message":self.message,"registeredIdentity":self.id.registered(),"nameSyncStatus":self.name_sync_status,"manualNameStatus":self.manual_name_status,"deviceMigration":self.migration_status,"deviceRemovalStatus":self.device_removal_status,"migrationDiagnostic":self.migration_diagnostic,"migrationValidation":self.migration_validation,"migrationReadback":self.migration_readback,"migrationHttp":self.migration_http,"migrationApi":self.migration_api,"loggedIn":self.logged(),"accountLabel":if self.logged(){if self.account_label.is_empty(){"UU账号已登录"}else{&self.account_label}}else{""},"qr":if live&&!self.suspended{self.qr.as_str()}else{""},"devices":self.devices,"wallpaperAccountKey":self.wallpaper_account_key(),"devicesUpdatedAtMs":self.devices_updated_ms,"devicesRefreshFailed":self.devices_refresh_failed,"devicesIncomplete":self.devices_incomplete,"refreshes":self.refreshes,"httpStatus":self.last_http,"apiCode":self.last_code,"pending":self.pending.is_some(),"suspended":self.suspended,"canResume":live&&!self.logged(),"qrExpiresAtMs":if live{self.qr_expires_ms}else{0},"qrPersistence":self.qr_persistence(),"qrExportAllowed":live&&!self.suspended&&self.last!=4,"authMode":if self.sms.in_sms_mode(){"sms"}else{"qr"},"smsSupported":self.sms.supported(),"smsState":self.sms.state(),"smsMessage":if self.state=="identity_conflict"{self.message.as_str()}else{self.sms.message()},"smsRetryAfterSec":self.sms.retry_after_sec(),"smsCodeExpiresInSec":self.sms.code_expires_in_sec(),"smsMaskedPhone":self.sms.masked_phone(),"sameDeviceDeepLinkSupported":false}) }
  fn reply(&self,req:Option<Value>)->Value{json!({"view":self.view(),"request":req})}
  fn error(&mut self,code:&str)->Value{self.pending=None;self.state="error".into();self.message=if code=="unknown_local_device_type"{"无法识别此设备类型，请确认系统设备信息后重试".into()}else{code.into()};self.reply(None)}
  fn validate_pending_alias_owner(&mut self){if !self.id.pending_alias_restore.is_empty()&&(self.id.pending_alias_owner.is_empty()||self.account.user_id.is_empty()||self.id.pending_alias_owner!=self.account.user_id){self.id.pending_alias_restore.clear();self.id.pending_alias_owner.clear();self.migration_status="alias_owner_changed".into();}}
@@ -120,8 +127,8 @@ impl Core {
   if v["op"]=="boot" { self.apply_client_version_override(&v); }
   self.expire_qr_at(auth_resume::now_ms());
   match v["op"].as_str().unwrap_or("") {
-   "boot"=>{if self.id.client_id.is_empty(){let a=Self::new_uuid();let b=Self::new_uuid();let c=Self::new_uuid();match (a,b,c){(Ok(a),Ok(b),Ok(c))=>self.id=Identity{client_id:a,system_id:b.to_uppercase(),machine_guid:c,..Default::default()},_=>return self.error("secure_random_failed")}}self.state=if self.logged(){"restored"}else if self.qr_live_at(auth_resume::now_ms()){"suspended"}else{"signed_out"}.into();self.message=if self.logged(){"安全存储已恢复，请刷新验证登录状态"}else if self.qr_live_at(auth_resume::now_ms()){"已从系统安全存储恢复待授权二维码，回到前台后继续"}else{"请点击登录，由官方 UU 手机应用扫码并确认"}.into();self.reply(None)},
-   "begin"=>{self.suspended=false;self.sms_abandon();if self.logged(){return self.error("already_logged_in");}self.pending=None;self.clear_qr();if self.local_kind().is_none(){return self.error("unknown_local_device_type")};if self.id.device_id.is_empty(){let Some(path)=self.registration_path()else{return self.error("unknown_local_device_type")};self.state="initializing".into();self.message="正在注册此鸿蒙设备".into();self.request("init",path,Some(self.registration_body(None)))}else{self.generate()}},
+   "boot"=>{if self.id.client_id.is_empty(){match Identity::new_local_ids(){Ok(ids)=>self.id=Identity::from_local_ids(ids),Err(e)=>return self.error(e)}}self.state=if self.logged(){"restored"}else if self.qr_live_at(auth_resume::now_ms()){"suspended"}else{"signed_out"}.into();self.message=if self.logged(){"安全存储已恢复，请刷新验证登录状态"}else if self.qr_live_at(auth_resume::now_ms()){"已从系统安全存储恢复待授权二维码，回到前台后继续"}else{"请点击登录，由官方 UU 手机应用扫码并确认"}.into();self.reply(None)},
+   "begin"=>{self.suspended=false;self.sms_abandon();if self.logged(){return self.error("already_logged_in");}self.pending=None;self.clear_qr();if self.local_kind().is_none(){return self.error("unknown_local_device_type")};if self.needs_registration(){let Some(path)=self.registration_path()else{return self.error("unknown_local_device_type")};self.state="initializing".into();self.message="正在注册此鸿蒙设备".into();self.start_registration(path)}else{self.generate()}},
    "suspend"=>self.suspend_auth(),
    "resume"=>self.resume_auth(),
    "qr_export"=>self.export_qr(&v),
@@ -132,6 +139,8 @@ impl Core {
    "manual_name_refresh"=>{self.suspended=false;self.validate_pending_alias_owner();if self.local_kind()!=Some("pc")||!self.logged()||self.pending.is_some(){return self.error("manual_name_unavailable");}self.state="refreshing".into();self.message="正在获取真实设备列表".into();let request=self.sync_device_name();self.name_sync_attempted=true;request},
    "manual_name"=>self.manual_name_request(&v),
    "remove_device"=>self.prepare_device_removal(&v),
+   "account_label_request"=>self.label_request(&v),
+   "account_label_response"=>self.label_response(&v),
    "sms_begin"=>self.sms_begin(),
    "sms_send"=>self.sms_send(&v),
    "sms_submit"=>self.sms_submit(&v),
@@ -153,7 +162,7 @@ impl Core {
   let csrf=token.split('.').nth(1).and_then(|p|base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(p.trim_end_matches('=')).ok()).and_then(|b|serde_json::from_slice::<Value>(&b).ok()).and_then(|v|v["csrf"].as_str().map(str::to_owned));
   let Some(csrf)=csrf.filter(|s|!s.is_empty())else{return Err("missing_csrf_claim")};
   self.account=Account{user_id:user.into(),token:token.into(),csrf};
-  self.account_label=d["nickname"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=96&&!s.chars().any(char::is_control)).unwrap_or("").into();
+  self.account_label=account_label::from_profile(d);
   Ok(())
  }
  fn response(&mut self,v:Value)->Value{
@@ -218,6 +227,14 @@ impl Core {
      if self.sms_registration_failed(status, true) { return self.reply(None); }
      return self.error("missing_device_id");
     };
+    if self.peer_device_ids.iter().any(|known| known==id) {
+     self.sms_registration_failed(status,true);
+     self.state="identity_conflict".into();
+     self.message="设备注册标识与已有账号相同，已停止本次登录".into();
+     return self.reply(None);
+    }
+    if let Some(ids)=self.id.split_ids.take(){self.id=Identity::from_local_ids(ids);}
+    self.split_required=false;
     self.id.device_id = id.into();
     self.id.registered_kind = self.local_kind().unwrap_or("").into();
     self.id.reported_name = self.device_profile["name"].as_str().unwrap_or("").into();
@@ -229,20 +246,86 @@ impl Core {
    "generate"=>{let Some(url)=d["qrcode_jump_url"].as_str().filter(|s|!s.is_empty()&&s.len()<4096&&!s.contains('\0'))else{return self.error("missing_qr_url")};let Some(t)=d.get("status_query_ticket").or_else(||d.get("token")).and_then(Value::as_str).filter(|s|!s.is_empty()&&s.len()<=8192&&!s.contains('\0'))else{return self.error("missing_status_ticket")};self.accept_qr(url,t);self.state="waiting_scan".into();self.message="请用官方 UU 远程手机应用扫码并确认".into();self.reply(None)},
    "poll"=>{match d["status"].as_i64(){Some(1)|Some(2)=>{self.last=d["status"].as_i64().unwrap();self.state=if self.last==2{"scanned"}else{"waiting_scan"}.into();self.message=if self.last==2{"已扫码，请在官方手机应用确认登录"}else{"等待官方手机应用扫码"}.into();self.reply(None)},Some(0)|Some(3)=>{self.clear_qr();self.state="qr_expired".into();self.message="二维码已失效，请手动刷新二维码后重新扫码".into();self.reply(None)},Some(4)=>{self.last=4;self.state="exchanging".into();self.message="用户已确认，正在完成登录".into();self.request("exchange","/api/v1/login/by_qrcode",Some(json!({"token":self.ticket,"qrcode_jump_url":self.qr})))},_=>self.error("unexpected_qr_status")}},
    "exchange"=>{if let Err(code)=self.accept_login(d){return self.error(code)}self.clear_qr();self.state="signed_in".into();self.message="登录成功，凭据由系统安全存储保护".into();self.reply(None)},
-   "devices"=>{self.validate_pending_alias_owner();let Some(list)=d["my_binded_devices"].as_array()else{self.interrupt_device_removal();return self.error("missing_own_device_list")};if list.len()>512{self.interrupt_device_removal();return self.error("too_many_devices")};let current=d.get("current_device");let current_match=!self.id.device_id.is_empty()&&current.and_then(|v|v["device_id"].as_str())==Some(self.id.device_id.as_str());let list_own_count=list.iter().filter(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())&&!self.id.device_id.is_empty()).count();let conflict=current_match&&list.iter().any(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())&&v["platform"]!=current.unwrap()["platform"]);let mut merged=list.clone();if current_match&&(list_own_count==0||conflict){merged.push(current.unwrap().clone());}let devices=&merged;let sources=device_wallpaper::collect(self,devices);let (rows,incomplete)=devices::project(self,devices);if self.local_kind()==Some("mobile")&&self.id.registered_kind=="mobile"{let own=devices.iter().filter(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())).collect::<Vec<_>>();self.migration_readback=if own.len()==1{own[0]["platform"].as_i64().unwrap_or(-1)}else{-1};if self.migration_readback==2{if self.id.pending_alias_restore.is_empty(){self.migration_status="success".into();}}else{self.migration_status="readback_unconfirmed".into();}}self.wallpapers=sources;self.devices=rows;self.devices_incomplete=incomplete;self.observe_device_removal_list();self.devices_updated_ms=auth_resume::now_ms();self.devices_clock=Some(std::time::Instant::now());self.devices_refresh_failed=false;self.refreshes+=1;self.state="signed_in".into();self.message=format!("已从云端获取 {} 台自有设备（不加载他人共享设备）",self.devices.len());let alias_conflict=current_match&&list.iter().any(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())&&(v["alias"]!=current.unwrap()["alias"]||((v["alias"].is_null()||v["alias"]=="")&&(v["name"]!=current.unwrap()["name"]||v["device_name"]!=current.unwrap()["device_name"]))));if self.manual_name_pending.is_some(){if alias_conflict{self.manual_name_pending=None;self.manual_name_status="unconfirmed".into();}else{self.manual_name_readback(devices);}}if !alias_conflict{if let Some(request)=self.maybe_sync_device_name(devices){return request;}}else{self.name_sync_status="cloud_row_conflict".into();}if self.local_kind()==Some("mobile")&&!self.id.pending_alias_restore.is_empty()&&self.alias_restore_attempts<2 {if let Some(row)=devices.iter().find(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())){let current=row["alias"].as_str().unwrap_or("");if current==self.id.pending_alias_restore{self.id.pending_alias_restore.clear();self.id.pending_alias_owner.clear();self.migration_status=if self.migration_readback==2{"success"}else{"readback_unconfirmed"}.into();}else if current.is_empty(){self.alias_restore_attempts+=1;let alias=self.id.pending_alias_restore.clone();let id=self.id.device_id.bytes().map(|b|if b.is_ascii_alphanumeric()||b"-._~".contains(&b){(b as char).to_string()}else{format!("%{b:02X}")}).collect::<String>();return self.request("restore_migration_alias",&format!("/api/v1/device/{id}"),Some(json!({"alias":alias})));}else{self.id.pending_alias_restore.clear();self.id.pending_alias_owner.clear();self.migration_status="alias_changed".into();}}} if self.legacy_mobile_registration_needs_change(devices)&&!self.migration_attempted{self.migration_attempted=true;self.migration_status="pending".into();self.migration_diagnostic="pending".into();self.migration_validation.clear();self.migration_http=0;self.migration_api=-1;self.migration_alias_owner=self.account.user_id.clone();self.migration_alias=if self.account.user_id.is_empty(){None}else{devices.iter().find(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())).and_then(|v|v["alias"].as_str()).filter(|s|!s.trim().is_empty()&&s.len()<=256&&!s.chars().any(char::is_control)).map(str::to_owned)};let alias=self.migration_alias.clone();return self.request("init_migrate","/api/v1/device/android/init",Some(self.registration_body(alias.as_deref())));}self.reply(None)},
+   "devices"=>{self.validate_pending_alias_owner();let Some(list)=d["my_binded_devices"].as_array()else{self.interrupt_device_removal();return self.error("missing_own_device_list")};if list.len()>512{self.interrupt_device_removal();return self.error("too_many_devices")};let current=d.get("current_device");let current_match=!self.id.device_id.is_empty()&&current.and_then(|v|v["device_id"].as_str())==Some(self.id.device_id.as_str());let list_own_count=list.iter().filter(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())&&!self.id.device_id.is_empty()).count();let conflict=current_match&&list.iter().any(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())&&v["platform"]!=current.unwrap()["platform"]);let mut merged=list.clone();if current_match&&(list_own_count==0||conflict){merged.push(current.unwrap().clone());}let devices=&merged;let sources=device_wallpaper::collect(self,devices);let (rows,incomplete)=devices::project(self,devices);if !self.secondary&&self.local_kind()==Some("mobile")&&self.id.registered_kind=="mobile"{let own=devices.iter().filter(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())).collect::<Vec<_>>();self.migration_readback=if own.len()==1{own[0]["platform"].as_i64().unwrap_or(-1)}else{-1};if self.migration_readback==2{if self.id.pending_alias_restore.is_empty(){self.migration_status="success".into();}}else{self.migration_status="readback_unconfirmed".into();}}self.wallpapers=sources;self.devices=rows;self.devices_incomplete=incomplete;self.observe_device_removal_list();self.devices_updated_ms=auth_resume::now_ms();self.devices_clock=Some(std::time::Instant::now());self.devices_refresh_failed=false;self.refreshes+=1;self.state="signed_in".into();self.message=format!("已从云端获取 {} 台自有设备（不加载他人共享设备）",self.devices.len());if self.secondary{return self.reply(None);}let alias_conflict=current_match&&list.iter().any(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())&&(v["alias"]!=current.unwrap()["alias"]||((v["alias"].is_null()||v["alias"]=="")&&(v["name"]!=current.unwrap()["name"]||v["device_name"]!=current.unwrap()["device_name"]))));if self.manual_name_pending.is_some(){if alias_conflict{self.manual_name_pending=None;self.manual_name_status="unconfirmed".into();}else{self.manual_name_readback(devices);}}if !alias_conflict{if let Some(request)=self.maybe_sync_device_name(devices){return request;}}else{self.name_sync_status="cloud_row_conflict".into();}if self.local_kind()==Some("mobile")&&!self.id.pending_alias_restore.is_empty()&&self.alias_restore_attempts<2 {if let Some(row)=devices.iter().find(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())){let current=row["alias"].as_str().unwrap_or("");if current==self.id.pending_alias_restore{self.id.pending_alias_restore.clear();self.id.pending_alias_owner.clear();self.migration_status=if self.migration_readback==2{"success"}else{"readback_unconfirmed"}.into();}else if current.is_empty(){self.alias_restore_attempts+=1;let alias=self.id.pending_alias_restore.clone();let id=self.id.device_id.bytes().map(|b|if b.is_ascii_alphanumeric()||b"-._~".contains(&b){(b as char).to_string()}else{format!("%{b:02X}")}).collect::<String>();return self.request("restore_migration_alias",&format!("/api/v1/device/{id}"),Some(json!({"alias":alias})));}else{self.id.pending_alias_restore.clear();self.id.pending_alias_owner.clear();self.migration_status="alias_changed".into();}}} if self.legacy_mobile_registration_needs_change(devices)&&!self.migration_attempted{self.migration_attempted=true;self.migration_status="pending".into();self.migration_diagnostic="pending".into();self.migration_validation.clear();self.migration_http=0;self.migration_api=-1;self.migration_alias_owner=self.account.user_id.clone();self.migration_alias=if self.account.user_id.is_empty(){None}else{devices.iter().find(|v|v["device_id"].as_str()==Some(self.id.device_id.as_str())).and_then(|v|v["alias"].as_str()).filter(|s|!s.trim().is_empty()&&s.len()<=256&&!s.chars().any(char::is_control)).map(str::to_owned)};let alias=self.migration_alias.clone();return self.request("init_migrate","/api/v1/device/android/init",Some(self.registration_body(alias.as_deref())));}self.reply(None)},
    _=>self.error("unexpected_request_kind")
   }
  }
 }
 fn sign(method:&str,path:&str,headers:&BTreeMap<String,String>,body:&str)->String{let filtered:BTreeMap<String,String>=headers.iter().filter_map(|(k,v)|{let k=k.to_lowercase();(k.starts_with("x-param-")&&k!="x-param-sign").then(||(k,v.clone()))}).collect();let params=filtered.iter().map(|(k,v)|format!("{k}={v}")).collect::<Vec<_>>().join("&");let mut mac=Hmac::<Sha256>::new_from_slice(SIGN_KEY.as_bytes()).unwrap();mac.update(format!("{}{path}{params}{body}",method.to_uppercase()).as_bytes());hex::encode(mac.finalize().into_bytes())}
-static CORE:OnceLock<Mutex<Core>>=OnceLock::new();
-fn core()->&'static Mutex<Core>{CORE.get_or_init(||Mutex::new(Core::default()))}
+// Each account owns its registration as well as its credentials.
+impl Core {
+ fn needs_registration(&self)->bool{
+  self.id.device_id.is_empty() || self.split_required || self.id.split_ids.is_some()
+ }
+ // The first two-account build copied the primary installation identifiers.
+ // Preserve live sessions and the original registration until a user-initiated
+ // login gets a distinct device ID. Keep the same candidate across retries.
+ fn start_registration(&mut self,path:&str)->Value{
+  if self.split_required && self.id.split_ids.is_none(){
+   let Ok(ids)=Identity::new_local_ids() else {
+    self.sms_registration_failed(0,false);
+    return self.error("secure_random_failed");
+   };
+   self.id.split_ids=Some(ids);
+   if serde_json::to_vec(&self.id).map_or(true,|s|s.len()>1024){
+    self.id.split_ids=None;
+    self.sms_registration_failed(0,false);
+    return self.error("设备注册信息过长，已保留原有记录");
+   }
+  }
+  if let Some(ids)=self.id.split_ids.clone(){
+   let saved=std::mem::replace(&mut self.id,Identity::from_local_ids(ids));
+   let request=self.request("init",path,Some(self.registration_body(None)));
+   self.id=saved;
+   return request;
+  }
+  self.request("init",path,Some(self.registration_body(None)))
+ }
+ fn check_registration(&mut self,peer:&Identity,peer_logged:bool){
+  if !peer.device_id.is_empty(){self.peer_device_ids.push(peer.device_id.clone());}
+  self.split_required|=!self.logged() && (self.secondary || peer_logged) &&
+   ((!peer.client_id.is_empty() && self.id.client_id==peer.client_id) ||
+    (!peer.device_id.is_empty() && self.id.device_id==peer.device_id) ||
+    (!peer.system_id.is_empty() && self.id.system_id==peer.system_id) ||
+    (!peer.machine_guid.is_empty() && self.id.machine_guid==peer.machine_guid));
+  if self.split_required || self.id.split_ids.is_some(){self.clear_qr();}
+ }
+}
+// The native bridge serializes requests. Never derive the account from the request body.
+static CORES:OnceLock<Mutex<BTreeMap<u32,Core>>>=OnceLock::new();
+fn cores()->&'static Mutex<BTreeMap<u32,Core>>{CORES.get_or_init(||Mutex::new(BTreeMap::new()))}
 fn cstring(s:String)->*mut c_char{CString::new(s).unwrap().into_raw()}
-#[no_mangle] pub unsafe extern "C" fn s3a_call(input:*const c_char)->*mut c_char{if input.is_null(){return cstring("{}".into())}let s=CStr::from_ptr(input).to_bytes();let v=serde_json::from_slice(s).unwrap_or(Value::Null);cstring(session::dispatch(&mut core().lock().unwrap(),v).to_string())}
-#[no_mangle] pub extern "C" fn s3a_validate_restore(expected:bool)->bool{core().lock().unwrap().valid_restored_identity(expected)}
-#[no_mangle] pub extern "C" fn s3a_export(slot:u32)->*mut c_char{let mut c=core().lock().unwrap();c.expire_qr_at(auth_resume::now_ms());cstring(match slot{0 if c.id.has_local_ids()=>serde_json::to_string(&c.id).unwrap(),1 if c.logged()=>serde_json::to_string(&c.account).unwrap(),2=>c.pending_qr_export(),_=>String::new()})}
-#[no_mangle] pub unsafe extern "C" fn s3a_import(slot:u32,input:*const c_char)->i32{if input.is_null(){return 1;}let s=CStr::from_ptr(input).to_bytes();let mut c=core().lock().unwrap();match slot{0=>match serde_json::from_slice::<Identity>(s){Ok(v)=>{c.id=v;0},_=>1},1=>match serde_json::from_slice::<Account>(s){Ok(v) if !v.user_id.is_empty()&&!v.token.is_empty()&&!v.csrf.is_empty()=>{c.account=v;0},_=>1},2=>c.import_pending_qr(s),_=>1}}
-#[no_mangle] pub extern "C" fn s3a_clear(){session::cleanup();let mut c=core().lock().unwrap();c.clear_qr();*c=Core::default();}
+#[no_mangle] pub unsafe extern "C" fn s3a_call(slot:u32,input:*const c_char)->*mut c_char{
+ if input.is_null(){return cstring("{}".into())}
+ let s=CStr::from_ptr(input).to_bytes();let v=serde_json::from_slice(s).unwrap_or(Value::Null);
+ let mut all=cores().lock().unwrap();
+ if matches!(v["op"].as_str(),Some("boot"|"resume"|"begin"|"sms_send")){
+  let mut account=all.remove(&slot).unwrap_or_default();
+  account.secondary=slot!=0;
+  account.peer_device_ids.clear();
+  account.split_required=false;
+  for peer in all.values(){account.check_registration(&peer.id,peer.logged());}
+  all.insert(slot,account);
+ }
+ let account=all.entry(slot).or_default();
+ account.slot=slot;
+ account.secondary=slot!=0;
+ cstring(session::dispatch(account,v).to_string())
+}
+#[no_mangle] pub extern "C" fn s3a_validate_restore(slot:u32,expected:bool)->bool{cores().lock().unwrap().entry(slot).or_default().valid_restored_identity(expected)}
+#[no_mangle] pub extern "C" fn s3a_export(slot:u32,asset:u32)->*mut c_char{let mut all=cores().lock().unwrap();let c=all.entry(slot).or_default();c.expire_qr_at(auth_resume::now_ms());cstring(match asset{0 if c.id.has_local_ids()=>serde_json::to_string(&c.id).unwrap(),1 if c.logged()=>c.export_account(),2=>c.pending_qr_export(),_=>String::new()})}
+#[no_mangle] pub unsafe extern "C" fn s3a_import(slot:u32,asset:u32,input:*const c_char)->i32{if input.is_null(){return 1;}let s=CStr::from_ptr(input).to_bytes();let mut all=cores().lock().unwrap();let c=all.entry(slot).or_default();match asset{0=>match serde_json::from_slice::<Identity>(s){Ok(v)=>{c.id=v;0},_=>1},1=>c.restore_account(s),2=>c.import_pending_qr(s),_=>1}}
+#[no_mangle] pub extern "C" fn s3a_clear(slot:u32){
+ let mut all=cores().lock().unwrap();
+ session::clear_account(slot);
+ if let Some(mut c)=all.remove(&slot){c.clear_qr();}
+}
+#[no_mangle] pub extern "C" fn s3a_clear_all(){
+ let mut all=cores().lock().unwrap();
+ session::cleanup();
+ for c in all.values_mut(){c.clear_qr();}
+ all.clear();
+}
 #[no_mangle] pub unsafe extern "C" fn s3a_free(p:*mut c_char){if !p.is_null(){let mut s=CString::from_raw(p).into_bytes();s.zeroize();}}
 #[cfg(test)] mod tests{
  #[test]
@@ -334,4 +417,6 @@ fn cstring(s:String)->*mut c_char{CString::new(s).unwrap().into_raw()}
  #[test] fn qr_uses_current_ticket_and_cancel_rejects_stale_response(){let mut c=Core::default();c.pending=Some((1,"generate".into()));let r=c.response(json!({"id":1,"httpStatus":200,"body":json!({"code":0,"data":{"qrcode_jump_url":"synthetic-qr","status_query_ticket":"new-ticket","token":"old-ticket"}}).to_string()}));assert_eq!(r["view"]["state"],"waiting_scan");let req=c.poll();assert!(req["request"]["body"].as_str().unwrap().contains("new-ticket"));assert!(!req["request"]["body"].as_str().unwrap().contains("old-ticket"));c.call(json!({"op":"cancel"}));c.response(json!({"id":2,"httpStatus":200,"body":"{\"code\":0,\"data\":{\"status\":4}}"}));assert!(!c.logged());assert!(c.qr.is_empty());assert!(c.pending.is_none());}
  #[test] fn expiration_clears_credentials_and_network_error_preserves_them(){let mut c=Core::default();c.account=Account{token:"synthetic-token".into(),csrf:"synthetic-csrf".into(),user_id:"synthetic-user".into()};c.pending=Some((1,"devices".into()));c.call(json!({"op":"network_error","id":1,"timeout":true}));assert!(c.logged());c.pending=Some((2,"devices".into()));c.response(json!({"id":2,"httpStatus":422,"body":"{\"code\":1120}"}));assert!(!c.logged());assert_eq!(c.state,"expired");}
  #[test] fn device_projection_never_exposes_ids_tokens_or_shared_devices(){let mut c=Core::default();c.pending=Some((7,"devices".into()));let r=c.response(json!({"id":7,"httpStatus":200,"body":json!({"code":0,"data":{"my_binded_devices":[{"device_id":"synthetic-secret-id","name":"test computer","platform":1,"online":true,"token":"not-for-ui"}],"others_shared_devices":[{"name":"other"}]}}).to_string()}));let s=r.to_string();assert!(!s.contains("synthetic-secret-id"));assert!(!s.contains("not-for-ui"));assert!(!s.contains("other"));assert_eq!(c.devices.len(),1);assert_eq!(c.refreshes,1);}
+ #[test] fn secondary_refresh_skips_rename_and_migration(){let mut c=Core::default();c.secondary=true;c.accept_device_profile(&json!({"name":"same phone","deviceType":"phone","nameAuthoritative":true}));c.id.client_id="shared-client".into();c.id.device_id="own".into();c.id.registered_kind="pc".into();c.account=Account{token:"token".into(),csrf:"csrf".into(),user_id:"secondary".into()};let refresh=c.call(json!({"op":"refresh","accountSlot":1}));assert_eq!(refresh["request"]["kind"],"devices");let reply=c.response(json!({"id":refresh["request"]["id"],"httpStatus":200,"body":json!({"code":0,"data":{"my_binded_devices":[{"device_id":"own","alias":"old name","platform":1},{"device_id":"other","platform":2}]}}).to_string()}));assert!(reply["request"].is_null());assert_eq!(c.name_sync_status,"waiting_list");assert_eq!(c.migration_status,"");}
+ #[test] fn two_account_contexts_keep_tokens_and_devices_isolated(){let mut a=Core::default();let mut b=Core::default();a.account=Account{token:"token-a".into(),csrf:"csrf-a".into(),user_id:"owner-a".into()};b.account=Account{token:"token-b".into(),csrf:"csrf-b".into(),user_id:"owner-b".into()};a.accept_device_profile(&json!({"name":"pc","deviceType":"2in1"}));b.accept_device_profile(&json!({"name":"pc","deviceType":"2in1"}));a.id.device_id="device-a".into();b.id.device_id="device-b".into();let ra=a.call(json!({"op":"refresh"}));let rb=b.call(json!({"op":"refresh"}));assert_eq!(ra["request"]["headers"]["x-param-user-id"],"owner-a");assert_eq!(rb["request"]["headers"]["x-param-user-id"],"owner-b");a.response(json!({"id":ra["request"]["id"],"httpStatus":200,"body":json!({"code":0,"data":{"my_binded_devices":[{"device_id":"device-a","platform":1}]}}).to_string()}));b.response(json!({"id":rb["request"]["id"],"httpStatus":200,"body":json!({"code":0,"data":{"my_binded_devices":[{"device_id":"device-b","platform":1},{"device_id":"device-a","platform":1}]}}).to_string()}));assert_eq!(a.devices.len(),1);assert_eq!(b.devices.len(),2);assert_ne!(a.devices[0]["key"],b.devices[0]["key"]);assert_eq!(a.account.token,"token-a");assert_eq!(b.account.token,"token-b");}
 }

@@ -8,7 +8,11 @@ class RemoteThumbnails {
   private capturePending:boolean=false;private captureKey:string='';private captureSession:number=-1;private capturedAt:number=0;
   generation:number=0;
   version:number=0;
-  constructor(){client.monitor((view:AuthView)=>{if(!view.loggedIn){this.clear();}});}
+  private owner:string='';
+  constructor(){client.monitor((view:AuthView)=>{
+    const owner=view.loggedIn?(view.wallpaperAccountKey||''):'';
+    if(!owner||owner!==this.owner){this.owner=owner;this.clear();}
+  });}
   private release(pixels:image.PixelMap):void{pixels.release().catch(()=>{});}
   observe(observer:(version:number)=>void):()=>void{const id=++this.nextObserver;this.observers.set(id,observer);observer(this.version);return ()=>{this.observers.delete(id);};}
   private emit():void{this.version++;this.observers.forEach((observer:(version:number)=>void)=>observer(this.version));}

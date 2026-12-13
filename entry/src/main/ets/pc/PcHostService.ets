@@ -1,15 +1,17 @@
+import { ownsLegacyData } from '../pages/AccountDataScope';
 import { common } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
 import type { HostState } from 'libuuhost.so';
-import { client, AuthView } from '../pages/AuthClient';
+import { client, AuthClient, AuthView } from '../pages/AuthClient';
+import { accountMeta } from '../pages/AccountMeta';
 import { session } from '../pages/SessionClient';
 import { pcPlatform,hostBusy,canShare,captureEnded } from './PcHostModel';
 
 export interface HostNative {
   initialize:(path:string,width:number,height:number,language:string)=>number;
-  adoptLegacyAccount:()=>number;bindSharedAccount:()=>number;clearSharedAccount:()=>number;
+  adoptLegacyAccount:()=>number;bindSharedAccount:(slot:number)=>number;clearSharedAccount:()=>number;
   getState:()=>HostState;startCapture:(width:number,height:number,id:number,sound?:boolean,primary?:boolean)=>number;
   startHost:()=>number;stopAsync:()=>Promise<number>;requestInput:()=>number;
   configureDisplay:(width:number,height:number,id:number,smooth?:boolean)=>number;stopCaptureAsync:()=>Promise<number>;
@@ -36,13 +38,36 @@ class PcHostService {
   private store:preferences.Preferences|undefined=undefined;
   private settingsWork:Promise<void>=Promise.resolve();
   private enabled:boolean=true;
-  private lastLogged:boolean=false;
+  private shareOwner:string='';
   private starting:boolean=false;
   private captureRequested:boolean=false;
   private captureFailed:boolean=false;
   private cleanupPending:boolean=false;
   private lifecycleEpoch:number=0;private inventoryEpoch:number=0;private inventoryLoaded:boolean=false;
-  get canStart():boolean {return !!this.native&&!this.cleanupPending&&!this.starting&&this.view.phase!=='waiting'&&canShare(client.view.loggedIn,true,this.view.phase,session.busy||session.isClosing);}
+  get hostClient():AuthClient{return client.slotClient(accountMeta.defaultSlot());}
+  private observeHostAccount():()=>void {
+    const update=(allowRestore:boolean):void=>{
+      const value=this.hostClient.view;
+      const owner=value.loggedIn?(value.wallpaperAccountKey||''):'';
+      if(owner===this.shareOwner){return;}
+      this.shareOwner=owner;
+      const previous=this.store?.getSync('enabled',true)===true;
+      this.enabled=allowRestore&&!!owner&&this.store?.getSync('enabled.'+owner,ownsLegacyData(owner)&&previous)===true;
+      const stopped=this.delegated?this.stop():Promise.resolve(true);
+      stopped.then((ok:boolean)=>{
+        if(!ok||owner!==this.shareOwner){return;}
+        this.publish();
+        if(this.enabled&&owner.length>0){this.start();}
+      });
+    };
+    const offDefault=accountMeta.observeDefault(()=>{update(false);});
+    const offSlots=client.monitorSlots((slot:number)=>{
+      if(slot===accountMeta.defaultSlot()){update(true);}
+    });
+    update(true);
+    return ()=>{offDefault();offSlots();};
+  }
+  get canStart():boolean {return !!this.native&&!this.cleanupPending&&!this.starting&&this.view.phase!=='waiting'&&canShare(this.hostClient.view.loggedIn,true,this.view.phase,session.busy||session.isClosing);}
   private timer:number=-1;
   private deadline:number=0;
   private observers:Map<number,(value:ShareView)=>void>=new Map();
@@ -61,6 +86,15 @@ class PcHostService {
     this.publish();
   }
   view:ShareView=emptyShare();
+  get accountTransitionBusy():boolean{return this.starting||this.cleanupPending||this.view.phase==='waiting';}
+  // A pre-authorized primary display may be waiting with no viewer attached.
+  // Keep share ownership changes locked, but allow a separate account to sign in.
+  get waitingForConnection():boolean{
+    return this.view.phase==='waiting'&&!this.starting&&!this.cleanupPending&&!this.captureStopWork;
+  }
+  get blocksAccountLogin():boolean{
+    return this.starting||this.cleanupPending||!!this.captureStopWork||(this.busy&&!this.waitingForConnection);
+  }
   get busy():boolean{return hostBusy(this.view.phase)||(this.view.keepPrimary===true&&this.captureRequested);}
   get blocksOutgoing():boolean{return hostBusy(this.view.phase);}
   observe(fn:(value:ShareView)=>void):()=>void {const id=++this.sequence;this.observers.set(id,fn);fn(this.view);return ()=>{this.observers.delete(id);};}
@@ -89,12 +123,7 @@ class PcHostService {
       if(module.adoptLegacyAccount()<0){throw new Error('account_migration');}
       this.native=module;
       this.store=preferences.getPreferencesSync(context,{name:'uu.pc.host'});
-      this.enabled=this.store.getSync('enabled',true)===true;
-      this.authStop=client.monitor((value:AuthView)=>{
-        const entered=value.loggedIn&&!this.lastLogged;this.lastLogged=value.loggedIn;
-        if(!value.loggedIn&&this.delegated){this.stop();}
-        else if(entered&&this.enabled){Promise.resolve().then(()=>this.start());}
-      });
+      this.authStop=this.observeHostAccount();
       this.timer=setInterval(()=>this.update(),300);
       await this.refreshDisplays();this.update();
     }catch(_){this.view.phase='error';this.view.message='电脑共享暂时无法初始化，请解锁电脑后重新打开应用。';this.publish();}
@@ -138,7 +167,7 @@ class PcHostService {
         this.view.phase='preparing';this.view.message='本次屏幕共享未能启动，等待对方断开后可重试。';
       }else if(!this.captureRequested&&!session.busy&&!session.isClosing){
         this.captureRequested=true;this.view.phase='preparing';this.deadline=Date.now()+25000;
-        this.view.soundRequested=this.sound;this.view.message='收到远控请求，请在系统窗口中允许屏幕共享';
+        this.view.soundRequested=this.sound;this.view.message='收到远控请求，正在准备屏幕共享';
         if(!screen||!this.view.encoder||module.startCapture(screen.width,screen.height,screen.id,this.sound)!==0){this.captureFailed=true;this.view.message='本次屏幕共享未能启动，等待对方断开后可重试。';}
       }else if(this.captureRequested){
         if(state.captureState===0){this.view.phase='sharing';this.view.message='正在向已连接设备共享屏幕';}
@@ -161,8 +190,8 @@ class PcHostService {
     });
   }
   syncAccount():boolean {
-    if(!this.native||!client.view.loggedIn||this.busy){return false;}
-    if(this.native.bindSharedAccount()!==0){this.view.phase='error';this.view.message='无法读取当前账号，请解锁电脑或重新登录后重试。';this.publish();return false;}
+    if(!this.native||!this.hostClient.view.loggedIn||this.busy||this.accountTransitionBusy){return false;}
+    if(this.native.bindSharedAccount(this.hostClient.slot)!==0){this.view.phase='error';this.view.message='无法读取当前账号，请解锁电脑或重新登录后重试。';this.publish();return false;}
     this.delegated=true;return true;
   }
   async refreshDisplays():Promise<void> {
@@ -181,10 +210,10 @@ class PcHostService {
     this.starting=true;
     this.publish();
     try{
-    if(module.bindSharedAccount()!==0){this.view.phase='error';this.view.message='无法读取当前账号，请解锁电脑或重新登录后重试。';this.publish();return;}
+    if(module.bindSharedAccount(this.hostClient.slot)!==0){this.view.phase='error';this.view.message='无法读取当前账号，请解锁电脑或重新登录后重试。';this.publish();return;}
     this.delegated=true;const run=++this.lifecycleEpoch;
     await this.refreshDisplays();
-    if(run!==this.lifecycleEpoch||!client.view.loggedIn||session.busy||this.cleanupPending){return;}
+    if(run!==this.lifecycleEpoch||!this.hostClient.view.loggedIn||session.busy||this.cleanupPending){return;}
     const primary=this.view.keepPrimary===true;
     let id=this.view.selectedDisplay;
     if(primary){
@@ -213,6 +242,8 @@ class PcHostService {
     }finally{this.starting=false;this.publish();}
   }
   async setEnabled(enabled:boolean):Promise<void>{
+    const owner=this.shareOwner;
+    if(!owner){return;}
     if(enabled&&!this.canStart){return;}
     this.enabled=enabled;
     this.view.settingsMessage='';
@@ -220,11 +251,11 @@ class PcHostService {
     const store=this.store;
     if(store){
       this.settingsWork=this.settingsWork.then(async ()=>{
-        if(enabled!==this.enabled){return;}
-        store.putSync('enabled',enabled);
+        if(owner!==this.shareOwner||enabled!==this.enabled){return;}
+        store.putSync('enabled.'+owner,enabled);
         await store.flush();
       }).catch(()=>{
-        if(enabled===this.enabled){
+        if(owner===this.shareOwner&&enabled===this.enabled){
           this.view.settingsMessage='未能保存共享开关，下次打开应用时请检查共享状态。';
           this.publish();
         }
@@ -314,10 +345,10 @@ class PcHostService {
   setAssistance(enabled:boolean):void {if(['waiting','preparing','sharing'].includes(this.view.phase)&&this.native){if(this.native.setAssistanceEnabled(enabled)!==0){this.view.message='设置未成功，请稍后重试。';this.publish();}}}
   resetCode():void {if(['waiting','preparing','sharing'].includes(this.view.phase)){this.native?.resetAssistanceCode();}}
   async publishCover(data:ArrayBuffer):Promise<boolean>{
-    if(!this.native||!this.view.online||!client.view.loggedIn){return false;}
+    if(!this.native||!this.view.online||!this.hostClient.view.loggedIn){return false;}
     const result=await this.native.publishDeviceCover(data);
     if(result!==0){return false;}
-    if(client.view.loggedIn){client.refreshDevices(false);}
+    if(this.hostClient.view.loggedIn){this.hostClient.refreshDevices(false);}
     return true;
   }
   dispose():void {this.lifecycleEpoch++;this.inventoryEpoch++;if(this.timer>=0){clearInterval(this.timer);this.timer=-1;}this.authStop?.();this.stop();}

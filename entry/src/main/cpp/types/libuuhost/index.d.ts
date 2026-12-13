@@ -6,7 +6,7 @@ export interface HostState {
 }
 export const initialize:(path:string,width:number,height:number,language:string)=>number;
 export const adoptLegacyAccount:()=>number;
-export const bindSharedAccount:()=>number;
+export const bindSharedAccount:(slot:number)=>number;
 export const clearSharedAccount:()=>number;
 export const getState:()=>HostState;
 export const startCapture:(width:number,height:number,displayId:number,sound?:boolean,primary?:boolean)=>number;

@@ -55,10 +55,19 @@ impl RoomLeave {
   Some(json!({"id":0,"url":format!("{BASE}{path}"),"headers":c.headers("POST",&path,"","room_leave"),"body":"","timeoutMs":2200,"participantBinding":binding}))
  }
 }
-static LAB:OnceLock<Mutex<Lab>>=OnceLock::new();
-fn lab()->&'static Mutex<Lab>{LAB.get_or_init(||Mutex::new(Lab::default()))}
+use std::sync::Arc;
+type Sessions = BTreeMap<u32,Arc<Mutex<Lab>>>;
+fn labs()->&'static Mutex<Sessions>{
+ static LABS:OnceLock<Mutex<Sessions>>=OnceLock::new();
+ LABS.get_or_init(||Mutex::new(BTreeMap::new()))
+}
+fn account_lab(slot:u32)->Arc<Mutex<Lab>>{
+ labs().lock().unwrap().entry(slot).or_default().clone()
+}
+#[cfg(test)]
+fn lab()->Arc<Mutex<Lab>>{account_lab(0)}
 pub(super) fn unlock_context(c:&Core)->Option<(String,u64)>{
-    let l=lab().lock().unwrap();
+    let handle=account_lab(c.slot);let l=handle.lock().unwrap();
     if !l.signal.active(){return None}
     l.desktop.current(c).map(|(scope,epoch)|(scope.to_owned(),epoch))
 }
@@ -117,7 +126,7 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
  if op.starts_with("peer_"){
     match op {
       "peer_start" => {
-        let mut l=lab().lock().unwrap();
+        let handle=account_lab(c.slot);let mut l=handle.lock().unwrap();
         if l.capture_type == PORT_MAPPING {
           if !c.logged() || !l.signal.active() { return err("port_mapping_room_required"); }
           let Some(mapping) = l.port_mapping.take() else { return err("port_mapping_listener_required"); };
@@ -148,18 +157,18 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
       }
       "peer_receive" if v["event"]["type"]=="answer" => {
         let result=crate::peer::call(v.clone());
-        let mut l=lab().lock().unwrap();
+        let handle=account_lab(c.slot);let mut l=handle.lock().unwrap();
         if result["answered"]==true && result.get("error").is_none() {
           l.desktop.peer_answer(v["event"]["sdp"].as_str().unwrap_or(""));
         } else {l.desktop=Default::default()}
         return result;
       }
-      "peer_close"|"peer_end_media" => lab().lock().unwrap().desktop=Default::default(),
+      "peer_close"|"peer_end_media" => account_lab(c.slot).lock().unwrap().desktop=Default::default(),
       _=>()
     }
     return crate::peer::call(v)
  }
- let mut l=lab().lock().unwrap();
+ let handle=account_lab(c.slot);let mut l=handle.lock().unwrap();
  if op.starts_with("signal_"){
     let was_active = l.signal.active();
     let result=l.signal.call(v);
@@ -326,13 +335,109 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
   _=>c.call(v)
  }
 }
-pub fn cleanup(){let _=crate::peer::call(json!({"op":"peer_close"}));let mut l=lab().lock().unwrap();l.signal.call(json!({"op":"signal_cancel"}));*l=Lab::default();}
+pub fn clear_account(slot:u32){
+ if let Some(handle)=labs().lock().unwrap().remove(&slot){
+  handle.lock().unwrap().signal.call(json!({"op":"signal_cancel"}));
+ }
+}
+pub fn cleanup(){
+ let _=crate::peer::call(json!({"op":"peer_close"}));
+ let all=std::mem::take(&mut *labs().lock().unwrap());
+ for handle in all.into_values(){handle.lock().unwrap().signal.call(json!({"op":"signal_cancel"}));}
+}
 // Tests share the production singleton; hold this guard across each complete test scenario.
 #[cfg(test)] static TEST_LAB_SCENARIO: Mutex<()> = Mutex::new(());
 #[cfg(test)] mod tests {use super::*;
+ #[test]
+ fn credential_slots_survive_reload_and_independent_logout() {
+    let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());
+    fn import(slot:u32, asset:u32, value:&Value) {
+        let bytes=CString::new(value.to_string()).unwrap();
+        assert_eq!(unsafe{crate::s3a_import(slot,asset,bytes.as_ptr())},0);
+    }
+    fn take(p:*mut c_char)->String {
+        unsafe {
+            let text=CStr::from_ptr(p).to_str().unwrap().to_owned();
+            crate::s3a_free(p);
+            text
+        }
+    }
+    fn call(slot:u32, value:Value)->Value {
+        let command=CString::new(value.to_string()).unwrap();
+        let reply=take(unsafe{crate::s3a_call(slot,command.as_ptr())});
+        serde_json::from_str(&reply).unwrap()
+    }
+    // Exercise the same native entry point as both login pages, not just Core::call.
+    let boot_pc=json!({"op":"boot","deviceProfile":{"name":"Test PC","deviceType":"2in1"}});
+    let saved_id=|slot| serde_json::from_str::<Value>(&take(crate::s3a_export(slot,0))).unwrap();
+    for slot in 0..3 {crate::s3a_clear(slot);call(slot,boot_pc.clone());}
+    let mut primary=saved_id(0);
+    let second_id=saved_id(1);
+    for field in ["client_id","system_id","machine_guid"] {
+        assert_ne!(primary[field],second_id[field]);
+    }
+    primary["device_id"]=json!("same-device");
+    for slot in 0..3 {import(slot,0,&primary);}
+    import(0,1,&json!({"user_id":"a","token":"a-fixture","csrf":"a-fixture"}));
+    let before=take(crate::s3a_export(0,1));
+    let request=call(1,json!({"op":"begin"}))["request"].clone();
+    assert_eq!(request["kind"],"init");
+    let body:Value=serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+    for field in ["client_id","system_id","machine_guid"] {assert_ne!(primary[field],body[field]);}
+    assert_eq!(request["headers"]["x-param-client-id"],body["client_id"]);
+    assert_eq!(request["headers"]["x-param-system-id"],body["system_id"]);
+    assert!(request["headers"].get("x-param-device-id").is_none());
+    let answer=|request:&Value,device:&str| json!({"op":"response","id":request["id"],"httpStatus":200,
+        "body":json!({"code":0,"data":{"device_id":device}}).to_string()});
+    let refused=call(1,answer(&request,"same-device"));
+    assert_eq!(refused["view"]["state"],"identity_conflict");
+    assert!(refused["request"].is_null());
+    let staging=saved_id(1);
+    assert_eq!(staging["device_id"],"same-device");
+    crate::s3a_clear(1);
+    import(1,0,&staging);
+    assert!(crate::s3a_validate_restore(1,true));
+    call(1,boot_pc.clone());
+    let retry=call(1,json!({"op":"begin"}))["request"].clone();
+    assert_eq!(request["body"],retry["body"]);
+    let qr=call(1,answer(&retry,"new-device"));
+    assert_eq!(qr["request"]["kind"],"generate");
+    assert_eq!(qr["request"]["headers"]["x-param-device-id"],"new-device");
+    assert_eq!(qr["request"]["headers"]["x-param-client-id"],body["client_id"]);
+    assert!(saved_id(1).get("split_ids").is_none());
+    assert_eq!(saved_id(0),primary);
+    assert_eq!(take(crate::s3a_export(0,1)),before);
+    assert_eq!(call(1,json!({"op":"begin"}))["request"]["kind"],"generate");
+    let identity=json!({"client_id":"installation","machine_guid":"machine",
+                        "system_id":"system","device_id":"registered"});
+    for slot in 0..3 {
+        crate::s3a_clear(slot);
+        import(slot,0,&identity);
+        let account=json!({"user_id":format!("user-{slot}"),"token":format!("fixture-{slot}"),"csrf":"fixture"});
+        import(slot,1,&account);
+        assert!(crate::s3a_validate_restore(slot,true));
+        let saved=take(crate::s3a_export(slot,1));
+        crate::s3a_clear(slot);
+        import(slot,0,&identity);
+        import(slot,1,&serde_json::from_str(&saved).unwrap());
+        let boot=call(slot,json!({"op":"boot","accountSlot":2-slot,"deviceProfile":{"deviceType":"phone"}}));
+        assert_eq!(boot["view"]["loggedIn"],true);
+        assert_eq!(crate::cores().lock().unwrap()[&slot].slot,slot);
+    }
+    let third=take(crate::s3a_export(2,1));
+    let second=take(crate::s3a_export(1,1));
+    assert_ne!(third,second);
+    assert_ne!(take(crate::s3a_export(0,1)),second);
+    call(0,json!({"op":"logout"}));
+    assert!(take(crate::s3a_export(0,1)).is_empty());
+    assert_eq!(take(crate::s3a_export(1,1)),second);
+    assert_eq!(take(crate::s3a_export(2,1)),third);
+    assert!(crate::s3a_validate_restore(0,true));
+    for slot in 0..3 {crate::s3a_clear(slot);}
+ }
  #[test]fn room_leave_is_own_controller_only_one_use_and_independent_of_auth_pending(){let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());
   let mut c=Core::default();c.accept_device_profile(&json!({"name":"synthetic","deviceType":"pc"}));c.id.client_id="synthetic/controller".into();c.account.user_id="synthetic-owner".into();c.account.token="synthetic-token".into();
-  let mut l=lab().lock().unwrap();*l=Lab::default();
+  let handle=lab();let mut l=handle.lock().unwrap();*l=Lab::default();
   l.leave=Some(RoomLeave{device:"synthetic/device".into(),client:c.id.client_id.clone(),owner:c.account.user_id.clone(),accepted:true,participant:None});drop(l);
   c.pending=Some((88,"devices".into()));
   let ended=dispatch(&mut c,json!({"op":"session_cancel"}));let req=&ended["leaveRequest"];
@@ -362,6 +467,32 @@ pub fn cleanup(){let _=crate::peer::call(json!({"op":"peer_close"}));let mut l=l
   room.observe_participant(&c,&[json!({"device_id":"remote-target","participants_info":[other]})]);
   assert_eq!(room.request(&c).unwrap()["participantBinding"],"unobserved");
  }
+ #[test]
+ fn other_refresh_and_logout_preserve_the_selected_target(){
+  let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());
+  let mut a=Core::default();
+  let mut b=Core::default();
+  b.secondary=true;b.slot=1;
+  for (c,device) in [(&mut a,"one"),(&mut b,"two")] {
+   clear_account(c.slot);
+   c.accept_device_profile(&json!({"name":"local","deviceType":"pc"}));
+   c.id.client_id="same-installation".into();
+   c.account.user_id=device.into();
+   c.account.token="fixture".into();
+   c.pending=Some((1,"devices".into()));
+   let row=json!({"device_id":device,"platform":1,"status":"CONNECTED"});
+   let body=json!({"code":0,"data":{"my_binded_devices":[row]}}).to_string();
+   dispatch(c,json!({"op":"response","id":1,"httpStatus":200,"body":body}));
+   let key=crate::devices::key(c,&row).unwrap();
+   assert_eq!(dispatch(c,json!({"op":"select_device","deviceKey":key}))["selectionValid"],true);
+  }
+  let first=a.devices[0]["key"].as_str().unwrap().to_owned();
+  assert_eq!(account_lab(0).lock().unwrap().selected.as_ref(),Some(&first));
+  dispatch(&mut b,json!({"op":"logout"}));
+  assert_eq!(account_lab(0).lock().unwrap().selected.as_ref(),Some(&first));
+  assert!(account_lab(1).lock().unwrap().selected.is_none());
+  clear_account(0);
+ }
  #[test]fn ui1_selection_tracks_identity_across_refresh_and_rejects_retargeting(){let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());
   let mut c=Core::default();c.accept_device_profile(&json!({"name":"synthetic","deviceType":"pc"}));c.id.client_id="synthetic-install".into();c.account.token="synthetic-token".into();
   *lab().lock().unwrap()=Lab::default();
@@ -380,7 +511,7 @@ pub fn cleanup(){let _=crate::peer::call(json!({"op":"peer_close"}));let mut l=l
  }
  #[test]fn join_gate_never_forces_and_cancel_rejects_late_room(){let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());
   let mut c=Core::default();c.accept_device_profile(&json!({"name":"synthetic","deviceType":"pc"}));c.account=Account{token:"synthetic-token".into(),csrf:"synthetic-csrf".into(),user_id:"synthetic-user".into()};c.devices_clock=Some(std::time::Instant::now());
-  {let mut l=lab().lock().unwrap();*l=Lab::default();l.targets=vec![json!({"key":"a".repeat(64),"device_id":"synthetic/a","platform":1,"status":"CONNECTED"})];l.selected=Some("a".repeat(64));}
+  {let handle=lab();let mut l=handle.lock().unwrap();*l=Lab::default();l.targets=vec![json!({"key":"a".repeat(64),"device_id":"synthetic/a","platform":1,"status":"CONNECTED"})];l.selected=Some("a".repeat(64));}
   assert!(dispatch(&mut c,json!({"op":"join","deviceKey":"a".repeat(64),"confirmed":false}))["error"].is_string());
   {lab().lock().unwrap().offline=true;}
   assert!(dispatch(&mut c,json!({"op":"join","deviceKey":"a".repeat(64),"confirmed":false}))["error"].is_string());
@@ -530,7 +661,7 @@ pub fn cleanup(){let _=crate::peer::call(json!({"op":"peer_close"}));let mut l=l
   assert!(stopped["leaveRequest"].is_null());
   assert!(stopped["actions"].is_null());
   {
-   let lab=lab().lock().unwrap();
+   let handle=lab();let lab=handle.lock().unwrap();
    assert!(!lab.borrowed_mapping);
    assert!(lab.signal.active());
    assert!(lab.leave.as_ref().unwrap().accepted);
@@ -591,7 +722,7 @@ pub fn cleanup(){let _=crate::peer::call(json!({"op":"peer_close"}));let mut l=l
    assert!(c.logged());assert_eq!(c.account.token,"synthetic-token");assert_eq!(c.account.csrf,"synthetic-csrf");
    assert_eq!(c.id.device_id,"synthetic-viewer");assert_eq!(c.id.client_id,"synthetic-install");assert!(!c.devices.is_empty());
    assert!(c.pending.is_none());
-   {let l=lab().lock().unwrap();assert!(l.leave.is_none());assert!(!l.signal.active());assert!(l.selected.is_none());}
+   {let handle=lab();let l=handle.lock().unwrap();assert!(l.leave.is_none());assert!(!l.signal.active());assert!(l.selected.is_none());}
    let cancel=dispatch(&mut c,json!({"op":"session_cancel"}));assert!(cancel["leaveRequest"].is_null());
    assert_eq!(join(&mut c,&key)["error"],"device_selection_required");
    select(&mut c,&key);assert!(join(&mut c,&key)["request"].is_object());

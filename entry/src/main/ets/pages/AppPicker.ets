@@ -2,6 +2,7 @@ import { preferences } from '@kit.ArkData';
 import { session } from './SessionClient';
 import { APP_STORE, PinnedApp, readPinnedApps, saveApps, scanApps, readAppIcon, delay } from './AppCatalog';
 import { UiColor } from './UiFoundation';
+import { activeDataOwner } from './AccountDataScope';
 interface PickerRoute {deviceKey:string;deviceName:string;}
 @Entry
 @Component
@@ -17,6 +18,7 @@ struct AppPicker {
   private alive:boolean=false;
   private generation:number=-1;
   private deviceKey:string='';
+  private owner:string='';
   private stored:PinnedApp[]=[];
   private loadingIcons:boolean=false;
   private pendingIcons:string[]=[];
@@ -28,6 +30,7 @@ struct AppPicker {
     const r=this.getUIContext().getRouter().getParams() as PickerRoute;
     if(!r||!r.deviceKey||r.deviceKey==='assistance'){this.message='请选择自己的电脑';return;}
     this.deviceKey=r.deviceKey;
+    this.owner=activeDataOwner();
     try{
       const store=preferences.getPreferencesSync(this.getUIContext().getHostContext()!,{name:APP_STORE});
       this.stored=readPinnedApps(store,this.deviceKey); this.checked=this.stored.map((a:PinnedApp)=>a.id);
@@ -52,7 +55,7 @@ struct AppPicker {
   }
   private toggle(id:string):void{this.checked=this.checked.includes(id)?this.checked.filter((s:string)=>s!==id):[...this.checked,id];}
   private async save():Promise<void>{
-    if(!this.loaded){return;}
+    if(!this.loaded||!this.owner||this.owner!==activeDataOwner()){return;}
     try{
       const selected=this.apps.filter((a:PinnedApp)=>this.checked.includes(a.id));
       await saveApps(preferences.getPreferencesSync(this.getUIContext().getHostContext()!,{name:APP_STORE}),this.deviceKey,selected);

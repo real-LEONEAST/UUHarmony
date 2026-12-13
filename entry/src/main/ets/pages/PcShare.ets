@@ -1,4 +1,6 @@
-import { client,AuthView,emptyView } from './AuthClient';
+import { AuthView,emptyView } from './AuthClient';
+import { accountMeta } from './AccountMeta';
+import { accountDisplayLabel } from './MultiAccountModel';
 import { windowPolicy } from './WindowPolicy';
 import { session } from './SessionClient';
 import { UiColor,UiFont,UiSpace,UiActionButton,UiSecondaryButton,UiNotice } from './UiFoundation';
@@ -10,6 +12,9 @@ import { DeviceRow, deviceName } from './DeviceListModel';
 import { validatedLocalName } from './LocalNameModel';
 import { PcReceivedFiles } from './PcReceivedFiles';
 import { PcDeviceCover } from './PcDeviceCover';
+import { abilityAccessCtrl, common } from '@kit.AbilityKit';
+
+const SCREEN_RECORDING_PERMISSION = 'ohos.permission.CUSTOM_SCREEN_RECORDING';
 
 @Entry
 @Component
@@ -22,10 +27,15 @@ struct PcShare {
   @State private nameSaving:boolean=false;
   @State private nameDraft:string='';
   @State private nameMessage:string='';
+  @State private recordingStatus: string = '录屏授权：尚未检查';
+  @State private recordingSettingsOpen: boolean = false;
+  @State private recordingSettingsMessage: string = '';
   private nameEpoch:number=0;
   private nameAccount:string='';
   private nameDeviceKey:string='';
   @StorageLink('uuWindowWidth') private windowWidth:number=0;
+  @StorageLink('uuRecordingPermissionRevision') @Watch('refreshRecordingAuthorization')
+  private recordingPermissionRevision: number = 0;
   @StorageLink('uuSafeTop') private safeTop:number=12;
   @StorageLink('uuSafeBottom') private safeBottom:number=12;
   private offAuth:()=>void=()=>{};
@@ -33,15 +43,56 @@ struct PcShare {
   aboutToAppear():void {
     windowPolicy.applyRemote(false);
     if(!pcHost.supported){this.navigate('devices');return;}
-    this.offAuth=client.observe((value:AuthView)=>{this.auth=value;if(!value.loggedIn){this.getUIContext().getRouter().replaceUrl({url:'pages/Index'}).catch(()=>{});}});
+    this.refreshRecordingAuthorization();
+    const host=pcHost.hostClient;
+    this.offAuth=host.monitor((value:AuthView)=>{
+      this.auth=value;
+      if(value.loggedIn){accountMeta.bind(host.slot,value.wallpaperAccountKey||'');}
+    });
     this.offShare=pcHost.observe((value:ShareView)=>{this.share=value;if(!value.online||!value.assistance||value.deviceId.length===0){this.revealCode=false;}});
-    pcHost.syncAccount();pcHost.refreshDisplays();this.sound=pcHost.sound;client.refreshDevices(false);
+    pcHost.syncAccount();pcHost.refreshDisplays();this.sound=pcHost.sound;if(host.view.loggedIn){host.refreshDevices(false);}
   }
   aboutToDisappear():void {this.nameEpoch++;this.offAuth();this.offShare();this.revealCode=false;}
+
+  onPageShow(): void {
+    this.refreshRecordingAuthorization();
+  }
+
+  private refreshRecordingAuthorization(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    try {
+      if (!context) {
+        this.recordingStatus = '录屏授权：无法读取';
+        return;
+      }
+      const granted = abilityAccessCtrl.createAtManager().checkAccessTokenSync(
+        context.applicationInfo.accessTokenId, SCREEN_RECORDING_PERMISSION
+      ) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+      this.recordingStatus = granted ? '录屏授权：已授予' : '录屏授权：未授予';
+    } catch (_) {
+      this.recordingStatus = '录屏授权：无法读取';
+    }
+  }
+
+  private async openRecordingSettings(): Promise<void> {
+    if (this.recordingSettingsOpen) { return; }
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (!context) { return; }
+    this.recordingSettingsOpen = true;
+    this.recordingSettingsMessage = '';
+    try {
+      await abilityAccessCtrl.createAtManager().openPermissionOnSetting(context, SCREEN_RECORDING_PERMISSION);
+    } catch (_) {
+      this.recordingSettingsMessage = '无法打开录屏授权设置，请在系统设置中检查 UUHarmony 的权限。';
+    } finally {
+      this.recordingSettingsOpen = false;
+      this.refreshRecordingAuthorization();
+    }
+  }
   private currentDevice():DeviceRow|undefined {const rows=this.auth.devices.filter((row:DeviceRow)=>row.current);return rows.length===1?rows[0]:undefined;}
   private beginNameEdit():void {const row=this.currentDevice();const account=this.auth.wallpaperAccountKey||'';if(!row||!account){this.nameMessage='暂时无法获取本机名称，请刷新后重试。';return;}this.nameEpoch++;this.nameAccount=account;this.nameDeviceKey=row.key;this.nameDraft=deviceName(row);this.nameMessage='';this.editingName=true;}
   private cancelNameEdit():void {if(this.nameSaving){return;}this.nameEpoch++;this.editingName=false;this.nameDraft='';this.nameMessage='';}
-  private async saveName():Promise<void> {if(this.nameSaving){return;}const value=validatedLocalName(this.nameDraft);if(!value){this.nameMessage='请输入 1 至 64 个字符，名称不能包含控制字符。';return;}const row=this.currentDevice();if(!row||row.key!==this.nameDeviceKey||this.nameAccount!==(this.auth.wallpaperAccountKey||'')){this.nameMessage='账号或设备已变化，请重新打开编辑。';return;}const epoch=this.nameEpoch;const account=this.nameAccount;const key=this.nameDeviceKey;this.nameSaving=true;this.nameMessage='正在保存…';try{const result=await client.renameCurrentDevice(value,key);if(epoch!==this.nameEpoch||account!==(this.auth.wallpaperAccountKey||'')||this.currentDevice()?.key!==key){return;}if(result==='success'){this.editingName=false;this.nameDraft='';this.nameMessage='名称已保存。';}else{this.nameMessage=result==='invalid'?'名称不符合要求，请修改后重试。':result==='failed'?'保存未成功，请重试。':'暂未确认保存结果，请刷新后重试。';}}finally{if(epoch===this.nameEpoch){this.nameSaving=false;}}}
+  private async saveName():Promise<void> {if(this.nameSaving){return;}const value=validatedLocalName(this.nameDraft);if(!value){this.nameMessage='请输入 1 至 64 个字符，名称不能包含控制字符。';return;}const row=this.currentDevice();if(!row||row.key!==this.nameDeviceKey||this.nameAccount!==(this.auth.wallpaperAccountKey||'')){this.nameMessage='账号或设备已变化，请重新打开编辑。';return;}const epoch=this.nameEpoch;const account=this.nameAccount;const key=this.nameDeviceKey;this.nameSaving=true;this.nameMessage='正在保存…';try{const result=await pcHost.hostClient.renameCurrentDevice(value,key);if(epoch!==this.nameEpoch||account!==(this.auth.wallpaperAccountKey||'')||this.currentDevice()?.key!==key){return;}if(result==='success'){this.editingName=false;this.nameDraft='';this.nameMessage='名称已保存。';}else{this.nameMessage=result==='invalid'?'名称不符合要求，请修改后重试。':result==='failed'?'保存未成功，请重试。':'暂未确认保存结果，请刷新后重试。';}}finally{if(epoch===this.nameEpoch){this.nameSaving=false;}}}
   private navigate(page:string):void {if(page==='share'){return;}if(page==='assistance'){if(session.busy||session.isClosing||pcHost.busy){return;}libraryTabState.selected='assistance';this.getUIContext().getRouter().replaceUrl({url:'pages/Assistance'}).catch(()=>{});return;}libraryTabState.selected=page==='account'?'account':'devices';this.getUIContext().getRouter().replaceUrl({url:'pages/Devices'}).catch(()=>{});}
   private stateTitle():string {
     if(this.share.phase==='waiting'){return this.share.online?'此电脑已上线':'正在上线';}
@@ -132,6 +183,14 @@ struct PcShare {
   }
   @Builder permissions() {
     Column({space:8}) {
+      Text(this.recordingStatus).id('pcRecordingPermissionState').fontSize(UiFont.body).width('100%')
+      Row() {
+        UiSecondaryButton({label:'录屏授权',available:!this.recordingSettingsOpen,onAction:()=>{this.openRecordingSettings();}})
+          .id('pcRecordingPermissionSettings')
+      }.width('100%').constraintSize({maxWidth:240})
+      if (this.recordingSettingsMessage) {
+        Text(this.recordingSettingsMessage).fontSize(UiFont.caption).fontColor(UiColor.error).width('100%')
+      }
       Text(inputPermissionLabel(this.share.inputState)).id('pcInputState').fontSize(UiFont.body).fontColor(UiColor.text).width('100%')
       if(this.share.inputState!==2){
         Text(this.share.inputState===1?'请在鸿蒙系统弹窗中确认授权。':'若 Windows 提示「未开启被控功能」，请在这里允许键鼠控制，再从 Windows 连接。')
@@ -189,7 +248,7 @@ struct PcShare {
       Column({space:18}) {
         Column({space:8}) {
           Text('共享此电脑').fontSize(UiFont.title).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%')
-          Text(this.auth.accountLabel||'UU 账号已登录').fontSize(UiFont.body).fontColor(UiColor.secondary).width('100%')
+          Text(this.auth.loggedIn?'默认被控 · '+accountDisplayLabel(this.auth,pcHost.hostClient.slot,accountMeta.note(pcHost.hostClient.slot)):'默认被控账号未登录，请在“我的”中重新登录或设置其他账号').fontSize(UiFont.body).fontColor(UiColor.secondary).width('100%')
         }.width('100%')
         if(this.windowWidth>=1240){
           Row({space:18}){

@@ -1,6 +1,8 @@
 import { virtualLibraryLifecycle } from '../pages/VirtualLibraryLifecycle';
 import { virtualSelection } from '../pages/VirtualPlanSelection';
 import { AuthView } from '../pages/AuthClient';
+import { accountMeta } from '../pages/AccountMeta';
+import { initializeDataOwner } from '../pages/AccountDataScope';
 import { UIAbility, Configuration, ConfigurationConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -44,8 +46,15 @@ export default class EntryAbility extends UIAbility {
     }finally{if(this.hidingWindow===current){this.hidingWindow=undefined;}}
   }
   onCreate():void {
+    accountMeta.attach(this.context);
+    client.restoreSlots(accountMeta.slotCount());
     client.setRegistrationStore(this.context);
-    this.selectionMonitor=client.monitor((view:AuthView)=>virtualSelection.setScope(view.loggedIn?(view.wallpaperAccountKey||'unavailable'):'offline'));
+    client.activate(accountMeta.selectedSlot());
+    const offLegacy=client.slotClient(0).monitor((view:AuthView)=>{initializeDataOwner(this.context,view);});
+    const offSelection=client.monitor((view:AuthView)=>{
+      virtualSelection.setScope(view.loggedIn?(view.wallpaperAccountKey||'unavailable'):'offline');
+    });
+    this.selectionMonitor=()=>{offLegacy();offSelection();};
     client.setDeviceProfileProvider(()=>localDeviceProfile(this.context));
     appAppearance.initialize(this.context);
     if(pcHost.supported){client.setBeforeLoad(async()=>{await pcHost.initialize(this.context);});}
@@ -71,6 +80,7 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     session.setForeground(true,false);
+    AppStorage.setOrCreate('uuRecordingPermissionRevision',(AppStorage.get<number>('uuRecordingPermissionRevision') ?? 0)+1);
     try{session.setWindowActive(this.mainWindow?.isFocused()===true);}catch(_){session.setWindowActive(false);}
     client.resume();
   }

@@ -1,5 +1,7 @@
 import { UiColor, UiFont, UiSpace, UiActionButton, UiSecondaryButton } from './UiFoundation';
-import { client, AuthView, emptyView } from './AuthClient';
+import { client, AuthClient, AuthView, emptyView } from './AuthClient';
+import { accounts } from './AccountRegistry';
+import { takeLoginSlot } from './AccountIntent';
 import { windowPolicy } from './WindowPolicy';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { smsPhoneDigits, smsPhoneValid, smsCodeDigits, smsEntryVisible, smsCodeEntryVisible, smsBusy, smsCooldownSec, smsSendEnabled, smsSubmitEnabled, smsSendLabel, smsSendShortLabel, smsStatusTone, smsDeadline } from './SmsLoginModel';
@@ -22,24 +24,101 @@ struct Index {
   @StorageLink('uuSafeTop') private safeTop:number=12;
   @StorageLink('uuSafeBottom') private safeBottom:number=12;
   private leaving:boolean=false;
+  private restored:boolean=false;
+  private loginChecked:boolean=false;
+  private loginChecking:boolean=false;
+  private loginTarget:number=-1;
+  private directed:AuthClient|undefined=undefined;
   private scroller:Scroller=new Scroller();
   private visible:boolean=false;
   private timer:number=-1;
   private stopObserving:()=>void=()=>{};
   aboutToAppear():void {
-    this.visible=true;windowPolicy.applyRemote(false);
-    this.stopObserving=client.observe((v:AuthView)=>{this.view=v;this.syncSmsTimers(v);this.smsDevicesPending=client.smsLoginNeedsDevices();if(v.authMode!=='sms'){this.smsCode='';}if(v.loggedIn&&this.visible&&!this.smsDevicesPending){this.toDevices();}});
+    this.visible=true;this.restored=false;this.loginChecked=false;this.loginChecking=false;windowPolicy.applyRemote(false);
+    this.loginTarget=takeLoginSlot();
+    // A directed add-account login drives the target AuthClient directly and never
+    // activates it, so the account that is sharing or waiting keeps ownership.
+    this.directed=this.loginTarget>=0?client.slotClient(this.loginTarget):undefined;
+    if(this.directed){this.stopObserving=client.observeLogin(this.directed,(v:AuthView)=>{this.handleView(v);});}
+    else{accounts.activateDefault();this.stopObserving=client.observe((v:AuthView)=>{this.handleView(v);});}
     this.boot();this.timer=setInterval(()=>{this.seconds=Math.max(0,Math.ceil((this.view.qrExpiresAtMs-Date.now())/1000));this.nowMs=Date.now();},1000);
   }
-  private async boot():Promise<void>{await client.boot();await client.resume();this.smsDevicesPending=client.smsLoginNeedsDevices();if(client.view.loggedIn&&!this.smsDevicesPending){this.toDevices();}}
+  private handleView(v:AuthView):void{
+    this.view=v;this.syncSmsTimers(v);this.smsDevicesPending=this.loginClient().smsLoginNeedsDevices();
+    if(v.authMode!=='sms'){this.smsCode='';}
+    if(v.loggedIn&&this.visible&&!this.smsDevicesPending){this.finishLogin();}
+  }
+  private loginClient():AuthClient{return this.directed?this.directed:client.slotClient(client.activeSlot());}
+  private async boot():Promise<void>{
+    if(this.directed){
+      await this.directed.boot();
+      if(!this.visible||this.leaving){return;}
+      this.restored=true;
+      await this.directed.resume();
+      this.smsDevicesPending=this.directed.smsLoginNeedsDevices();
+      if(this.directed.view.loggedIn&&!this.smsDevicesPending){this.finishLogin();}
+      return;
+    }
+    await accounts.bootAll();if(!this.visible||this.leaving){return;}this.restored=true;accounts.activateDefault();await client.boot();await client.resume();this.smsDevicesPending=client.smsLoginNeedsDevices();if(client.view.loggedIn&&!this.smsDevicesPending){this.finishLogin();}}
   // ArkTS strings cannot be zeroized; the UI only drops its references as early as it can.
   private clearSmsInputs():void {this.smsPhone='';this.smsCode='';}
   aboutToDisappear():void {this.visible=false;this.stopObserving();if(this.timer>=0){clearInterval(this.timer);this.timer=-1;}this.clearSmsInputs();}
-  onPageShow():void{this.visible=true;windowPolicy.applyRemote(false);this.smsDevicesPending=client.smsLoginNeedsDevices();if(client.view.loggedIn&&!this.smsDevicesPending){this.toDevices();}}
+  onPageShow():void{
+    this.visible=true;windowPolicy.applyRemote(false);
+    if(this.directed){
+      if(this.restored){this.directed.resume();this.smsDevicesPending=this.directed.smsLoginNeedsDevices();if(this.directed.view.loggedIn&&!this.smsDevicesPending){this.finishLogin();}}
+      return;
+    }
+    this.smsDevicesPending=client.smsLoginNeedsDevices();if(client.view.loggedIn&&!this.smsDevicesPending){this.finishLogin();}
+  }
+  private async finishLogin():Promise<void>{
+    const signedIn=this.directed?this.directed.view.loggedIn:client.view.loggedIn;
+    if(this.leaving||!this.restored||this.loginChecked||this.loginChecking||!this.visible||!signedIn||this.loginClient().smsLoginNeedsDevices()){return;}
+    this.loginChecking=true;
+    const slot=this.directed?this.loginTarget:client.activeSlot();
+    const result=await accounts.completeLogin(slot);
+    this.loginChecking=false;
+    if(!this.visible||this.leaving){return;}
+    if(result==='duplicate'){
+      if(!this.directed){const remaining=accounts.loggedSlots();if(remaining.length>0){client.activate(remaining[0]);}}
+      this.loginChecked=true;this.toDevices();
+      return;
+    }
+    // Directed add-account success keeps the original account active; the newly
+    // logged-in slot is available in My without taking over the current share.
+    this.loginChecked=true;
+    this.toDevices();
+  }
   onPageHide():void{this.visible=false;this.clearSmsInputs();}
-  private toDevices():void {if(!this.visible||this.leaving||!client.view.loggedIn){return;}this.leaving=true;this.getUIContext().getRouter().replaceUrl({url:'pages/Devices'}).catch(()=>{this.leaving=false;});}
+  private toDevices():void {
+    if(!this.visible||this.leaving){return;}
+    if(this.loginTarget>=0){this.leaving=true;this.getUIContext().getRouter().back();return;}
+    if(!client.view.loggedIn){return;}
+    this.leaving=true;
+    this.getUIContext().getRouter().replaceUrl({url:'pages/Devices'}).catch(()=>{this.leaving=false;this.loginChecked=false;});
+  }
+  onBackPress():boolean {
+    if(this.loginTarget<0){return false;}
+    this.cancelAddition();
+    return true;
+  }
+  private async cancelAddition():Promise<void> {
+    if(this.leaving||this.loginTarget<0){return;}
+    this.leaving=true;
+    this.clearSmsInputs();
+    const target=this.loginClient();
+    if(this.restored&&target.view.state!=='storage_error'){
+      const pendingConfirmation=target.smsLoginNeedsDevices();
+      if(!target.view.loggedIn||pendingConfirmation){
+        await target.cancel();
+        if(target.view.loggedIn){await target.logout();}
+      }
+    }
+    // The original active account was never changed, so it remains current.
+    if(this.visible){this.getUIContext().getRouter().back();}
+  }
   private refreshQr():void{if(this.view.canResume){AlertDialog.show({title:'刷新登录二维码？',message:'会替换当前未过期二维码，请勿在官方UU中继续确认旧二维码。',primaryButton:{value:'保留当前',action:()=>{}},secondaryButton:{value:'刷新',action:()=>this.newQr()}});}else{this.newQr();}}
-  private async newQr():Promise<void>{await client.cancel();await client.start('begin');}
+  private async newQr():Promise<void>{const target=this.loginClient();await target.cancel();await target.start('begin');}
   // Deadlines come from the auth snapshot; the local tick only renders the countdown.
   private syncSmsTimers(v:AuthView):void {
     const now:number=Date.now();
@@ -50,16 +129,16 @@ struct Index {
   private cooldownSec():number {return smsCooldownSec(this.smsCooldownUntilMs,this.nowMs);}
   private codeLeftSec():number {return smsCooldownSec(this.smsCodeDeadlineMs,this.nowMs);}
   private smsBusyNow():boolean {return smsBusy(this.view.smsState);}
-  private async sendSmsCode():Promise<void> {const target:string=this.smsPhone;this.smsCode='';await client.smsSend(target);if(this.view.smsMaskedPhone.length>0){setTimeout(()=>{this.getUIContext().getFocusController().requestFocus('smsCode');},60);}}
+  private async sendSmsCode():Promise<void> {const target:string=this.smsPhone;this.smsCode='';await this.loginClient().smsSend(target);if(this.view.smsMaskedPhone.length>0){setTimeout(()=>{this.getUIContext().getFocusController().requestFocus('smsCode');},60);}}
   private async submitSmsCode():Promise<void> {
     const code:string=this.smsCode;
-    const confirmed:boolean=await client.smsSubmit(code);
+    const confirmed:boolean=await this.loginClient().smsSubmit(code);
     this.smsCode='';
-    this.smsDevicesPending=client.smsLoginNeedsDevices();
-    if(confirmed){this.toDevices();}
+    this.smsDevicesPending=this.loginClient().smsLoginNeedsDevices();
+    if(confirmed){this.finishLogin();}
   }
-  private async switchToQr():Promise<void> {this.clearSmsInputs();await client.smsCancel();await this.newQr();}
-  private async retrySmsDevices():Promise<void> {const loaded:boolean=await client.smsRetryDevices();this.smsDevicesPending=client.smsLoginNeedsDevices();if(loaded){this.toDevices();}}
+  private async switchToQr():Promise<void> {this.clearSmsInputs();await this.loginClient().smsCancel();await this.newQr();}
+  private async retrySmsDevices():Promise<void> {const loaded:boolean=await this.loginClient().smsRetryDevices();this.smsDevicesPending=this.loginClient().smsLoginNeedsDevices();if(loaded){this.finishLogin();}}
   private primaryLabel():string {
     if(this.view.state==='storage_error'){return '重试恢复登录';}
     if(this.view.pending){return this.view.qr.length>0||this.view.state==='scanned'?'正在检查授权…':'正在获取二维码…';}
@@ -67,11 +146,15 @@ struct Index {
     if(this.view.canResume){return this.view.suspended?'继续登录':'检查授权结果';}
     return this.view.qr.length>0?'重新获取二维码':'获取登录二维码';
   }
-  private primaryAction():void {if(this.view.state==='storage_error'||this.view.canResume){client.resume();}else{this.refreshQr();}}
+  private primaryAction():void {if(this.view.state==='storage_error'||this.view.canResume){this.loginClient().resume();}else{this.refreshQr();}}
   build(){
     Scroll(this.scroller){Column({space:18}){
       Row({space:12}){Text('UH').fontColor(UiColor.onPrimary).fontWeight(FontWeight.Bold).fontSize(20).width(46).height(46).textAlign(TextAlign.Center).backgroundColor(UiColor.primary).borderRadius(14);Column({space:3}){Text('UUHarmony').fontSize(19).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%');Text('UU远控 · 非官方客户端').fontSize(12).fontColor(UiColor.secondary).width('100%')}.layoutWeight(1)}.width('100%').margin({bottom:12})
-      Text('登录账号').fontSize(UiFont.title).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%')
+      if(this.loginTarget>=0){
+        Button('取消添加，返回我的').id('cancelAddAccount').height(44).fontColor(UiColor.primary)
+          .backgroundColor(Color.Transparent).onClick(()=>{this.cancelAddition();})
+      }
+      Text(this.loginTarget>=0?'登录另一个账号':'登录账号').fontSize(UiFont.title).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%')
       Column({space:14}){
         // A completed SMS login is only shown as done once this account's own device
         // list has been fetched afterwards; a token alone is not success.
@@ -81,7 +164,7 @@ struct Index {
           Text('账号已登录，但还没取到本账号最新的设备列表，本次登录尚未完成。').fontSize(UiFont.caption).fontColor(UiColor.secondary).lineHeight(19).width('100%')
           Text(this.view.message).id('smsDeviceStatus').fontSize(UiFont.body).fontColor(UiColor.text).textAlign(TextAlign.Center).lineHeight(24).width('100%')
           UiActionButton({label:'重试加载设备列表',available:!this.view.pending,onAction:()=>{this.retrySmsDevices();}}).id('smsRetryDevices')
-          UiSecondaryButton({label:'退出登录并改回扫码',available:!this.view.pending,onAction:()=>{client.logout();}}).id('smsPendingLogout')
+          UiSecondaryButton({label:'退出登录并改回扫码',available:!this.view.pending,onAction:()=>{this.loginClient().logout();}}).id('smsPendingLogout')
         }.padding(UiSpace.card).width('100%').backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
         }else if(this.smsMode()){
         Column({space:12}){
@@ -94,31 +177,33 @@ struct Index {
           Text('非官方客户端，登录由 UU 账号服务完成。手机号与验证码仅用于本次登录，不保存、不写日志、不拼接到链接；应用不会读取短信或通讯录。').fontSize(UiFont.caption).fontColor(UiColor.secondary).lineHeight(19).width('100%')
           Row({space:8}){
             Text('+86').fontSize(UiFont.body).fontColor(UiColor.secondary).width(34)
-            TextInput({placeholder:'手机号',text:this.smsPhone}).id('smsPhone').type(InputType.PhoneNumber).maxLength(11)
+            TextInput({placeholder:'11 位手机号',text:this.smsPhone}).id('smsPhone').type(InputType.PhoneNumber).maxLength(11)
               .layoutWeight(1).height(48).backgroundColor(UiColor.neutralSoft).borderRadius(12).enabled(!this.smsBusyNow())
               .borderWidth(1).borderColor(this.smsPhoneFocused?UiColor.primary:UiColor.neutralSoft)
               .onFocus(()=>{this.smsPhoneFocused=true;}).onBlur(()=>{this.smsPhoneFocused=false;})
               .onChange((value:string)=>{this.smsPhone=smsPhoneDigits(value);})
-            Button({type:ButtonType.Normal}){Text(smsSendShortLabel(this.cooldownSec())).fontSize(14).fontWeight(FontWeight.Medium).fontColor(smsSendEnabled(this.view.smsState,this.smsPhone,this.cooldownSec())?UiColor.primary:UiColor.secondary)}
-              .id('smsSendCode').height(48).constraintSize({minWidth:88}).padding({left:10,right:10}).backgroundColor(UiColor.neutralSoft).borderRadius(12)
-              .enabled(smsSendEnabled(this.view.smsState,this.smsPhone,this.cooldownSec())).accessibilityText(smsSendLabel(this.cooldownSec()))
-              .onClick(()=>{this.sendSmsCode();})
           }.width('100%')
           if(this.smsPhone.length>0&&!smsPhoneValid(this.smsPhone)){
             Text('请输入 11 位手机号').fontSize(UiFont.caption).fontColor(UiColor.warning).width('100%')
           }else if(this.cooldownSec()>0&&this.view.smsMaskedPhone.length===0){
             Text('重发冷却剩余 '+this.cooldownSec()+' 秒，结束后可再次获取').fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')
           }
+          Row({space:8}){
+            TextInput({placeholder:'短信验证码',text:this.smsCode}).id('smsCode').type(InputType.Number).maxLength(8)
+              .layoutWeight(1).height(48).backgroundColor(UiColor.neutralSoft).borderRadius(12).enabled(this.view.smsMaskedPhone.length>0&&!this.smsBusyNow())
+              .borderWidth(1).borderColor(this.smsCodeFocused?UiColor.primary:UiColor.neutralSoft)
+              .onFocus(()=>{this.smsCodeFocused=true;this.scroller.scrollEdge(Edge.Bottom);}).onBlur(()=>{this.smsCodeFocused=false;})
+              .onChange((value:string)=>{this.smsCode=smsCodeDigits(value);})
+            Button({type:ButtonType.Normal}){Text(smsSendShortLabel(this.cooldownSec())).fontSize(14).fontWeight(FontWeight.Medium).fontColor(smsSendEnabled(this.view.smsState,this.smsPhone,this.cooldownSec())?UiColor.primary:UiColor.secondary)}
+              .id('smsSendCode').height(48).constraintSize({minWidth:88}).padding({left:10,right:10}).backgroundColor(UiColor.neutralSoft).borderRadius(12)
+              .enabled(smsSendEnabled(this.view.smsState,this.smsPhone,this.cooldownSec())).accessibilityText(smsSendLabel(this.cooldownSec()))
+              .onClick(()=>{this.sendSmsCode();})
+          }.width('100%')
           if(this.view.smsMaskedPhone.length>0){
             Row({space:6}){
               Circle().width(6).height(6).fill(UiColor.success)
               Text('验证码已发送至 '+this.view.smsMaskedPhone).fontSize(UiFont.caption).fontColor(UiColor.secondary)
             }.padding({left:10,right:10,top:5,bottom:5}).backgroundColor(UiColor.neutralSoft).borderRadius(10)
-            TextInput({placeholder:'短信验证码',text:this.smsCode}).id('smsCode').type(InputType.Number).maxLength(8)
-              .width('100%').height(48).backgroundColor(UiColor.neutralSoft).borderRadius(12).enabled(!this.smsBusyNow())
-              .borderWidth(1).borderColor(this.smsCodeFocused?UiColor.primary:UiColor.neutralSoft)
-              .onFocus(()=>{this.smsCodeFocused=true;this.scroller.scrollEdge(Edge.Bottom);}).onBlur(()=>{this.smsCodeFocused=false;})
-              .onChange((value:string)=>{this.smsCode=smsCodeDigits(value);})
             if(smsCodeEntryVisible(this.codeLeftSec())){
               Text('验证码最多还可提交 '+this.codeLeftSec()+' 秒').fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')
             }else if(this.view.smsState!=='expired'){
@@ -144,7 +229,7 @@ struct Index {
         UiActionButton({label:this.primaryLabel(),available:!this.view.pending,onAction:()=>this.primaryAction()}).id('loginButton')
         if(this.view.canResume){UiSecondaryButton({label:'更换二维码',available:!this.view.pending,onAction:()=>this.refreshQr()}).id('refreshLoginQr')}
         // Default remains QR scanning; the alternative appears only when available.
-        if(smsEntryVisible(this.view.smsSupported,this.view.loggedIn)){UiSecondaryButton({label:'使用短信验证码登录',available:!this.view.pending,onAction:()=>{client.smsBegin();}}).id('smsEntry')}
+        if(smsEntryVisible(this.view.smsSupported,this.view.loggedIn)){UiSecondaryButton({label:'使用短信验证码登录',available:!this.view.pending,onAction:()=>{this.loginClient().smsBegin();}}).id('smsEntry')}
         }
       }.padding(UiSpace.card).width('100%').backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
       if(this.phone&&!this.smsMode()){Column({space:10}){
@@ -154,7 +239,7 @@ struct Index {
         Text('请仅在自己的设备短暂展示，完成后删除截图。也可使用另一部已登录官方UU的设备直接扫码。').fontSize(UiFont.caption).fontColor(UiColor.secondary).lineHeight(20).width('100%')
         }
       }.padding(16).width('100%').backgroundColor(UiColor.surface).borderRadius(16)}
-      if(this.view.canResume){Button('取消当前授权').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(UiColor.secondary).height('auto').constraintSize({minHeight:48}).onClick(()=>client.cancel())}
+      if(this.view.canResume){Button('取消当前授权').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(UiColor.secondary).height('auto').constraintSize({minHeight:48}).onClick(()=>{this.loginClient().cancel();})}
       Text(this.smsMode()?'非官方客户端，请勿向他人分享验证码。':'登录信息由系统安全保存。请勿向他人分享登录二维码或授权链接。').fontSize(UiFont.caption).fontColor(UiColor.secondary).lineHeight(19).width('100%')
     }.padding({left:24,right:24,top:this.safeTop+20,bottom:this.safeBottom+20}).width('100%').constraintSize({maxWidth:560})}.width('100%').height('100%').scrollBar(BarState.Off).backgroundColor(UiColor.background)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM],[LayoutSafeAreaEdge.TOP,LayoutSafeAreaEdge.BOTTOM])

@@ -13,10 +13,16 @@ import { diag } from './ConnectionDiagnostics';
 export interface AuthView { registeredIdentity?:boolean; manualNameStatus?:string; deviceRemovalStatus?:string; nameSyncStatus?:string; deviceMigration?:string; migrationDiagnostic?:string; migrationValidation?:string; migrationReadback?:number; migrationHttp?:number; migrationApi?:number; wallpaperAccountKey?:string; state: string; clientVersionStatus?:string; message: string; loggedIn: boolean; accountLabel: string; qr: string; devices: DeviceRow[]; devicesUpdatedAtMs: number; devicesRefreshFailed: boolean; devicesIncomplete: number; refreshes: number; httpStatus: number; apiCode: number; pending: boolean; suspended: boolean; canResume: boolean; qrExpiresAtMs: number; qrPersistence: string; qrExportAllowed: boolean; smsSupported: boolean; authMode: string; smsState: string; smsMessage: string; smsRetryAfterSec: number; smsCodeExpiresInSec: number; smsMaskedPhone: string; sameDeviceDeepLinkSupported: boolean; }
 interface WireRequest { id: number; kind: string; url: string; method: string; headers: Record<string, string>; body: string; timeoutMs: number; }
 interface Envelope { view: AuthView; request: WireRequest | null; qrExport?: string; }
-interface Command { op: string; id?: number; httpStatus?: number; body?: string; timeout?: boolean; confirmed?: boolean; name?:string; deviceKey?:string; participantToken?:string; deviceProfile?:LocalDeviceProfile; phone?:string; code?:string; clientVersion?:string; clientVersionCode?:string; }
+interface Command { op: string; owner?:string; id?: number; httpStatus?: number; body?: string; timeout?: boolean; confirmed?: boolean; name?:string; deviceKey?:string; participantToken?:string; deviceProfile?:LocalDeviceProfile; phone?:string; code?:string; clientVersion?:string; clientVersionCode?:string; }
 export function emptyView(): AuthView { return { state: 'starting', message: '初始化系统安全存储…', loggedIn: false, accountLabel: '', qr: '', devices: [], devicesUpdatedAtMs: 0, devicesRefreshFailed: false, devicesIncomplete: 0, refreshes: 0, httpStatus: 0, apiCode: 0, pending: false, suspended: false, canResume: false, qrExpiresAtMs: 0, qrPersistence: 'none', qrExportAllowed: false, smsSupported: false, authMode: 'qr', smsState: 'off', smsMessage: '', smsRetryAfterSec: 0, smsCodeExpiresInSec: 0, smsMaskedPhone: '', sameDeviceDeepLinkSupported: false }; }
 
-class AuthClient {
+export class AuthClient {
+  slot:number=0;
+  private slotChanged:(slot:number)=>void=()=>{};
+  constructor(slot:number=0,slotChanged?:(slot:number)=>void){
+    this.slot=slot;
+    if(slotChanged){this.slotChanged=slotChanged;}
+  }
   private profile:LocalDeviceProfile|undefined=undefined;
   private profileProvider:(()=>LocalDeviceProfile)|undefined=undefined;
   setDeviceProfileProvider(provider:()=>LocalDeviceProfile):void{this.profileProvider=provider;this.setDeviceProfile(provider());}
@@ -37,12 +43,13 @@ class AuthClient {
   private versionContext:common.Context|undefined=undefined;
   private expectRegisteredIdentity:boolean=false;
   private registrationSaved:boolean=false;
+  private markerKey():string{return this.slot===0?'registered':'registered.'+this.slot.toString();}
   setRegistrationStore(context:common.UIAbilityContext):void {
     if(this.registrationStore){return;}
     this.versionContext=context;
     try {
       const store=preferences.getPreferencesSync(context,{name:'uu.auth.continuity'});
-      this.expectRegisteredIdentity=store.getSync('registered',false)===true;
+      this.expectRegisteredIdentity=store.getSync(this.markerKey(),false)===true;
       this.registrationSaved=this.expectRegisteredIdentity;
       this.registrationStore=store;
     } catch (_) {
@@ -68,26 +75,70 @@ class AuthClient {
     if (fn) { fn(this.view); }
     return () => { if (this.observer === fn) { this.observer = undefined; } };
   }
+  private labelTask:http.HttpRequest|undefined=undefined;
+  private labelOwner:string='';
+  private retryLabelAt:number=0;
+  private stopLabelLookup():void{
+    const task=this.labelTask;
+    this.labelTask=undefined;
+    if(task){try{task.destroy();}catch(_){}}
+  }
+  // Fill missing masked phone numbers per account.
+  // It runs independently of device refresh and can never expire a session.
+  private async refreshAccountLabel(v:AuthView):Promise<void>{
+    const owner=v.loggedIn?(v.wallpaperAccountKey||''):'';
+    if(owner!==this.labelOwner){
+      this.stopLabelLookup();this.labelOwner=owner;this.retryLabelAt=0;
+    }
+    if(!owner||!this.foreground||v.pending||v.suspended||v.state!=='signed_in'||v.refreshes<1||
+       (v.accountLabel.length>0&&v.accountLabel!=='UU账号已登录')||this.labelTask||Date.now()<this.retryLabelAt){return;}
+    this.retryLabelAt=Date.now()+300000;
+    let task:http.HttpRequest|undefined=undefined;
+    let request:WireRequest|null=null;
+    try{
+      const envelope=await this.command({op:'account_label_request',owner:owner});
+      request=envelope.request;
+      if(!request||request.kind!=='account_label'||owner!==this.labelOwner||!this.foreground){return;}
+      task=http.createHttp();this.labelTask=task;
+      const response=await task.request(request.url,{method:http.RequestMethod.GET,header:request.headers,
+        expectDataType:http.HttpDataType.STRING,connectTimeout:6000,readTimeout:6000,usingCache:false});
+      if(this.labelTask!==task||owner!==this.labelOwner||!this.foreground||response.responseCode!==200||
+         typeof response.result!=='string'||response.result.length>65536){return;}
+      const updated=await this.command({op:'account_label_response',owner:owner,httpStatus:200,body:response.result});
+      if(this.labelTask===task&&owner===this.labelOwner&&updated.view.wallpaperAccountKey===owner&&
+         updated.view.accountLabel!==this.view.accountLabel){
+        this.view.accountLabel=updated.view.accountLabel;
+        this.show(this.view);
+      }
+    }catch(_){
+      // Device refresh and authentication must keep working without a profile.
+    }finally{
+      if(request){request.headers={};}
+      if(task&&this.labelTask===task){this.stopLabelLookup();}
+    }
+  }
   private show(v: AuthView): void {
     this.view = v;
     this.armExpiry(v);
+    this.refreshAccountLabel(v);
     this.notifyMonitors(v);
     if (this.observer) { this.observer(v); }
     const safeNameStatus:string[]=['waiting_list','attempted','not_pc','missing_identity','name_unavailable','own_row_not_unique','invalid_alias','cloud_name_conflict','cloud_name_missing','reported_name_missing','local_name_missing','owner_mismatch','already_current','cloud_name_changed','sending','accepted','failed','network_error','cloud_row_conflict'];
     if(v.nameSyncStatus&&safeNameStatus.includes(v.nameSyncStatus)){hilog.info(0x0303,'UUS3C','name_sync=%{public}s',v.nameSyncStatus);}
     if(v.migrationDiagnostic&&v.migrationDiagnostic!=='pending'){hilog.info(0x0303,'UUS3C','migration outcome=%{public}s http=%{public}d api=%{public}d',v.migrationDiagnostic,v.migrationHttp||0,v.migrationApi??-1);if(v.migrationValidation){hilog.info(0x0303,'UUS3C','migration validation=%{public}s',v.migrationValidation);}}
     if(v.deviceMigration==='success'||v.deviceMigration==='readback_unconfirmed'||v.deviceMigration==='alias_changed'){const own=v.devices.filter((d:DeviceRow)=>d.current);const raw=own.length===1?own[0].fields['platform']:undefined;hilog.info(0x0303,'UUS3C','migration status=%{public}s native_platform=%{public}d projected_platform=%{public}d',v.deviceMigration,v.migrationReadback??-1,typeof raw==='number'?raw:-1);}
-    hilog.info(0x0303, 'UUS3C', 'state=%{public}s logged=%{public}d http=%{public}d api=%{public}d devices=%{public}d refreshes=%{public}d', v.state, v.loggedIn ? 1 : 0, v.httpStatus, v.apiCode, v.devices.length, v.refreshes);
+    hilog.info(0x0303, 'UUS3C', 'state=%{public}s logged=%{public}d http=%{public}d api=%{public}d devices=%{public}d refreshes=%{public}d slot=%{public}d', v.state, v.loggedIn ? 1 : 0, v.httpStatus, v.apiCode, v.devices.length, v.refreshes, this.slot);
+    this.slotChanged(this.slot);
   }
   // Async NAPI workers can run on different threads: serialize auth commands before enqueue.
   private command(c: Command): Promise<Envelope> {
     const result = this.serial.then(async ():Promise<Envelope> => {
-      const envelope=JSON.parse(await invoke(JSON.stringify(c),this.expectRegisteredIdentity)) as Envelope;
+      const envelope=JSON.parse(await invoke(JSON.stringify(c),this.expectRegisteredIdentity,this.slot)) as Envelope;
       if(envelope.view.registeredIdentity){
         this.expectRegisteredIdentity=true;
         const store=this.registrationStore;
         if(store&&!this.registrationSaved){
-          try {store.putSync('registered',true);await store.flush();this.registrationSaved=true;}
+          try {store.putSync(this.markerKey(),true);await store.flush();this.registrationSaved=true;}
           catch (_) {hilog.warn(0x0303,'UUS3C','registration_marker_write_failed');}
         }
       }
@@ -141,8 +192,9 @@ class AuthClient {
     try { const e = await this.command({ op: 'cancel' }); if (run === this.epoch) { this.show(e.view); } }
     catch (_) { if (run === this.epoch) { this.storageError(); } }
   }
+  setForegroundFlag(value:boolean):void{this.foreground=value;}
   suspend(): void {
-    this.foreground = false;
+    this.foreground = false;this.stopLabelLookup();this.retryLabelAt=0;
     const run = ++this.epoch; this.release(); this.busy = false;
     this.view.qr = ''; this.view.suspended = true; this.view.qrExportAllowed = false;
     if (this.observer) { this.observer(this.view); }
@@ -160,6 +212,7 @@ class AuthClient {
     await this.drive('resume');
   }
   async logout(): Promise<void> {
+    this.stopLabelLookup();
     const run = ++this.epoch; this.release(); this.busy = false; this.smsLoginRefreshes = -1;
     this.view.qr = ''; this.view.canResume = false; this.view.qrExportAllowed = false;
     try { const e = await this.command({ op: 'logout' }); if (run === this.epoch) { this.show(e.view); } }
@@ -358,4 +411,78 @@ class AuthClient {
     } finally { if (deadline >= 0) { clearTimeout(deadline); } try { task.destroy(); } catch (_) {} if (this.active === task) { this.active = undefined; } req.body = ''; req.headers = {}; }
   }
 }
-export const client: AuthClient = new AuthClient();
+// The rest of the app talks to one active account. Devices and My use slotClient()
+// to refresh and manage each account independently.
+class AuthRouter {
+  private slots:AuthClient[]=[];
+  private activeIndex:number=0;
+  private loginPage:AuthClient|undefined=undefined;
+  observeLogin(target:AuthClient,fn:(v:AuthView)=>void):()=>void {
+    this.loginPage=target;
+    const off=target.observe(fn);
+    return ()=>{off();if(this.loginPage===target){this.loginPage=undefined;}};
+  }
+  private observer:((v:AuthView)=>void)|undefined=undefined;
+  private monitors:Map<number,(v:AuthView)=>void>=new Map();
+  private nextMonitor:number=0;
+  private context:common.UIAbilityContext|undefined=undefined;
+  private deviceProvider:(()=>LocalDeviceProfile)|undefined=undefined;
+  private prepare:(()=>Promise<void>)|undefined=undefined;
+  private slotListeners:Set<(slot:number)=>void>=new Set();
+  constructor(){this.restoreSlots(2);}
+  restoreSlots(count:number):void{
+    while(this.slots.length<count){
+      const item=new AuthClient(this.slots.length,(slot:number)=>this.slotChanged(slot));
+      if(this.context){item.setRegistrationStore(this.context);}
+      if(this.deviceProvider){item.setDeviceProfileProvider(this.deviceProvider);}
+      if(this.prepare){item.setBeforeLoad(this.prepare);}
+      this.slots.push(item);
+    }
+  }
+  monitorSlots(fn:(slot:number)=>void):()=>void{
+    this.slotListeners.add(fn);
+    return ()=>{this.slotListeners.delete(fn);};
+  }
+  get view():AuthView{return this.slots[this.activeIndex].view;}
+  activeSlot():number{return this.activeIndex;}
+  slotCount():number{return this.slots.length;}
+  slotClient(slot:number):AuthClient{if(!Number.isInteger(slot)||slot<0||slot>=this.slots.length){throw new Error('Invalid account slot');}return this.slots[slot];}
+  viewSlot(slot:number):AuthView{return this.slotClient(slot).view;}
+  loggedSlots():number[]{const out:number[]=[];for(let slot:number=0;slot<this.slots.length;slot++){if(this.slots[slot].view.loggedIn){out.push(slot);}}return out;}
+  activate(slot:number):void{const next=this.slotClient(slot).slot;if(next===this.activeIndex){return;}this.activeIndex=next;this.publish();}
+  setForegroundSlot(slot:number,value:boolean):void{this.slotClient(slot).setForegroundFlag(value);}
+  private publish():void{const v=this.view;this.monitors.forEach((fn:(v:AuthView)=>void)=>{fn(v);});if(this.observer){this.observer(v);}}
+  private slotChanged(slot:number):void{this.slotListeners.forEach((fn:(index:number)=>void)=>{fn(slot);});if(slot===this.activeIndex){this.publish();}}
+  monitor(fn:(v:AuthView)=>void):()=>void{const id=++this.nextMonitor;this.monitors.set(id,fn);fn(this.view);return ()=>{this.monitors.delete(id);};}
+  observe(fn:((v:AuthView)=>void)|undefined):()=>void{this.observer=fn;if(fn){fn(this.view);}return ()=>{if(this.observer===fn){this.observer=undefined;}};}
+  setRegistrationStore(context:common.UIAbilityContext):void{this.context=context;this.slots.forEach((item:AuthClient)=>{item.setRegistrationStore(context);});}
+  setDeviceProfileProvider(provider:()=>LocalDeviceProfile):void{this.deviceProvider=provider;this.slots.forEach((item:AuthClient)=>{item.setDeviceProfileProvider(provider);});}
+  setBeforeLoad(fn:()=>Promise<void>):void{this.prepare=fn;this.slots.forEach((item:AuthClient)=>{item.setBeforeLoad(fn);});}
+  boot():Promise<void>{return this.slots[this.activeIndex].boot();}
+  bootSlot(slot:number):Promise<void>{return this.slotClient(slot).boot();}
+  async resume():Promise<void>{
+    // Only resume QR polling for the foreground login. The other account
+    // must still accept list refreshes when returning from the background.
+    const current=this.loginPage?this.loginPage.slot:this.activeIndex;
+    this.slots.forEach((item:AuthClient)=>item.setForegroundFlag(true));
+    if(current!==0){await this.slots[0].boot();}
+    if(current===(this.loginPage?this.loginPage.slot:this.activeIndex)){await this.slots[current].resume();}
+  }
+  resumeSlot(slot:number):Promise<void>{return this.slotClient(slot).resume();}
+  suspend():void{this.slots.forEach((item:AuthClient)=>{item.suspend();});}
+  logout():Promise<void>{return this.slots[this.activeIndex].logout();}
+  start(op:string):Promise<void>{return this.slots[this.activeIndex].start(op);}
+  cancel():Promise<void>{return this.slots[this.activeIndex].cancel();}
+  refreshDevices(force:boolean=false):Promise<boolean>{return this.slots[this.activeIndex].refreshDevices(force);}
+  clearDeviceControl(deviceKey:string,participantToken:string):Promise<boolean>{return this.slots[this.activeIndex].clearDeviceControl(deviceKey,participantToken);}
+  removeDevice(deviceKey:string,name:string):Promise<string>{return this.slots[this.activeIndex].removeDevice(deviceKey,name);}
+  renameCurrentDevice(value:string,deviceKey:string):Promise<string>{return this.slots[this.activeIndex].renameCurrentDevice(value,deviceKey);}
+  exportQr():Promise<string>{return this.slots[this.activeIndex].exportQr();}
+  smsBegin():Promise<void>{return this.slots[this.activeIndex].smsBegin();}
+  smsSend(phone:string):Promise<void>{return this.slots[this.activeIndex].smsSend(phone);}
+  smsSubmit(code:string):Promise<boolean>{return this.slots[this.activeIndex].smsSubmit(code);}
+  smsCancel():Promise<void>{return this.slots[this.activeIndex].smsCancel();}
+  smsLoginNeedsDevices():boolean{return this.slots[this.activeIndex].smsLoginNeedsDevices();}
+  smsRetryDevices():Promise<boolean>{return this.slots[this.activeIndex].smsRetryDevices();}
+}
+export const client: AuthRouter = new AuthRouter();

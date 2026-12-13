@@ -1,3 +1,4 @@
+import { identityAlias, accountAlias } from './AccountAssets';
 import { asset } from '@kit.AssetStoreKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { http } from '@kit.NetworkKit';
@@ -15,8 +16,8 @@ const ENDPOINT='/api/v1/keymapping/official/list_with_version?keymapping_types=k
 const SIGN_KEY='alWiSzXZTLu3WfFnw13uBru3';
 export class OfficialKeyLibrary {
  private epoch:number=0;private active:http.HttpRequest|undefined=undefined;private rows:RemoteRow[]=[];
- private busy:boolean=false;private scope:string='';private currentAccount:()=>string;
- constructor(currentAccount:()=>string){this.currentAccount=currentAccount;}
+ private busy:boolean=false;private scope:string='';private currentAccount:()=>string;private currentSlot:()=>number;
+ constructor(currentAccount:()=>string,currentSlot?:()=>number){this.currentAccount=currentAccount;this.currentSlot=currentSlot??(()=>0);}
  private current(run:number):boolean{return run===this.epoch&&/^[a-f0-9]{64}$/.test(this.scope)&&this.currentAccount()===this.scope;}
  cancel():void {this.epoch++;this.rows=[];this.scope='';this.busy=false;try{this.active?.destroy();}catch(_){}this.active=undefined;}
  private async read(alias:string):Promise<string>{
@@ -46,7 +47,8 @@ export class OfficialKeyLibrary {
   const result:LibraryResult={ok:false,message:'无法读取官方目录',rows:[],version:''};if(this.busy){return result;}this.cancel();this.scope=this.currentAccount();const run=this.epoch;if(!this.current(run)){result.message='请先登录后访问官方目录';return result;}this.busy=true;
   let identityText='',accountText='';let id:Identity|undefined=undefined;let account:Account|undefined=undefined;let headers:Record<string,string>={};
   try{
-   identityText=await this.read('uus3c.identity.v1');if(!this.current(run)){return result;}accountText=await this.read('uus3c.account.v1');if(!this.current(run)){return result;}
+    const slot=this.currentSlot();
+   identityText=await this.read(identityAlias(slot));if(!this.current(run)){return result;}accountText=await this.read(accountAlias(slot));if(!this.current(run)){return result;}
    id=JSON.parse(identityText) as Identity;account=JSON.parse(accountText) as Account;identityText='';accountText='';
    const safe=(value:string):boolean=>typeof value==='string'&&value.length>0&&value.length<=2048&&!/[\x00-\x20\x7f]/.test(value);
    if(!safe(id.client_id)||!safe(id.device_id)||!safe(account.user_id)||!safe(account.token)||!safe(account.csrf)||(id.system_id&&!safe(id.system_id))){result.message='当前登录资料不可用';return result;}

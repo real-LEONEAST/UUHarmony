@@ -221,6 +221,8 @@ struct Upload {
 }
 
 struct Pending {
+    #[cfg(target_env = "ohos")]
+    owner: Option<String>,
     directory: InboxDirectory,
     file: Option<File>,
     temp: String,
@@ -236,7 +238,11 @@ impl Pending {
             let unique = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
             let temp = format!("{TEMP_PREFIX}{}-{unique}", std::process::id());
             match directory.create(&temp) {
-                Ok(file) => return Ok(Self { directory, file: Some(file), temp, leaf: leaf.to_owned(), size, written: 0, next_block: None }),
+                Ok(file) => return Ok(Self {
+                    #[cfg(target_env = "ohos")]
+                    owner: history_owner(),
+                    directory, file: Some(file), temp, leaf: leaf.to_owned(), size, written: 0, next_block: None
+                }),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
@@ -283,7 +289,7 @@ impl Pending {
             match publish_exclusive(&self.directory, &self.temp, &name) {
                 Ok(()) => {
                     #[cfg(target_env = "ohos")]
-                    if let Err(error) = record_receipt(&metadata, location, branch, &name) {
+                    if let Err(error) = record_receipt(&metadata, location, branch, &name, self.owner.as_deref()) {
                         log::warn!("Transfer file published; history write failed: {:?}", error.kind());
                     }
                     #[cfg(not(target_env = "ohos"))]
@@ -299,7 +305,22 @@ impl Pending {
 }
 
 #[cfg(target_env = "ohos")]
-fn record_receipt(metadata: &fs::Metadata, location: &str, branch: &[String], name: &str) -> io::Result<()> {
+fn history_owner() -> Option<String> {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let creds = crate::config::read_fresh()
+        .and_then(|f| crate::auth::Credentials::load(f.as_ref())).ok()?;
+    if creds.client_id.is_empty() || creds.user_id.is_empty() { return None; }
+    // Match Core::wallpaper_account_key in the viewer without exposing cloud IDs.
+    let mut mac = Hmac::<Sha256>::new_from_slice(creds.client_id.as_bytes()).ok()?;
+    mac.update(b"UUHarmony/wallpaper/account/v1\0");
+    mac.update(creds.user_id.as_bytes());
+    Some(hex::encode(mac.finalize().into_bytes()))
+}
+
+#[cfg(target_env = "ohos")]
+fn record_receipt(metadata: &fs::Metadata, location: &str, branch: &[String], name: &str, owner: Option<&str>) -> io::Result<()> {
+    let owner = owner.ok_or(ErrorKind::PermissionDenied)?;
     use std::os::unix::fs::MetadataExt;
     let Some(root) = crate::ohos::transfer_history_path() else { return Err(ErrorKind::NotFound.into()); };
     fs::create_dir_all(&root)?;
@@ -309,7 +330,7 @@ fn record_receipt(metadata: &fs::Metadata, location: &str, branch: &[String], na
     let id = format!("pc-{}-{}-{}", now.as_nanos(), std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed));
     let fingerprint = format!("{}:{}:{}:{}:{}", metadata.dev(), metadata.ino(), metadata.len(),
         metadata.mtime(), metadata.mtime_nsec());
-    let entry = serde_json::json!({"id":id,"direction":"receive","name":name,"size":metadata.len(),
+    let entry = serde_json::json!({"owner":owner,"id":id,"direction":"receive","name":name,"size":metadata.len(),
         "time":now.as_millis() as u64,"state":"complete","root":location,"branch":branch,"fingerprint":fingerprint});
     let temporary = root.join(format!(".{id}"));
     let result = (|| {

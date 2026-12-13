@@ -5,6 +5,7 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { addTransferRecord } from '../pc/PcTransferHistory';
+import { activeDataOwner } from './AccountDataScope';
 
 export interface FileEntry {kind:number;name:string;size:number;modified:number;path:string;}
 export interface FilesEvent {op:string;path?:string;directory?:string;name?:string;size?:number;modified?:number;foreground?:boolean;confirmed?:boolean;generation?:number;task?:number;offset?:number;base64?:string;token?:number;bytes?:number;}
@@ -44,7 +45,7 @@ export class RemoteFiles {
   private destinationName:string='';
   private destinationFolder:string='';
   private destinationBranch:string[]=[];
-  private historyEnabled:boolean=false;
+  private historyOwner:string='';
   private lastHistoryTask:string='';
   private pendingAppPath:string='';
   private completedDownload:SavedDownload|undefined=undefined;
@@ -61,14 +62,14 @@ export class RemoteFiles {
   private base64:util.Base64Helper=new util.Base64Helper();
   constructor(send:(c:FilesCommand)=>Promise<string>){this.send=send;}
   setContext(context:common.UIAbilityContext):void{this.context=context;}
-  enableHistory():void{this.historyEnabled=true;}
+  enableHistory():void{this.historyOwner=activeDataOwner();}
   private async record(state:FilesStatus, result:string, folder:string='', fingerprint:string='', branch:string[]=[]):Promise<void>{
     const context=this.context;
-    if(!this.historyEnabled||!context||!state.name||!['upload','download'].includes(state.mode)){return;}
+    if(!this.historyOwner||!context||!state.name||!['upload','download'].includes(state.mode)){return;}
     const id=state.task+':'+result;
     if(this.lastHistoryTask===id){return;}
     this.lastHistoryTask=id;
-    try{await addTransferRecord(context,state.mode==='upload'?'send':'receive',state.name,state.total,result,folder,fingerprint,branch);}
+    try{await addTransferRecord(context,this.historyOwner,state.mode==='upload'?'send':'receive',state.name,state.total,result,folder,fingerprint,branch);}
     catch(_){hilog.warn(0x0303,'UUFiles','transfer_history_write_failed');}
   }
   observe(fn:((s:FilesStatus,text:string)=>void)|undefined):void{this.observer=fn;this.emit();}

@@ -2,6 +2,8 @@ import { common } from '@kit.AbilityKit';
 import { TransferRecord, hasReceivedFile, importLegacyHistory, readTransferHistory, removeTransferRecord } from '../pc/PcTransferHistory';
 import { transferFolderLabel } from '../pc/PcTransferLocations';
 import { UiColor, UiFont } from './UiFoundation';
+import { client } from './AuthClient';
+import { activeDataOwner } from './AccountDataScope';
 
 @Component
 export struct PcTransferHistory {
@@ -13,18 +15,33 @@ export struct PcTransferHistory {
   @State private message: string = '';
   @State private toRemove: TransferRecord[] = [];
   private context: common.UIAbilityContext | undefined = undefined;
+  private stopMonitoring:()=>void=()=>{};
+  private owner:string='';
+  private revision:number=0;
 
   aboutToAppear(): void {
     this.context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    this.refresh();
+    this.stopMonitoring=client.monitor(()=>{
+      const current=activeDataOwner();
+      if(current===this.owner){return;}
+      this.owner=current;
+      this.revision++;
+      this.records=[];this.selected=[];this.toRemove=[];this.message='';this.query='';
+      if(current){this.refresh();}
+    });
   }
+  aboutToDisappear():void { this.stopMonitoring();this.revision++;this.owner='';this.records=[];this.selected=[];this.toRemove=[]; }
   private async refresh(): Promise<void> {
-    if (!this.context) { return; }
-    await importLegacyHistory(this.context).catch(()=>{this.message='部分旧收件记录未导入，可刷新重试。';});
-    this.records = await readTransferHistory(this.context).catch(() => {
-      this.message = '传输历史暂时无法读取。';
+    if (!this.context || !this.owner) { return; }
+    const run=++this.revision;
+    await importLegacyHistory(this.context).catch(()=>{if(run===this.revision){this.message='部分旧收件记录未导入，可刷新重试。';}});
+    if(run!==this.revision){return;}
+    const rows = await readTransferHistory(this.context).catch(() => {
+      if(run===this.revision){this.message = '传输历史暂时无法读取。';}
       return this.records;
     });
+    if(run!==this.revision){return;}
+    this.records=rows;
     this.selected = this.selected.filter((id: string) => this.records.some((item: TransferRecord) => item.id === id));
   }
   private visibleRecords(): TransferRecord[] {

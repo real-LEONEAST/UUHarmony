@@ -1,13 +1,17 @@
 import { preferences } from '@kit.ArkData';
 import { session } from './SessionClient';
 import { AdvancedCommand } from './AdvancedClient';
+import { activeDataOwner, ownsLegacyData } from './AccountDataScope';
 
 export interface PinnedApp {id:string; name:string;}
 export const APP_STORE='device_quick_launch_v1';
 export function readPinnedApps(store:preferences.Preferences,key:string):PinnedApp[] {
   if(!key||key==='assistance'){return [];}
   try {
-    const raw=store.getSync(key,'[]');
+    const owner=activeDataOwner();
+    if(!owner){return [];}
+    const scoped=owner+'|'+key;
+    const raw=store.getSync(scoped,ownsLegacyData(owner)?store.getSync(key,'[]'):'[]');
     if(typeof raw!=='string'){return [];}
     return (JSON.parse(raw) as PinnedApp[]).filter((app:PinnedApp)=>/^[a-f0-9]{64}$/.test(app.id)&&typeof app.name==='string');
   }catch(_){return [];}
@@ -16,7 +20,9 @@ type Changed=()=>void;
 const observers:Set<Changed>=new Set();
 export function onAppsChanged(callback:Changed):()=>void{observers.add(callback);return ()=>{observers.delete(callback);};}
 export async function saveApps(store:preferences.Preferences,key:string,rows:PinnedApp[]):Promise<void>{
-  store.putSync(key,JSON.stringify(rows));await store.flush();observers.forEach((changed:Changed)=>changed());
+  const owner=activeDataOwner();
+  if(!owner||!key||key==='assistance'){throw new Error('account_required');}
+  store.putSync(owner+'|'+key,JSON.stringify(rows));await store.flush();observers.forEach((changed:Changed)=>changed());
 }
 
 interface CatalogEvent {action:string;id?:string;list?:boolean;confirmed?:boolean;}

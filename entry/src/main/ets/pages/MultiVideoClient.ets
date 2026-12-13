@@ -1,8 +1,11 @@
+import { client } from './AuthClient';
 import { RtpDiagnostics, logRtpDiagnostics } from './RtpDiagnostics';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { invoke, reserveVideoSlot, startVideoSlot, videoSlotMetrics, videoSlotStatus, stopVideoSlot, hardStopVideoSlot } from 'libs3c.so';
+import { invoke as invokeNative, reserveVideoSlot, startVideoSlot, videoSlotMetrics, videoSlotStatus, stopVideoSlot, hardStopVideoSlot } from 'libs3c.so';
 import { ScreenRow, DisplayReportError, CaptureConfigResponse } from './DisplayModel';
 import { RemoteInput } from './MobileInput';
+function invoke(payload:string):Promise<string>{return invokeNative(payload,false,client.activeSlot());}
+
 export interface MultiStreamView {
     screenId: number;
     open: boolean;

@@ -16,7 +16,6 @@ export struct AppNavigation {
     if(this.wide){
       Column({space:16}) {
         Text('UUHarmony').fontSize(22).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%').padding({bottom:4})
-        Text('远程连接与本机共享').fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%').margin({bottom:16})
         this.item('devices','我的设备')
         this.item('share','共享此电脑')
         this.item('assistance','远程协助')

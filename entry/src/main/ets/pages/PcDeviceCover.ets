@@ -2,7 +2,6 @@ import { common } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { pcHost } from '../pc/PcHostService';
-import { client } from './AuthClient';
 import { UiColor, UiFont, UiSpace } from './UiFoundation';
 
 @Component
@@ -24,8 +23,8 @@ export struct PcDeviceCover {
     this.owner = '';
   }
   private async choose(): Promise<void> {
-    if (this.busy || !this.online || !client.view.wallpaperAccountKey) { return; }
-    const owner = client.view.wallpaperAccountKey;
+    if (this.busy || !this.online || !pcHost.hostClient.view.wallpaperAccountKey) { return; }
+    const owner = pcHost.hostClient.view.wallpaperAccountKey;
     const run = this.generation;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.busy = true;
@@ -37,7 +36,7 @@ export struct PcDeviceCover {
       options.maxSelectNumber = 1;
       options.fileSuffixFilters = ['图片|.jpg,.jpeg,.png,.webp'];
       const uris = await new picker.DocumentViewPicker(context).select(options);
-      if (run !== this.generation || uris.length !== 1 || owner !== client.view.wallpaperAccountKey) { return; }
+      if (run !== this.generation || uris.length !== 1 || owner !== pcHost.hostClient.view.wallpaperAccountKey) { return; }
       file = await fileIo.open(uris[0], fileIo.OpenMode.READ_ONLY);
       const stat = await fileIo.stat(file.fd);
       if (!stat.isFile() || stat.size < 1 || stat.size > 30 * 1024 * 1024) { throw new Error('cover_size'); }
@@ -49,7 +48,7 @@ export struct PcDeviceCover {
       bitmap = await source.createPixelMap({desiredSize: {
         width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale))
       }});
-      if (run !== this.generation || owner !== client.view.wallpaperAccountKey) { return; }
+      if (run !== this.generation || owner !== pcHost.hostClient.view.wallpaperAccountKey) { return; }
       this.clear();
       this.preview = bitmap; bitmap = undefined; this.owner = owner; this.message = '';
     } catch (_) {
@@ -64,14 +63,14 @@ export struct PcDeviceCover {
   private async publish(): Promise<void> {
     const picture = this.preview;
     const owner = this.owner;
-    if (this.busy || !this.online || !picture || !owner || owner !== client.view.wallpaperAccountKey) { return; }
+    if (this.busy || !this.online || !picture || !owner || owner !== pcHost.hostClient.view.wallpaperAccountKey) { return; }
     const run = this.generation;
     this.busy = true;
     this.message = '正在同步…';
     const packer = image.createImagePacker();
     try {
       const data = await packer.packToData(picture, {format: 'image/jpeg', quality: 88});
-      if (run !== this.generation || owner !== client.view.wallpaperAccountKey) { return; }
+      if (run !== this.generation || owner !== pcHost.hostClient.view.wallpaperAccountKey) { return; }
       const saved = await pcHost.publishCover(data);
       if (run === this.generation) { this.message = saved ? '设备封面已同步。' : '同步失败，请确认此电脑在线后重试。'; }
     } catch (_) {

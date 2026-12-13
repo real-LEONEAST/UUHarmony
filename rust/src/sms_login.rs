@@ -240,7 +240,7 @@ impl Core {
         self.sms.forget_secrets();
         self.sms.phone = phone;
         self.sms.cooldown_until = Some(now + Duration::from_millis(COOLDOWN_MS));
-        if self.id.device_id.is_empty() {
+        if self.needs_registration() {
             let Some(path) = self.registration_path() else {
                 self.sms.clear_secret(); self.sms.state = "unavailable"; return self.reply(None);
             };
@@ -249,7 +249,7 @@ impl Core {
             self.sms.state = "registering";
             self.state = "sms_login".into();
             self.message = "正在注册此鸿蒙设备".into();
-            return self.request("init", path, Some(self.registration_body(None)));
+            return self.start_registration(path);
         }
         self.sms_emit_code(contract)
     }
@@ -396,6 +396,7 @@ impl Core {
                         self.sms.state = "invalid_response";
                         return self.reply(None);
                     }
+                    self.account_label = self.sms.masked_phone();
                     self.sms.reset_all();
                     self.sms.extended = false;
                     self.clear_qr();
@@ -573,6 +574,7 @@ mod tests {
         assert!(c.sms.phone.is_empty());
         assert!(c.sms.inflight.is_none());
         assert_eq!(done["view"]["smsMaskedPhone"], "");
+        assert_eq!(done["view"]["accountLabel"], mask_phone(PHONE));
         assert_eq!(done["view"]["smsRetryAfterSec"], 0);
     }
 
@@ -845,6 +847,31 @@ mod tests {
         assert!(c.sms.phone.is_empty());
         assert!(c.pending.is_none());
         assert_eq!(out["view"]["smsRetryAfterSec"], 0);
+    }
+
+    #[test]
+    fn expired_primary_sms_relogin_preserves_live_secondary() {
+        install_test_provider(Some(REFERENCE_CONTRACT));
+        let mut c = Core::default();
+        c.call(json!({"op":"boot","deviceProfile":{"name":"Test PC","deviceType":"2in1"}}));
+        c.id.device_id="shared".into();
+        let peer:Identity=serde_json::from_value(json!({
+            "client_id":c.id.client_id,"system_id":c.id.system_id,"machine_guid":c.id.machine_guid,"device_id":"shared"
+        })).unwrap();
+        c.check_registration(&peer,true);
+        c.call(json!({"op":"sms_begin"}));
+        let denied=c.call(json!({"op":"sms_send","phone":PHONE,"confirmed":false}));
+        assert!(denied["request"].is_null() && c.id.split_ids.is_none());
+        let init=c.call(json!({"op":"sms_send","phone":PHONE,"confirmed":true}));
+        assert_eq!(init["request"]["kind"],"init");
+        assert_ne!(init["request"]["headers"]["x-param-client-id"],peer.client_id);
+        let sent=c.call(json!({"op":"response","id":init["request"]["id"],"httpStatus":200,
+          "body":json!({"code":0,"data":{"device_id":"unique"}}).to_string()}));
+        assert_eq!(sent["request"]["kind"],"sms_code");
+        assert_eq!(sent["request"]["headers"]["x-param-device-id"],"unique");
+        assert_eq!(sent["request"]["headers"]["x-param-client-id"],init["request"]["headers"]["x-param-client-id"]);
+        assert_eq!(peer.device_id,"shared");
+        assert!(c.id.split_ids.is_none());
     }
 
     #[test]

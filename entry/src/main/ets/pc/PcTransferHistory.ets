@@ -5,8 +5,10 @@ import { preferences } from '@kit.ArkData';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import filesNative from 'libuufiles.so';
 import { activateTransferFolder, appendTransferPath } from './PcTransferLocations';
+import { activeDataOwner, ownsLegacyData } from '../pages/AccountDataScope';
 
 export interface TransferRecord {
+  owner?: string;
   id: string;
   direction: string;
   name: string;
@@ -24,10 +26,11 @@ function validLeaf(leaf: string): boolean {
   return !!leaf && leaf !== '.' && leaf !== '..' && !/[\\/\u0000-\u001f\u007f]/.test(leaf);
 }
 
-export async function addTransferRecord(context: common.UIAbilityContext, direction: string, name: string,
+export async function addTransferRecord(context: common.UIAbilityContext, owner: string, direction: string, name: string,
   size: number, state: string, root: string = '', fingerprint: string = '', branch: string[] = []): Promise<void> {
+  if (!owner || owner !== activeDataOwner()) { throw new Error('history_account_changed'); }
   await writeTransferRecord(context, {
-    id: 'ui-' + util.generateRandomUUID(), direction: direction, name: name, size: size,
+    owner: owner, id: 'ui-' + util.generateRandomUUID(), direction: direction, name: name, size: size,
     time: Date.now(), state: state, root: root, branch: branch, fingerprint: fingerprint
   });
 }
@@ -56,6 +59,7 @@ async function writeTransferRecord(context:common.UIAbilityContext, record:Trans
 
 let legacyMigration:Promise<void>|undefined=undefined;
 export async function importLegacyHistory(context:common.UIAbilityContext):Promise<void>{
+  if(!ownsLegacyData(activeDataOwner())){return;}
   if(legacyMigration){return legacyMigration;}
   const task=migrateLegacyHistory(context);
   legacyMigration=task;
@@ -99,7 +103,13 @@ async function indexLegacyFolder(context:common.UIAbilityContext,base:string,pat
   } finally {await fileIo.close(directory);}
 }
 
+function ownedRecord(record: TransferRecord, owner: string):boolean {
+  return !!owner && (record.owner === undefined ? ownsLegacyData(owner) : record.owner === owner);
+}
+
 export async function readTransferHistory(context: common.UIAbilityContext): Promise<TransferRecord[]> {
+  const owner=activeDataOwner();
+  if (!owner) { return []; }
   const folder = storePath(context);
   if (!await fileIo.access(folder).catch(() => false)) { return []; }
   const names = await fileIo.listFile(folder);
@@ -109,7 +119,7 @@ export async function readTransferHistory(context: common.UIAbilityContext): Pro
     if (!validId(id)) { continue; }
     try {
       const record = JSON.parse(await fileIo.readText(folder + '/' + name)) as TransferRecord;
-      if (record.id === id && typeof record.name === 'string' && validLeaf(record.name) &&
+      if (ownedRecord(record, owner) && record.id === id && typeof record.name === 'string' && validLeaf(record.name) &&
         typeof record.root === 'string' && typeof record.fingerprint === 'string' &&
         Number.isSafeInteger(record.size) && Number.isSafeInteger(record.time) &&
         ['send', 'receive'].includes(record.direction) && ['complete', 'failed'].includes(record.state) &&
@@ -118,7 +128,7 @@ export async function readTransferHistory(context: common.UIAbilityContext): Pro
       }
     } catch (_) {}
   }
-  return rows.sort((a: TransferRecord, b: TransferRecord) => b.time - a.time);
+  return owner === activeDataOwner() ? rows.sort((a: TransferRecord, b: TransferRecord) => b.time - a.time) : [];
 }
 
 export function hasReceivedFile(record: TransferRecord): boolean {
@@ -128,7 +138,7 @@ export function hasReceivedFile(record: TransferRecord): boolean {
 
 export async function removeTransferRecord(context: common.UIAbilityContext, record: TransferRecord,
   removeFile: boolean): Promise<boolean> {
-  if (!validId(record.id)) { return false; }
+  if (!validId(record.id) || !ownedRecord(record, activeDataOwner())) { return false; }
   try {
     if (removeFile && hasReceivedFile(record)) {
       await activateTransferFolder(record.root, true).catch(() => {});

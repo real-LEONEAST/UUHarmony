@@ -47,7 +47,7 @@ struct AppSettings {
     this.overrideVersion=override.version;this.overrideBuild=override.build;
   }
   aboutToDisappear():void{this.offSession();}
-  onBackPress():boolean{if(this.page!=='home'){this.page='home';return true;}return false;}
+  onBackPress():boolean{if(this.page==='update'){this.page='about';return true;}if(this.page!=='home'){this.page='home';return true;}return false;}
   private back():void{if(!this.onBackPress()){this.getUIContext().getRouter().back();}}
   private appearanceLabel():string{return ['跟随系统','浅色','深色'][this.appearance];}
   private rowSelected(key:string):boolean{if(key==='appearanceSystem'){return this.appearance===0;}if(key==='appearanceLight'){return this.appearance===1;}if(key==='appearanceDark'){return this.appearance===2;}if(key==='settingsCodecAuto'){return this.codec===0;}if(key==='settingsCodecH264'){return this.codec===1;}if(key==='settingsCursorLocal'){return !this.captureWindowsCursor;}if(key==='settingsCursorRemote'){return this.captureWindowsCursor;}return false;}
@@ -124,9 +124,21 @@ struct AppSettings {
       Row({space:12}){Column({space:5}){Text(title).fontSize(17).fontColor(UiColor.text).width('100%');if(description.length){Text(this.rowDescription(key,description)).fontSize(13).fontColor(UiColor.secondary).width('100%')}}.layoutWeight(1);Text(this.rowSelected(key)?'✓':this.page==='home'?'›':'○').fontSize(22).fontColor(this.rowSelected(key)?UiColor.primary:UiColor.secondary)}.width('100%')
     }.id(key).width('100%').height('auto').constraintSize({minHeight:64}).padding(18).borderRadius(12).backgroundColor(this.rowSelected(key)?UiColor.primarySoft:UiColor.surface).enabled((!key.startsWith('settingsCodec')||!this.connected)&&!this.saving).onClick(action)
   }
+  @Builder
+  aboutRow(title:string,arrow:string,key:string,action:()=>void){
+    Button({type:ButtonType.Normal}){
+      Row({space:12}){
+        Text(title).fontSize(16).fontColor(UiColor.text).layoutWeight(1)
+        Text(arrow).fontSize(20).fontColor(UiColor.secondary).accessibilityLevel('no')
+      }.width('100%')
+    }.id(key).width('100%').height('auto').constraintSize({minHeight:48})
+      .padding({left:16,right:16,top:10,bottom:10}).borderRadius(0)
+      .backgroundColor(UiColor.surface).onClick(action)
+  }
   build(){
     Column({space:18}){
       Row({space:12}){Button('‹',{type:ButtonType.Normal}).id('settingsBack').width(48).height(48).fontSize(28).fontColor(UiColor.text).backgroundColor(UiColor.surface).borderRadius(12).accessibilityText('返回').onClick(()=>this.back());Text(this.page==='appearance'?'外观':this.page==='codec'?'视频编码':this.page==='cursor'?'Windows 远程光标':this.page==='clientVersion'?'客户端版本':this.page==='diagnostics'?'诊断与反馈':this.page==='update'?'检查更新':this.page==='about'?'关于':'设置').fontSize(26).fontColor(UiColor.text).fontWeight(FontWeight.Bold).layoutWeight(1)}.width('100%')
+        .constraintSize({maxWidth:this.page==='about'||this.page==='update'?600:'100%'})
       Scroll(){Column({space:12}){
         if(this.page==='home'){
           this.row('外观',this.appearanceLabel(),'settingsAppearance',()=>{this.page='appearance';})
@@ -136,9 +148,6 @@ struct AppSettings {
           this.row('操控方案','管理虚拟按键布局','settingsVirtualPlans',()=>{this.getUIContext().getRouter().pushUrl({url:'pages/VirtualPlanPage'}).catch(()=>{});})
           this.row('诊断与反馈','遇阻时复制最小连接记录用于反馈','settingsDiagnostics',()=>{this.diagCount=diag.count();this.page='diagnostics';})
           this.row('关于','版本 '+this.version,'settingsAbout',()=>{this.page='about';})
-          this.row('检查更新','从 GitHub 或 HAP Store 获取新版本','settingsCheckUpdateEntry',()=>{this.updateMessage='';this.updateState='idle';this.updateNotes='';this.page='update';})
-          this.row('GitHub','打开源码与发布页','settingsGithub',()=>{this.openExternalUrl(GITHUB_REPO_URL);})
-          this.row('HAP Store','在应用商店页面查看 UUHarmony','settingsHapStore',()=>{this.openExternalUrl(STORE_DETAIL_URL);})
         }else if(this.page==='appearance'){
           this.row('跟随系统','与鸿蒙系统的浅色、深色模式同步','appearanceSystem',()=>this.chooseAppearance(0))
           this.row('浅色','白色标题栏和菜单','appearanceLight',()=>this.chooseAppearance(1))
@@ -189,9 +198,38 @@ struct AppSettings {
             }
           }.padding(20).width('100%').backgroundColor(UiColor.surface).borderRadius(16)
         }else{
-          Column({space:16}){Text('UUHarmony').fontSize(24).fontColor(UiColor.text);Text('版本 '+this.version).id('settingsVersion').fontSize(17).fontColor(UiColor.text);Text('非官方客户端').fontSize(14).fontColor(UiColor.secondary);Row({space:10}){Button('GitHub').id('aboutGithub').layoutWeight(1).height(46).fontSize(15).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).borderRadius(12).onClick(()=>{this.openExternalUrl(GITHUB_REPO_URL);});Button('HAP Store').id('aboutStore').layoutWeight(1).height(46).fontSize(15).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).borderRadius(12).onClick(()=>{this.openExternalUrl(STORE_DETAIL_URL);})}.width('100%')}.padding(24).width('100%').backgroundColor(UiColor.surface).borderRadius(18)
+          Column({space:14}){
+            Column({space:12}){
+              Row({space:12}){
+                Image($r('app.media.uu_icon_v27')).width(52).height(52).accessibilityLevel('no')
+                Column({space:4}){
+                  Text('UUHarmony').fontSize(22).fontWeight(FontWeight.Bold).fontColor(UiColor.text)
+                  Text('版本 '+this.version).id('settingsVersion').fontSize(14).fontColor(UiColor.secondary)
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }.width('100%')
+              Divider().color(UiColor.neutralSoft)
+              Row({space:12}){
+                Text('作者').fontSize(14).fontColor(UiColor.secondary).layoutWeight(1)
+                Text('LEONEAST').fontSize(14).fontColor(UiColor.text)
+              }.width('100%')
+            }.padding(16).width('100%').backgroundColor(UiColor.surface).borderRadius(16)
+
+            Column(){
+              this.aboutRow('检查更新','›','settingsCheckUpdateEntry',()=>{this.page='update';})
+            }.width('100%').border({width:1,color:UiColor.neutralSoft,radius:12}).clip(true)
+
+            Column({space:6}){
+              Text('项目链接').fontSize(13).fontColor(UiColor.secondary).padding({left:4})
+              Column(){
+                this.aboutRow('GitHub 仓库','↗','aboutGithub',()=>{this.openExternalUrl(GITHUB_REPO_URL);})
+                Divider().color(UiColor.neutralSoft).margin({left:16,right:16})
+                this.aboutRow('HAP Store','↗','aboutStore',()=>{this.openExternalUrl(STORE_DETAIL_URL);})
+              }.width('100%').backgroundColor(UiColor.surface)
+                .border({width:1,color:UiColor.neutralSoft,radius:12}).clip(true)
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }.width('100%')
         }
-      }.width('100%').constraintSize({maxWidth:720})}.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
+      }.width('100%').constraintSize({maxWidth:this.page==='about'||this.page==='update'?600:720})}.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
     }.width('100%').height('100%').padding({left:18,right:18,top:this.safeTop+12,bottom:this.safeBottom+12}).backgroundColor(UiColor.background).expandSafeArea([SafeAreaType.SYSTEM],[SafeAreaEdge.TOP,SafeAreaEdge.BOTTOM])
   }
 }

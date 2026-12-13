@@ -4,14 +4,17 @@
 #include <asset/asset_api.h>
 #include <hilog/log.h>
 #include <mutex>
+#include <array>
+#include <map>
+#include <cmath>
 #include <string>
 #include <cstring>
 #include <memory>
 #include <cstdint>
 extern "C" {
-char* s3a_call(const char*); char* s3a_export(unsigned); int s3a_import(unsigned,const char*);
-void s3a_free(char*); void s3a_clear();
-bool s3a_validate_restore(bool expected);
+char* s3a_call(unsigned,const char*); char* s3a_export(unsigned,unsigned); int s3a_import(unsigned,unsigned,const char*);
+void s3a_free(char*); void s3a_clear(unsigned); void s3a_clear_all();
+bool s3a_validate_restore(unsigned,bool expected);
 int s5_unlock_binding(char*,size_t,uint64_t*);
 int s5_unlock_validate(const char*,uint64_t);
 int s5_unlock_permitted(const char*,uint64_t);
@@ -21,38 +24,44 @@ char* s5_unlock_send(const char*,uint64_t,const uint8_t*,size_t);
 void S4VideoExports(napi_env,napi_value);
 namespace {
 std::mutex gate;
-bool loaded=false;
-std::string saved[3];
-// Unknown state forces a removal even for an empty export (expired/corrupt pending QR).
-bool savedKnown[3]={false,false,false};
+struct AccountCache {
+  bool loaded = false;
+  std::array<std::string, 3> saved;
+  std::array<bool, 3> savedKnown{};
+};
+std::map<unsigned, AccountCache> accounts;
 void Wipe(std::string& s){volatile char* p=s.empty()?nullptr:&s[0];for(size_t i=0;i<s.size();++i)p[i]=0;s.clear();}
 Asset_Attr Blob(uint32_t tag,const std::string& s){Asset_Attr a{};a.tag=tag;a.value.blob={static_cast<uint32_t>(s.size()),reinterpret_cast<uint8_t*>(const_cast<char*>(s.data()))};return a;}
 Asset_Attr Number(uint32_t tag,uint32_t n){Asset_Attr a{};a.tag=tag;a.value.u32=n;return a;}
-std::string Alias(unsigned slot) {
-  return slot == 0   ? "uus3c.identity.v1"
-         : slot == 1 ? "uus3c.account.v1"
-                     : "uus5.pending_qr.v1";
+// Account 0 keeps the original aliases so an existing login is restored unchanged.
+std::string Alias(unsigned account,unsigned slot) {
+  std::string alias = slot == 0   ? "uus3c.identity.v1"
+                      : slot == 1 ? "uus3c.account.v1"
+                                  : "uus5.pending_qr.v1";
+  if (account > 0)
+    alias += ".a" + std::to_string(account);
+  return alias;
 }
-int Remove(unsigned slot) {
-  std::string alias = Alias(slot);
+int Remove(unsigned account,unsigned slot) {
+  std::string alias = Alias(account,slot);
   Asset_Attr q = Blob(ASSET_TAG_ALIAS, alias);
   int rc = OH_Asset_Remove(&q, 1);
   if (rc == ASSET_NOT_FOUND)
     rc = 0;
   if (rc == 0) {
-    Wipe(saved[slot]);
-    savedKnown[slot] = true;
+    Wipe(accounts[account].saved[slot]);
+    accounts[account].savedKnown[slot] = true;
   }
   return rc;
 }
-int Read(unsigned slot) {
-  std::string alias = Alias(slot);
+int Read(unsigned account,unsigned slot) {
+  std::string alias = Alias(account,slot);
   Asset_Attr q[] = {Blob(ASSET_TAG_ALIAS, alias),
                     Number(ASSET_TAG_RETURN_TYPE, ASSET_RETURN_ALL)};
   Asset_ResultSet rs{};
   int rc = OH_Asset_Query(q, 2, &rs);
   if (rc == ASSET_NOT_FOUND) {
-    savedKnown[slot] = true;
+    accounts[account].savedKnown[slot] = true;
     return 0;
   }
   if (rc != 0)
@@ -64,35 +73,35 @@ int Read(unsigned slot) {
       std::string text(reinterpret_cast<char *>(a->value.blob.data),
                        a->value.blob.size);
       result = text.find('\0') == std::string::npos
-                   ? s3a_import(slot, text.c_str())
+                   ? s3a_import(account, slot, text.c_str())
                    : (slot == 2 ? 2 : 401);
       if (result == 0) {
-        saved[slot] = text;
-        savedKnown[slot] = true;
+        accounts[account].saved[slot] = text;
+        accounts[account].savedKnown[slot] = true;
       }
       Wipe(text);
     }
   }
   OH_Asset_FreeResultSet(&rs);
   if (slot == 2 && result == 2)
-    return Remove(2);
+    return Remove(account, 2);
   return result;
 }
-int Save(unsigned slot) {
-  char *p = s3a_export(slot);
+int Save(unsigned account,unsigned slot) {
+  char *p = s3a_export(account, slot);
   std::string text(p);
   s3a_free(p);
   if (slot == 0 && text.empty())
     return 0;
-  if (savedKnown[slot] && text == saved[slot]) {
+  if (accounts[account].savedKnown[slot] && text == accounts[account].saved[slot]) {
     Wipe(text);
     return 0;
   }
-  std::string alias = Alias(slot);
+  std::string alias = Alias(account, slot);
   Asset_Attr query = Blob(ASSET_TAG_ALIAS, alias);
   int rc = 0;
   if (text.empty()) {
-    rc = Remove(slot);
+    rc = Remove(account, slot);
   } else if (text.size() > 1024) {
     rc = 401;
   } else {
@@ -107,9 +116,9 @@ int Save(unsigned slot) {
     }
   }
   if (rc == 0) {
-    Wipe(saved[slot]);
-    saved[slot] = text;
-    savedKnown[slot] = true;
+    Wipe(accounts[account].saved[slot]);
+    accounts[account].saved[slot] = text;
+    accounts[account].savedKnown[slot] = true;
   }
   Wipe(text);
   return rc;
@@ -121,6 +130,7 @@ struct Work {
   uint64_t generation = 0;
   int error = 0;
   int vault = 0;
+  unsigned account = 0;
   bool enabled = false;
   bool expectRegisteredIdentity = false;
   ~Work() {
@@ -329,21 +339,22 @@ void ExecuteVault(Work *w) {
 void Execute(napi_env, void *data) {
   auto *w = static_cast<Work *>(data);
   std::lock_guard<std::mutex> lock(gate);
-  if (!loaded) {
-    w->error = Read(0);
+  const unsigned account = w->account;
+  if (!accounts[account].loaded) {
+    w->error = Read(account, 0);
     if (!w->error)
-      w->error = Read(1);
-    if (!w->error && !s3a_validate_restore(w->expectRegisteredIdentity))
+      w->error = Read(account, 1);
+    if (!w->error && !s3a_validate_restore(account, w->expectRegisteredIdentity))
       w->error = 10001; // An existing account or installation is missing its registered identity.
     OH_LOG_Print(LOG_APP, w->error ? LOG_WARN : LOG_INFO, 0x0303, "UUAuthStore",
-                 "restore code=%{public}d expected=%{public}d identity=%{public}d account=%{public}d",
-                 w->error, w->expectRegisteredIdentity ? 1 : 0,
-                 savedKnown[0] && !saved[0].empty() ? 1 : 0,
-                 savedKnown[1] && !saved[1].empty() ? 1 : 0);
+                 "restore account=%{public}d code=%{public}d expected=%{public}d identity=%{public}d account_present=%{public}d",
+                 static_cast<int>(account), w->error, w->expectRegisteredIdentity ? 1 : 0,
+                 accounts[account].savedKnown[0] && !accounts[account].saved[0].empty() ? 1 : 0,
+                 accounts[account].savedKnown[1] && !accounts[account].saved[1].empty() ? 1 : 0);
     if (!w->error)
-      w->error = Read(2);
+      w->error = Read(account, 2);
     if (!w->error)
-      loaded = true;
+      accounts[account].loaded = true;
   }
   if (!w->error && w->vault) {
     ExecuteVault(w);
@@ -351,22 +362,22 @@ void Execute(napi_env, void *data) {
     return;
   }
   if (!w->error) {
-    char *out = s3a_call(w->input.c_str());
+    char *out = s3a_call(account, w->input.c_str());
     w->output = out;
     s3a_free(out);
-    w->error = Save(0);
+    w->error = Save(account, 0);
     if (!w->error)
-      w->error = Save(1);
+      w->error = Save(account, 1);
     if (!w->error)
-      w->error = Save(2);
+      w->error = Save(account, 2);
   }
   if (w->error) {
-    s3a_clear();
+    s3a_clear(account);
     for (unsigned slot = 0; slot < 3; ++slot) {
-      Wipe(saved[slot]);
-      savedKnown[slot] = false;
+      Wipe(accounts[account].saved[slot]);
+      accounts[account].savedKnown[slot] = false;
     }
-    loaded = false;
+    accounts[account].loaded = false;
     Wipe(w->output);
   }
   Wipe(w->input);
@@ -390,8 +401,8 @@ void Complete(napi_env env, napi_status status, void *data) {
   napi_delete_async_work(env, w->work);
 }
 napi_value Invoke(napi_env env, napi_callback_info info) {
-  size_t argc = 2;
-  napi_value args[2];
+  size_t argc = 3;
+  napi_value args[3];
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
   size_t size = 0;
   if (argc == 0 ||
@@ -401,10 +412,19 @@ napi_value Invoke(napi_env env, napi_callback_info info) {
     return nullptr;
   }
   auto w = std::make_unique<Work>();
-  if (argc == 2 &&
+  if (argc >= 2 &&
       napi_get_value_bool(env, args[1], &w->expectRegisteredIdentity) != napi_ok) {
     napi_throw_type_error(env, nullptr, "registered identity expectation must be a boolean");
     return nullptr;
+  }
+  if (argc >= 3) {
+    double account = 0;
+    if (napi_get_value_double(env, args[2], &account) != napi_ok ||
+        !std::isfinite(account) || account < 0 || account > UINT32_MAX || std::trunc(account) != account) {
+      napi_throw_range_error(env, nullptr, "invalid account slot");
+      return nullptr;
+    }
+    w->account = static_cast<unsigned>(account);
   }
   w->input.resize(size + 1);
   napi_get_value_string_utf8(env, args[0], w->input.data(), size + 1, &size);
@@ -429,7 +449,14 @@ napi_value VaultInvoke(napi_env env,napi_callback_info info){size_t argc=1;napi_
 if(w->vault==1){size_t size=0;if(argc!=1||napi_get_value_string_utf8(env,args[0],nullptr,0,&size)!=napi_ok||size==0||size>4096){napi_throw_type_error(env,nullptr,"bounded Windows password required");return nullptr;}w->input.resize(size+1);if(napi_get_value_string_utf8(env,args[0],w->input.data(),size+1,&size)!=napi_ok){napi_throw_type_error(env,nullptr,"password_input_failed");return nullptr;}w->input.resize(size);if(w->input.find('\0')!=std::string::npos){napi_throw_type_error(env,nullptr,"invalid_password");return nullptr;}}
 else if(w->vault==3){if(argc!=1||napi_get_value_bool(env,args[0],&w->enabled)!=napi_ok){napi_throw_type_error(env,nullptr,"explicit boolean required");return nullptr;}}
 napi_value promise,name;if(napi_create_promise(env,&w->deferred,&promise)!=napi_ok)return nullptr;napi_create_string_utf8(env,"WindowsPasswordVault",NAPI_AUTO_LENGTH,&name);if(napi_create_async_work(env,nullptr,name,Execute,Complete,w.get(),&w->work)!=napi_ok){napi_throw_error(env,nullptr,"worker_create_failed");return nullptr;}if(napi_queue_async_work(env,w->work)!=napi_ok){napi_delete_async_work(env,w->work);napi_throw_error(env,nullptr,"worker_queue_failed");return nullptr;}w.release();return promise;}
-void Cleanup(void*){s5_audio_stop();std::lock_guard<std::mutex> lock(gate);s3a_clear();for(unsigned slot=0;slot<3;++slot){Wipe(saved[slot]);savedKnown[slot]=false;}loaded=false;}
+void Cleanup(void*) {
+  s5_audio_stop();
+  std::lock_guard<std::mutex> lock(gate);
+  s3a_clear_all();
+  for (auto& entry : accounts)
+    for (auto& secret : entry.second.saved) Wipe(secret);
+  accounts.clear();
+}
 napi_value Init(napi_env env,napi_value exports){napi_property_descriptor p[]={ {"invoke",nullptr,Invoke,nullptr,nullptr,nullptr,napi_default,nullptr} };napi_define_properties(env,exports,1,p);napi_property_descriptor vault[]={ {"windowsUnlockEnroll",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(1)}, {"windowsUnlockStatus",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(2)}, {"windowsUnlockSetEnabled",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(3)}, {"windowsUnlockDelete",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(4)}, {"windowsUnlockUse",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(5)} };napi_define_properties(env,exports,5,vault);S4VideoExports(env,exports);InitAdvancedAudio(env,exports);napi_add_env_cleanup_hook(env,Cleanup,nullptr);return exports;}
 napi_module module={1,0,nullptr,Init,"s3c",nullptr,{0}};
 }
