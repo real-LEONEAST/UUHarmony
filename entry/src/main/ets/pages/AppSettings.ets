@@ -8,6 +8,7 @@ import { diag } from './ConnectionDiagnostics';
 import { ClientVersionOverride, JOIN_DEFAULT_BUILD, JOIN_DEFAULT_VERSION, clearClientVersionOverride,
   loadClientVersionOverride, saveClientVersionOverride, validClientBuild, validClientVersion } from './ClientVersionOverride';
 import { UiColor } from './UiFoundation';
+import { DownloadResult, GITHUB_REPO_URL, STORE_DETAIL_URL, UpdateChannel, UpdateCheck, checkUpdate, downloadHap, openExternal } from './AppUpdateClient';
 
 @Entry
 @Component
@@ -23,6 +24,14 @@ struct AppSettings {
   @State private overrideHint:string='';
   @State private saving:boolean=false;
   @State private connected:boolean=false;
+  @State private updateState:string='idle';
+  @State private updateChannel:number=0;
+  @State private latestName:string='';
+  @State private updateNotes:string='';
+  @State private updateMessage:string='';
+  @State private updateHap:string='';
+  @State private downloadPct:number=0;
+  @State private downloading:boolean=false;
   @StorageLink('uuSafeTop') private safeTop:number=12;
   @StorageLink('uuSafeBottom') private safeBottom:number=12;
   private prefs:RemotePreferences|undefined=undefined;
@@ -76,6 +85,39 @@ struct AppSettings {
       else{this.overrideHint='保存失败，请重试。';}
     }finally{this.saving=false;}
   }
+  private openExternalUrl(url:string):void{
+    const context:common.UIAbilityContext=this.getUIContext().getHostContext() as common.UIAbilityContext;
+    openExternal(context,url).then((ok:boolean)=>{if(!ok){this.getUIContext().getPromptAction().showToast({message:'打开链接失败，请稍后重试'});}});
+  }
+  private async runCheckUpdate():Promise<void>{
+    if(this.updateState==='checking'||this.downloading){return;}
+    this.updateState='checking';this.updateMessage='正在检查更新…';
+    const channel:UpdateChannel=this.updateChannel===0?'direct':'mirror';
+    const result:UpdateCheck=await checkUpdate(channel);
+    this.latestName=result.latestName;this.updateNotes=result.notes;this.updateHap=result.hap;
+    if(!result.ok){this.updateState='error';this.updateMessage=result.message;return;}
+    if(result.hasUpdate){this.updateState='available';this.updateMessage=result.message;}
+    else{this.updateState='latest';this.updateMessage=result.message;}
+  }
+  private async runDownload(source:number):Promise<void>{
+    if(this.downloading||this.updateHap.length===0){return;}
+    const context:common.UIAbilityContext=this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const src:UpdateChannel=source===0?'direct':'mirror';
+    this.downloading=true;this.downloadPct=0;this.updateState='downloading';this.updateMessage='开始下载…';
+    const result:DownloadResult=await downloadHap(context,src,this.updateHap,this.latestName,(received:number,total:number)=>{
+      if(total>0){this.downloadPct=Math.min(100,Math.floor(received*100/total));}
+    });
+    this.downloading=false;
+    if(result.ok){this.updateState='done';this.updateMessage=result.message;}
+    else{this.updateState='error';this.updateMessage=result.message+'（可换用 GitHub 镜像或前往 HAP Store）';}
+  }
+  @Builder
+  channelChip(label:string,value:number){
+    Button({type:ButtonType.Normal}){Text(label).fontSize(15).fontColor(this.updateChannel===value?UiColor.onPrimary:UiColor.text)}
+      .layoutWeight(1).height(44).borderRadius(12).backgroundColor(this.updateChannel===value?UiColor.primary:UiColor.neutralSoft)
+      .enabled(this.updateState!=='checking'&&!this.downloading)
+      .onClick(()=>{this.updateChannel=value;})
+  }
   @Builder
   row(title:string,description:string,key:string,action:()=>void){
     Button({type:ButtonType.Normal}){
@@ -84,7 +126,7 @@ struct AppSettings {
   }
   build(){
     Column({space:18}){
-      Row({space:12}){Button('‹',{type:ButtonType.Normal}).id('settingsBack').width(48).height(48).fontSize(28).fontColor(UiColor.text).backgroundColor(UiColor.surface).borderRadius(12).accessibilityText('返回').onClick(()=>this.back());Text(this.page==='appearance'?'外观':this.page==='codec'?'视频编码':this.page==='cursor'?'Windows 远程光标':this.page==='clientVersion'?'客户端版本':this.page==='diagnostics'?'诊断与反馈':this.page==='about'?'关于':'设置').fontSize(26).fontColor(UiColor.text).fontWeight(FontWeight.Bold).layoutWeight(1)}.width('100%')
+      Row({space:12}){Button('‹',{type:ButtonType.Normal}).id('settingsBack').width(48).height(48).fontSize(28).fontColor(UiColor.text).backgroundColor(UiColor.surface).borderRadius(12).accessibilityText('返回').onClick(()=>this.back());Text(this.page==='appearance'?'外观':this.page==='codec'?'视频编码':this.page==='cursor'?'Windows 远程光标':this.page==='clientVersion'?'客户端版本':this.page==='diagnostics'?'诊断与反馈':this.page==='update'?'检查更新':this.page==='about'?'关于':'设置').fontSize(26).fontColor(UiColor.text).fontWeight(FontWeight.Bold).layoutWeight(1)}.width('100%')
       Scroll(){Column({space:12}){
         if(this.page==='home'){
           this.row('外观',this.appearanceLabel(),'settingsAppearance',()=>{this.page='appearance';})
@@ -94,6 +136,9 @@ struct AppSettings {
           this.row('操控方案','管理虚拟按键布局','settingsVirtualPlans',()=>{this.getUIContext().getRouter().pushUrl({url:'pages/VirtualPlanPage'}).catch(()=>{});})
           this.row('诊断与反馈','遇阻时复制最小连接记录用于反馈','settingsDiagnostics',()=>{this.diagCount=diag.count();this.page='diagnostics';})
           this.row('关于','版本 '+this.version,'settingsAbout',()=>{this.page='about';})
+          this.row('检查更新','从 GitHub 或 HAP Store 获取新版本','settingsCheckUpdateEntry',()=>{this.updateMessage='';this.updateState='idle';this.updateNotes='';this.page='update';})
+          this.row('GitHub','打开源码与发布页','settingsGithub',()=>{this.openExternalUrl(GITHUB_REPO_URL);})
+          this.row('HAP Store','在应用商店页面查看 UUHarmony','settingsHapStore',()=>{this.openExternalUrl(STORE_DETAIL_URL);})
         }else if(this.page==='appearance'){
           this.row('跟随系统','与鸿蒙系统的浅色、深色模式同步','appearanceSystem',()=>this.chooseAppearance(0))
           this.row('浅色','白色标题栏和菜单','appearanceLight',()=>this.chooseAppearance(1))
@@ -126,8 +171,25 @@ struct AppSettings {
             Button('清空记录').id('settingsClearDiagnostics').width('100%').height(48).fontSize(16).fontColor(UiColor.text).backgroundColor(UiColor.surface).borderRadius(12).onClick(()=>{diag.clear();this.diagCount=0;this.getUIContext().getPromptAction().showToast({message:'已清空'});})
             Text('当前记录 '+this.diagCount+' 条').fontSize(13).fontColor(UiColor.secondary).width('100%')
           }.padding(20).width('100%').backgroundColor(UiColor.surface).borderRadius(16)
+        }else if(this.page==='update'){
+          Column({space:14}){
+            Text('当前版本 '+this.version).fontSize(15).fontColor(UiColor.text).width('100%')
+            Text('选择检查来源后点“检查更新”。直连失败会自动回退到镜像。').fontSize(13).fontColor(UiColor.secondary).width('100%')
+            Row({space:10}){this.channelChip('GitHub 直连',0);this.channelChip('GitHub 镜像',1)}.width('100%')
+            Button(this.updateState==='checking'?'正在检查…':'检查更新').id('settingsCheckUpdate').width('100%').height(50).fontSize(17).fontColor('#FFFFFF').backgroundColor(UiColor.primary).borderRadius(12).enabled(this.updateState!=='checking'&&!this.downloading).onClick(()=>{this.runCheckUpdate();})
+            if(this.updateMessage.length>0){Text(this.updateMessage).fontSize(14).fontColor(this.updateState==='error'?UiColor.error:UiColor.text).width('100%')}
+            if(this.updateState==='available'&&this.updateNotes.length>0){Text(this.updateNotes).fontSize(13).fontColor(UiColor.secondary).width('100%')}
+            if(this.updateState==='available'||this.updateState==='downloading'||this.updateState==='done'){
+              Text('下载来源').fontSize(13).fontColor(UiColor.secondary).width('100%')
+              Button('从 GitHub 直连下载').id('settingsDownloadDirect').width('100%').height(48).fontSize(16).fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary).borderRadius(12).enabled(!this.downloading).onClick(()=>{this.runDownload(0);})
+              Button('从 GitHub 镜像下载').id('settingsDownloadMirror').width('100%').height(48).fontSize(16).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).borderRadius(12).enabled(!this.downloading).onClick(()=>{this.runDownload(1);})
+              Button('前往 HAP Store').id('settingsOpenStore').width('100%').height(48).fontSize(16).fontColor(UiColor.text).backgroundColor(UiColor.surface).borderRadius(12).onClick(()=>{this.openExternalUrl(STORE_DETAIL_URL);})
+              if(this.downloading||this.updateState==='done'){Progress({value:this.downloadPct,total:100,type:ProgressType.Linear}).width('100%');Text('下载进度 '+this.downloadPct+'%').fontSize(13).fontColor(UiColor.secondary).width('100%')}
+              Text('安装说明：本应用没有系统级安装权限，下载完成后请到「文件」打开 下载/UUHarmony 下的 HAP，用已授权的签名方式安装。').fontSize(12).fontColor(UiColor.secondary).width('100%')
+            }
+          }.padding(20).width('100%').backgroundColor(UiColor.surface).borderRadius(16)
         }else{
-          Column({space:16}){Text('UUHarmony').fontSize(24).fontColor(UiColor.text);Text('版本 '+this.version).id('settingsVersion').fontSize(17).fontColor(UiColor.text);Text('非官方客户端').fontSize(14).fontColor(UiColor.secondary)}.padding(24).width('100%').backgroundColor(UiColor.surface).borderRadius(18)
+          Column({space:16}){Text('UUHarmony').fontSize(24).fontColor(UiColor.text);Text('版本 '+this.version).id('settingsVersion').fontSize(17).fontColor(UiColor.text);Text('非官方客户端').fontSize(14).fontColor(UiColor.secondary);Row({space:10}){Button('GitHub').id('aboutGithub').layoutWeight(1).height(46).fontSize(15).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).borderRadius(12).onClick(()=>{this.openExternalUrl(GITHUB_REPO_URL);});Button('HAP Store').id('aboutStore').layoutWeight(1).height(46).fontSize(15).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).borderRadius(12).onClick(()=>{this.openExternalUrl(STORE_DETAIL_URL);})}.width('100%')}.padding(24).width('100%').backgroundColor(UiColor.surface).borderRadius(18)
         }
       }.width('100%').constraintSize({maxWidth:720})}.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
     }.width('100%').height('100%').padding({left:18,right:18,top:this.safeTop+12,bottom:this.safeBottom+12}).backgroundColor(UiColor.background).expandSafeArea([SafeAreaType.SYSTEM],[SafeAreaEdge.TOP,SafeAreaEdge.BOTTOM])
