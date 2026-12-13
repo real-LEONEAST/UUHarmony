@@ -4,6 +4,9 @@ import { pcPlatform } from '../pc/PcHostModel';
 import { appAppearance } from './AppAppearance';
 import { RemotePreferences } from './RemotePreferences';
 import { session } from './SessionClient';
+import { diag } from './ConnectionDiagnostics';
+import { ClientVersionOverride, JOIN_DEFAULT_BUILD, JOIN_DEFAULT_VERSION, clearClientVersionOverride,
+  loadClientVersionOverride, saveClientVersionOverride, validClientBuild, validClientVersion } from './ClientVersionOverride';
 import { UiColor } from './UiFoundation';
 
 @Entry
@@ -14,6 +17,10 @@ struct AppSettings {
   @State private codec:number=0;
   @State private captureWindowsCursor:boolean=false;
   @State private version:string='读取中';
+  @State private diagCount:number=0;
+  @State private overrideVersion:string='';
+  @State private overrideBuild:string='';
+  @State private overrideHint:string='';
   @State private saving:boolean=false;
   @State private connected:boolean=false;
   @StorageLink('uuSafeTop') private safeTop:number=12;
@@ -26,6 +33,9 @@ struct AppSettings {
     this.captureWindowsCursor=this.prefs.loadWindowsCursorCapture();
     this.offSession=session.observe(()=>{this.connected=session.busy;});this.connected=session.busy;
     bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).then((info:bundleManager.BundleInfo)=>{this.version=info.versionName;},()=>{this.version='未知';});
+    this.diagCount=diag.count();
+    const override:ClientVersionOverride=loadClientVersionOverride(this.getUIContext().getHostContext() as common.Context);
+    this.overrideVersion=override.version;this.overrideBuild=override.build;
   }
   aboutToDisappear():void{this.offSession();}
   onBackPress():boolean{if(this.page!=='home'){this.page='home';return true;}return false;}
@@ -43,6 +53,29 @@ struct AppSettings {
       else{this.getUIContext().getPromptAction().showToast({message:'光标设置未保存，请重试'});}
     }catch(_){}finally{this.saving=false;}
   }
+  private clientVersionLabel():string{return this.overrideVersion.length>0?this.overrideVersion+' / '+this.overrideBuild:'默认 '+JOIN_DEFAULT_VERSION+' / '+JOIN_DEFAULT_BUILD;}
+  private async saveClientVersion():Promise<void>{
+    if(this.saving){return;}
+    const context:common.Context=this.getUIContext().getHostContext() as common.Context;
+    const version:string=this.overrideVersion.trim();
+    const build:string=this.overrideBuild.trim();
+    if(version.length===0&&build.length===0){
+      this.saving=true;
+      try{if(await clearClientVersionOverride(context)){this.overrideVersion='';this.overrideBuild='';this.overrideHint='已恢复默认版本，重启应用后生效。';this.getUIContext().getPromptAction().showToast({message:'已恢复默认'});}else{this.overrideHint='保存失败，请重试。';}}
+      finally{this.saving=false;}
+      return;
+    }
+    if(validClientVersion(version).length===0||validClientBuild(build).length===0){
+      this.overrideHint='格式不正确：版本号形如 4.49.0.6162，构建号最多 8 位数字。';
+      this.getUIContext().getPromptAction().showToast({message:'版本格式不正确'});
+      return;
+    }
+    this.saving=true;
+    try{
+      if(await saveClientVersionOverride(context,version,build)){this.overrideVersion=version;this.overrideBuild=build;this.overrideHint='已保存，重启应用后生效。';this.getUIContext().getPromptAction().showToast({message:'已保存，重启应用后生效'});}
+      else{this.overrideHint='保存失败，请重试。';}
+    }finally{this.saving=false;}
+  }
   @Builder
   row(title:string,description:string,key:string,action:()=>void){
     Button({type:ButtonType.Normal}){
@@ -51,13 +84,15 @@ struct AppSettings {
   }
   build(){
     Column({space:18}){
-      Row({space:12}){Button('‹',{type:ButtonType.Normal}).id('settingsBack').width(48).height(48).fontSize(28).fontColor(UiColor.text).backgroundColor(UiColor.surface).borderRadius(12).accessibilityText('返回').onClick(()=>this.back());Text(this.page==='appearance'?'外观':this.page==='codec'?'视频编码':this.page==='cursor'?'Windows 远程光标':this.page==='about'?'关于':'设置').fontSize(26).fontColor(UiColor.text).fontWeight(FontWeight.Bold).layoutWeight(1)}.width('100%')
+      Row({space:12}){Button('‹',{type:ButtonType.Normal}).id('settingsBack').width(48).height(48).fontSize(28).fontColor(UiColor.text).backgroundColor(UiColor.surface).borderRadius(12).accessibilityText('返回').onClick(()=>this.back());Text(this.page==='appearance'?'外观':this.page==='codec'?'视频编码':this.page==='cursor'?'Windows 远程光标':this.page==='clientVersion'?'客户端版本':this.page==='diagnostics'?'诊断与反馈':this.page==='about'?'关于':'设置').fontSize(26).fontColor(UiColor.text).fontWeight(FontWeight.Bold).layoutWeight(1)}.width('100%')
       Scroll(){Column({space:12}){
         if(this.page==='home'){
           this.row('外观',this.appearanceLabel(),'settingsAppearance',()=>{this.page='appearance';})
           this.row('视频编码',this.codec===0?'H.265 优先':'H.264 兼容','settingsVideo',()=>{this.page='codec';})
           if(this.isPc){this.row('Windows 远程光标',this.captureWindowsCursor?'显示远端指针':'请求隐藏远端指针','settingsCursor',()=>{this.page='cursor';})}
+          if(this.isPc){this.row('客户端版本',this.clientVersionLabel(),'settingsClientVersion',()=>{this.overrideHint='';this.page='clientVersion';})}
           this.row('操控方案','管理虚拟按键布局','settingsVirtualPlans',()=>{this.getUIContext().getRouter().pushUrl({url:'pages/VirtualPlanPage'}).catch(()=>{});})
+          this.row('诊断与反馈','遇阻时复制最小连接记录用于反馈','settingsDiagnostics',()=>{this.diagCount=diag.count();this.page='diagnostics';})
           this.row('关于','版本 '+this.version,'settingsAbout',()=>{this.page='about';})
         }else if(this.page==='appearance'){
           this.row('跟随系统','与鸿蒙系统的浅色、深色模式同步','appearanceSystem',()=>this.chooseAppearance(0))
@@ -71,6 +106,26 @@ struct AppSettings {
           this.row('请求隐藏远端指针','保留即时的本地系统指针','settingsCursorLocal',()=>this.chooseCursorCapture(false))
           this.row('显示远端指针','请求 Windows 在视频中包含远端指针','settingsCursorRemote',()=>this.chooseCursorCapture(true))
           Text('下次连接已识别的 Windows 设备时生效。').fontSize(14).fontColor(UiColor.secondary).width('100%').padding(6)
+        }else if(this.page==='clientVersion'){
+          Column({space:14}){
+            Text('仅用于服务端提高最低版本门槛时的应急覆盖。请只在确认新版本号后填写；填错会导致连接被拒绝。').fontSize(14).fontColor(UiColor.text).width('100%')
+            Text('版本号').fontSize(13).fontColor(UiColor.secondary).width('100%')
+            TextInput({text:this.overrideVersion,placeholder:JOIN_DEFAULT_VERSION}).id('settingsVersionInput').width('100%').height(48).fontSize(16).maxLength(32).onChange((value:string)=>{this.overrideVersion=value;})
+            Text('构建号').fontSize(13).fontColor(UiColor.secondary).width('100%')
+            TextInput({text:this.overrideBuild,placeholder:JOIN_DEFAULT_BUILD}).id('settingsBuildInput').width('100%').height(48).fontSize(16).type(InputType.Number).maxLength(8).onChange((value:string)=>{this.overrideBuild=value;})
+            Text('默认 '+JOIN_DEFAULT_VERSION+' / '+JOIN_DEFAULT_BUILD+'，留空两项即恢复默认。修改后需重启应用生效。').fontSize(13).fontColor(UiColor.secondary).width('100%')
+            if(this.overrideHint.length>0){Text(this.overrideHint).fontSize(13).fontColor(UiColor.primary).width('100%')}
+            Button('保存').id('settingsVersionSave').width('100%').height(50).fontSize(17).fontColor('#FFFFFF').backgroundColor(UiColor.primary).borderRadius(12).enabled(!this.saving).onClick(()=>{this.saveClientVersion();})
+            Button('恢复默认').id('settingsVersionReset').width('100%').height(48).fontSize(16).fontColor(UiColor.text).backgroundColor(UiColor.surface).borderRadius(12).enabled(!this.saving).onClick(()=>{this.overrideVersion='';this.overrideBuild='';this.saveClientVersion();})
+          }.padding(20).width('100%').backgroundColor(UiColor.surface).borderRadius(16)
+        }else if(this.page==='diagnostics'){
+          Column({space:14}){
+            Text('连接失败后点下面的按钮复制最小诊断记录，直接粘贴到反馈中。').fontSize(15).fontColor(UiColor.text).width('100%')
+            Text('只记录入房请求画像、HTTP/业务码、固定服务端原因分类和 WebSocket 阶段；不含账号、令牌、房间地址、请求正文、设备名或设备标识，也不会上传。').fontSize(13).fontColor(UiColor.secondary).width('100%')
+            Button('复制诊断信息').id('settingsCopyDiagnostics').width('100%').height(52).fontSize(17).fontColor('#FFFFFF').backgroundColor(UiColor.primary).borderRadius(12).onClick(()=>{this.getUIContext().getPromptAction().showToast({message:'正在生成…'});diag.copy().then((ok:boolean)=>{this.diagCount=diag.count();this.getUIContext().getPromptAction().showToast({message:ok?'已复制，可直接粘贴反馈':'复制失败，请重试'});},()=>{this.getUIContext().getPromptAction().showToast({message:'复制失败，请重试'});});})
+            Button('清空记录').id('settingsClearDiagnostics').width('100%').height(48).fontSize(16).fontColor(UiColor.text).backgroundColor(UiColor.surface).borderRadius(12).onClick(()=>{diag.clear();this.diagCount=0;this.getUIContext().getPromptAction().showToast({message:'已清空'});})
+            Text('当前记录 '+this.diagCount+' 条').fontSize(13).fontColor(UiColor.secondary).width('100%')
+          }.padding(20).width('100%').backgroundColor(UiColor.surface).borderRadius(16)
         }else{
           Column({space:16}){Text('UUHarmony').fontSize(24).fontColor(UiColor.text);Text('版本 '+this.version).id('settingsVersion').fontSize(17).fontColor(UiColor.text);Text('非官方客户端').fontSize(14).fontColor(UiColor.secondary)}.padding(24).width('100%').backgroundColor(UiColor.surface).borderRadius(18)
         }

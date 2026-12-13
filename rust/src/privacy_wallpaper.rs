@@ -12,7 +12,7 @@ pub(crate) fn request(c:&Core,target:&Value,v:&Value)->Value {
         _=>return json!({"error":"invalid_screensaver_action"}),
     };
     let path=format!("/api/v1/device/{id}{suffix}");
-    json!({"request":{"url":format!("{BASE}{path}"),"method":method,"headers":c.headers(method,&path,&body),"body":body}})
+    json!({"request":{"url":format!("{BASE}{path}"),"method":method,"headers":c.headers(method,&path,&body,"wallpaper"),"body":body}})
 }
 #[cfg(test)] mod tests {
     use super::*;
