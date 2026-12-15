@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { TouchMode } from './MobileTouch';
 import { RemoteInputPreferences, normalizeInputPreferences } from './RemoteInteractionModel';
 import { FPS_TIERS } from './FrameRate';
+import { KeyboardDockOffset } from './KeyboardShortcutModel';
 
 // Local interaction preferences and the last explicitly selected FPS for each owned target.
 export class RemotePreferences {
@@ -85,12 +86,78 @@ export class RemotePreferences {
     });
     this.tail=next;return next;
   }
+  /** Remember the last working codec for one device: 1 = H.264 fallback succeeded there. */
+  loadDeviceCodec(deviceKey:string):number {
+    if(!/^[0-9a-f]{64}$/i.test(deviceKey)){return 0;}
+    try{return this.getStore().getSync('codec_'+deviceKey,0)===1?1:0;}catch(_){return 0;}
+  }
+  saveDeviceCodec(deviceKey:string,value:number):Promise<boolean> {
+    if(!/^[0-9a-f]{64}$/i.test(deviceKey)){return Promise.resolve(false);}
+    const selected=value===1?1:0;
+    const next=this.tail.then(async()=>{
+      try{const store=this.getStore();store.putSync('codec_'+deviceKey,selected);await store.flush();return true;}catch(_){return false;}
+    });
+    this.tail=next;return next;
+  }
+  /** Forget every per-device H.264 fallback memory, e.g. when the user switches back to H.265-first. */
+  clearAllDeviceCodecs():Promise<boolean> {
+    const next=this.tail.then(async()=>{
+      try{
+        const store=this.getStore();
+        const all=store.getAllSync() as Record<string,preferences.ValueType>;
+        for(const key of Object.keys(all)){
+          if(key.startsWith('codec_')){store.deleteSync(key);}
+        }
+        await store.flush();return true;
+      }catch(_){return false;}
+    });
+    this.tail=next;return next;
+  }
   loadExternalKeyboard(defaultValue:boolean):boolean {
     try {const value=this.getStore().getSync('externalKeyboard',defaultValue);return typeof value==='boolean'?value:defaultValue;} catch (_) {return defaultValue;}
   }
   saveExternalKeyboard(value:boolean):Promise<boolean> {
     const next=this.tail.then(async()=>{try{const store=this.getStore();store.putSync('externalKeyboard',value);await store.flush();return true;}catch(_){return false;}});
     this.tail=next;return next;
+  }
+
+  loadCustomShortcuts(): string {
+    try {
+      const value = this.getStore().getSync('customShortcuts', '');
+      return typeof value === 'string' ? value : '';
+    } catch (_) { return ''; }
+  }
+  saveCustomShortcuts(json: string): Promise<boolean> {
+    const next = this.tail.then(async () => {
+      try {
+        const store = this.getStore();
+        store.putSync('customShortcuts', json);
+        await store.flush();
+        return true;
+      } catch (_) { return false; }
+    });
+    this.tail = next; return next;
+  }
+  loadKeyboardDockOffset(): KeyboardDockOffset {
+    try {
+      const store = this.getStore();
+      const x = store.getSync('keyboardDockX', 0);
+      const y = store.getSync('keyboardDockY', 0);
+      return { x: typeof x === 'number' && Number.isFinite(x) ? x : 0,
+        y: typeof y === 'number' && Number.isFinite(y) ? y : 0 };
+    } catch (_) { return { x: 0, y: 0 }; }
+  }
+  saveKeyboardDockOffset(x: number, y: number): Promise<boolean> {
+    const next = this.tail.then(async () => {
+      try {
+        const store = this.getStore();
+        store.putSync('keyboardDockX', Number.isFinite(x) ? x : 0);
+        store.putSync('keyboardDockY', Number.isFinite(y) ? y : 0);
+        await store.flush();
+        return true;
+      } catch (_) { return false; }
+    });
+    this.tail = next; return next;
   }
 
   save(mode: TouchMode, speed: number, size: number = 1, opacity: number = 0.8, x: number = 20, y: number = 30): Promise<boolean> {

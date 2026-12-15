@@ -393,7 +393,7 @@ export struct RemoteOperationsPanel {
     this.modeRows()
     this.keyMappingEntry()
     if(this.desktopControls){
-      Button('屏幕键盘', { type: ButtonType.Normal }).id('openSoftKeyboard')
+      Button('整段发送输入框', { type: ButtonType.Normal }).id('openSoftKeyboard')
         .width('100%').height(44).fontSize(15).fontColor(UiColor.text).borderRadius(12)
         .backgroundColor(UiColor.neutralSoft).enabled(this.inputControlsAllowed())
         .onClick(() => { if (this.inputControlsAllowed()) { this.onKeyboard(); } })

@@ -7,26 +7,27 @@ import type { HostState } from 'libuuhost.so';
 import { client, AuthClient, AuthView } from '../pages/AuthClient';
 import { accountMeta } from '../pages/AccountMeta';
 import { session } from '../pages/SessionClient';
-import { pcPlatform,hostBusy,canShare,captureEnded } from './PcHostModel';
+import { pcPlatform,hostBusy,canShare,captureEnded,ShareQuality,shareQualityLabel } from './PcHostModel';
 
 export interface HostNative {
   initialize:(path:string,width:number,height:number,language:string)=>number;
   adoptLegacyAccount:()=>number;bindSharedAccount:(slot:number)=>number;clearSharedAccount:()=>number;
   getState:()=>HostState;startCapture:(width:number,height:number,id:number,sound?:boolean,primary?:boolean)=>number;
   startHost:()=>number;stopAsync:()=>Promise<number>;requestInput:()=>number;
-  configureDisplay:(width:number,height:number,id:number,smooth?:boolean)=>number;stopCaptureAsync:()=>Promise<number>;
+  configureDisplay:(width:number,height:number,id:number,quality?:number)=>number;stopCaptureAsync:()=>Promise<number>;
+  setShareQuality:(width:number,height:number,quality:number)=>number;
   setAssistanceEnabled:(enabled:boolean)=>number;resetAssistanceCode:()=>number;
   publishDeviceCover:(data:ArrayBuffer)=>Promise<number>;
 }
 export interface HostDisplay {id:number;name:string;width:number;height:number;}
 export interface ShareView {
   displays:HostDisplay[];selectedDisplay:number;soundRequested:boolean;audioFrames:number;
-  smooth:boolean;streamWidth:number;streamHeight:number;inputMessage:string;settingsMessage:string;
-  keepPrimary?:boolean;encodedWidth?:number;encodedHeight?:number;
-  canStart:boolean;viewerBusy:boolean;
+  quality:ShareQuality;streamWidth:number;streamHeight:number;inputMessage:string;settingsMessage:string;qualityMessage:string;
+  keepPrimary?:boolean;encodedWidth?:number;encodedHeight?:number;encodedFps?:number;
+  canStart:boolean;canChangeQuality:boolean;viewerBusy:boolean;
   phase:string;message:string;encoder:boolean;encoderKnown:boolean;inputState:number;deviceId:string;code:string;assistance:boolean;online?:boolean;enabled?:boolean;
 }
-export function emptyShare():ShareView {return {displays:[],selectedDisplay:-1,soundRequested:false,audioFrames:0,smooth:false,streamWidth:0,streamHeight:0,inputMessage:'',settingsMessage:'',canStart:false,viewerBusy:false,phase:'idle',message:'共享已关闭',encoder:false,encoderKnown:false,inputState:0,deviceId:'',code:'',assistance:false};}
+export function emptyShare():ShareView {return {displays:[],selectedDisplay:-1,soundRequested:false,audioFrames:0,quality:ShareQuality.Original,streamWidth:0,streamHeight:0,inputMessage:'',settingsMessage:'',qualityMessage:'',canStart:false,canChangeQuality:false,viewerBusy:false,phase:'idle',message:'共享已关闭',encoder:false,encoderKnown:false,inputState:0,deviceId:'',code:'',assistance:false};}
 class PcHostService {
   readonly supported:boolean=pcPlatform(deviceInfo.deviceType);
   private native:HostNative|undefined=undefined;
@@ -43,6 +44,11 @@ class PcHostService {
   private captureRequested:boolean=false;
   private captureFailed:boolean=false;
   private cleanupPending:boolean=false;
+  private configuredDisplay:HostDisplay|undefined=undefined;
+  private qualityDeadline:number=0;
+  private qualityDeferred:boolean=false;
+  private encoderSampleTime:number=0;
+  private encoderSampleFrames:number=0;
   private lifecycleEpoch:number=0;private inventoryEpoch:number=0;private inventoryLoaded:boolean=false;
   get hostClient():AuthClient{return client.slotClient(accountMeta.defaultSlot());}
   private observeHostAccount():()=>void {
@@ -68,6 +74,9 @@ class PcHostService {
     return ()=>{offDefault();offSlots();};
   }
   get canStart():boolean {return !!this.native&&!this.cleanupPending&&!this.starting&&this.view.phase!=='waiting'&&canShare(this.hostClient.view.loggedIn,true,this.view.phase,session.busy||session.isClosing);}
+  private get canChangeQuality():boolean {
+    return !!this.native&&!this.starting&&!this.cleanupPending&&!this.captureStopWork&&this.view.phase!=='preparing';
+  }
   private timer:number=-1;
   private deadline:number=0;
   private observers:Map<number,(value:ShareView)=>void>=new Map();
@@ -75,10 +84,53 @@ class PcHostService {
   private authStop:(()=>void)|undefined=undefined;
   sound:boolean=false;
   setSound(enabled:boolean):void {if(!this.busy){this.sound=enabled;}}
-  setSmooth(smooth:boolean):void {
-    if(this.busy||this.starting||this.view.phase==='waiting'){return;}
-    this.view.smooth=smooth;
-    this.publish();
+  setQuality(quality:ShareQuality):void {
+    if(!this.canChangeQuality||quality===this.view.quality){return;}
+    const screen=this.configuredDisplay;
+    const module=this.native;
+    const result=screen&&module?module.setShareQuality(screen.width,screen.height,quality):0;
+    if(result<0){
+      this.view.qualityMessage=result===-2?'当前编码器不支持'+shareQualityLabel(quality)+'档。':'画质设置未能更改，请稍后重试。';
+      this.publish();
+      return;
+    }
+    this.view.quality=quality;
+    this.qualityDeadline=result===1?Date.now()+5000:0;
+    this.qualityDeferred=result===2;
+    this.view.qualityMessage=result===1?'正在切换发送画质…':result===2?this.deferredQualityMessage():'';
+    if(screen){this.update();}else{this.publish();}
+    const store=this.store;
+    if(store){
+      this.settingsWork=this.settingsWork.then(async ()=>{
+        if(quality!==this.view.quality){return;}
+        store.putSync('shareQuality',quality);
+        await store.flush();
+      }).catch(()=>{
+        if(quality===this.view.quality){
+          this.view.settingsMessage='未能保存共享画质，下次打开应用时请检查画质档位。';
+          this.publish();
+        }
+      });
+    }
+  }
+  private deferredQualityMessage():string {
+    return this.view.keepPrimary?'已保存所选画质，重新准备主屏后生效。':'已保存所选画质，下次连接时生效。';
+  }
+  private updateQualityOutput():void {
+    if(this.qualityDeadline){
+      const ready=this.view.encodedWidth===this.view.streamWidth&&this.view.encodedHeight===this.view.streamHeight&&this.view.streamWidth>0;
+      if(ready||!this.captureRequested){
+        this.qualityDeadline=0;
+        this.qualityDeferred=false;
+        this.view.qualityMessage='';
+      }else if(!this.qualityDeferred&&Date.now()>=this.qualityDeadline){
+        this.qualityDeferred=true;
+        this.view.qualityMessage=this.deferredQualityMessage();
+      }
+    }else if(this.qualityDeferred&&!this.captureRequested&&!this.view.keepPrimary){
+      this.qualityDeferred=false;
+      this.view.qualityMessage='';
+    }
   }
   setKeepPrimary(enabled:boolean):void {
     if(this.busy||this.starting||this.view.phase==='waiting'){return;}
@@ -101,9 +153,10 @@ class PcHostService {
   private publish():void {
     this.view={
       displays:this.view.displays,selectedDisplay:this.view.selectedDisplay,soundRequested:this.view.soundRequested,
-      audioFrames:this.view.audioFrames,smooth:this.view.smooth,streamWidth:this.view.streamWidth,streamHeight:this.view.streamHeight,
-      keepPrimary:this.view.keepPrimary,encodedWidth:this.view.encodedWidth,encodedHeight:this.view.encodedHeight,
-      inputMessage:this.view.inputMessage,settingsMessage:this.view.settingsMessage,canStart:this.canStart,
+      audioFrames:this.view.audioFrames,quality:this.view.quality,streamWidth:this.view.streamWidth,streamHeight:this.view.streamHeight,
+      keepPrimary:this.view.keepPrimary,encodedWidth:this.view.encodedWidth,encodedHeight:this.view.encodedHeight,encodedFps:this.view.encodedFps,
+      inputMessage:this.view.inputMessage,settingsMessage:this.view.settingsMessage,qualityMessage:this.view.qualityMessage,
+      canStart:this.canStart,canChangeQuality:this.canChangeQuality,
       viewerBusy:session.busy||session.isClosing,phase:this.view.phase,message:this.view.message,
       encoder:this.view.encoder,encoderKnown:this.view.encoderKnown,inputState:this.view.inputState,deviceId:this.view.deviceId,
       code:this.view.code,assistance:this.view.assistance,online:this.view.online,enabled:this.enabled
@@ -123,6 +176,10 @@ class PcHostService {
       if(module.adoptLegacyAccount()<0){throw new Error('account_migration');}
       this.native=module;
       this.store=preferences.getPreferencesSync(context,{name:'uu.pc.host'});
+      const stored=this.store.getSync('shareQuality',-1);
+      const legacyQuality=this.store.getSync('smooth',false)===true?ShareQuality.Smooth:ShareQuality.Original;
+      const quality=typeof stored==='number'?stored:-1;
+      this.view.quality=quality===ShareQuality.High||quality===ShareQuality.Balanced||quality===ShareQuality.Smooth?quality:legacyQuality;
       this.authStop=this.observeHostAccount();
       this.timer=setInterval(()=>this.update(),300);
       await this.refreshDisplays();this.update();
@@ -133,7 +190,7 @@ class PcHostService {
     const state:HostState=module.getState();
     this.view.audioFrames=state.audioFrames||0;this.view.encoder=state.encoderAvailable;this.view.encoderKnown=true;this.view.inputState=state.inputState;
     if(state.inputState!==0){this.view.inputMessage='';}
-    const screen=this.view.displays.find((item:HostDisplay)=>item.id===this.view.selectedDisplay);
+    const screen=this.configuredDisplay;
     this.view.streamWidth=state.serverRunning?(state.streamWidth||screen?.width||0):0;
     this.view.streamHeight=state.serverRunning?(state.streamHeight||screen?.height||0):0;
     this.view.encodedWidth=this.captureRequested&&state.captureState===0?state.encodedWidth||0:0;
@@ -178,7 +235,33 @@ class PcHostService {
         }
       }else{this.view.message='正在控制其他电脑，暂不接受屏幕共享请求';}
     }
+    if(this.view.phase==='sharing'&&state.captureState===0){
+      this.sampleEncoderFps(state.frames);
+    }else{
+      this.resetEncoderSample();
+    }
+    this.updateQualityOutput();
     this.publish();
+  }
+  private sampleEncoderFps(frames:number):void {
+    const now=Date.now();
+    if(this.encoderSampleTime===0||now<this.encoderSampleTime||frames<this.encoderSampleFrames){
+      this.resetEncoderSample();
+      this.encoderSampleTime=now;
+      this.encoderSampleFrames=frames;
+      return;
+    }
+    const elapsed=now-this.encoderSampleTime;
+    if(elapsed>=2000){
+      this.view.encodedFps=Math.round((frames-this.encoderSampleFrames)*1000/elapsed);
+      this.encoderSampleTime=now;
+      this.encoderSampleFrames=frames;
+    }
+  }
+  private resetEncoderSample():void {
+    this.encoderSampleTime=0;
+    this.encoderSampleFrames=0;
+    this.view.encodedFps=undefined;
   }
   private releaseCapture(module:HostNative):void {
     this.captureRequested=false;
@@ -221,11 +304,15 @@ class PcHostService {
     }
     const screen=this.view.displays.find((item:HostDisplay)=>item.id===id);
     if(!screen){this.view.message='请先选择当前可用的屏幕。';this.publish();return;}
-    const configured=module.configureDisplay(screen.width,screen.height,screen.id,this.view.smooth);
+    const configured=module.configureDisplay(screen.width,screen.height,screen.id,this.view.quality);
     if(configured!==0||module.startHost()!==0){
-      await this.fail(configured===-2?'当前编码器不支持流畅档，请选择原画后重试。':'被控服务启动失败，请重试。');
+      await this.fail(configured===-2?'当前编码器不支持'+shareQualityLabel(this.view.quality)+'档，请换一档后重试。':'被控服务启动失败，请重试。');
       return;
     }
+    this.configuredDisplay=screen;
+    this.qualityDeadline=0;
+    this.qualityDeferred=false;
+    this.view.qualityMessage='';
     this.view.phase='waiting';this.view.message='正在连接 UU 服务…';this.view.audioFrames=0;
     if(primary){
       this.captureRequested=true;
@@ -283,8 +370,13 @@ class PcHostService {
       this.view.audioFrames=0;
       this.view.streamWidth=0;
       this.view.streamHeight=0;
+      this.configuredDisplay=undefined;
+      this.qualityDeadline=0;
+      this.qualityDeferred=false;
+      this.view.qualityMessage='';
       this.view.encodedWidth=0;
       this.view.encodedHeight=0;
+      this.resetEncoderSample();
       this.view.keepPrimary=false;
       const pending=Promise.resolve().then(()=>this.finishStop(module)).catch(()=>this.stopFailed('停止共享遇到问题，请重试。'));
       this.stopWork=pending;

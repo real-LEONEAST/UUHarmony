@@ -25,7 +25,7 @@ const mouse = [{ action: 'mouse_press', button: 1 }];
 
 function setup(bridgeReply = () => undefined, overrides = {}) {
   let now = 10000;
-  const calls = [];
+  const calls = []; const dispatch = async (raw) => { const command = JSON.parse(raw); calls.push(command); const reply = bridgeReply(command); if (reply) return JSON.stringify(reply); return command.op === 'select_device' ? '{"selectionValid":true,"harmonyHost":true}' : '{}'; };
   const view = { loggedIn: true, wallpaperAccountKey: 'account', devices: [] };
   const { session, DesktopPage, offerAvcRetry, RemotePreferences, diag } = vm.runInNewContext(code, {
     Date: class extends Date { static now() { return now; } },
@@ -36,10 +36,11 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
     videoStatus: () => '{"reusable":true}',
     hilog: { info() {}, warn() {}, error() {} },
     center: { updateConnection() {}, reset() {} },
-    client: { view, refreshDevices: async () => true },
+    client: { view, activeSlot: () => 0, refreshDevices: async () => true },
     detached: { hasPane: () => false },
     pcHost: { supported: false },
     webSocket: overrides.webSocket,
+    async invokeNative(raw) { return await (overrides.invoke || dispatch)(raw); },
     async invoke(raw) {
       const command = JSON.parse(raw);
       calls.push(command);
@@ -104,6 +105,22 @@ test('single-window FPS backfill uses the first rendered size and does not resen
     await session.chain;
     assert.deepEqual(calls.filter(command => command.op === 'peer_setting').map(command => command.event.value), expected);
   }
+});
+
+test('a remembered H.264 fallback is applied per device on the next join', async () => {
+  const values = new Map();
+  const { session, RemotePreferences } = setup(() => undefined, { preferences: { getPreferencesSync: () => ({
+    getSync: (name, fallback) => values.get(name) ?? fallback,
+    putSync: (name, value) => values.set(name, value),
+    async flush() {},
+  }) } });
+  session.setVideoPreferences(new RemotePreferences({}));
+  await session.videoPreferences.saveDeviceCodec(key, 1);
+  assert.equal(session.videoPreferences.loadDeviceCodec(key), 1);
+  assert.equal(session.videoPreferences.loadDeviceCodec(otherKey), 0);
+  Object.assign(session, { busy: false, selected: key, closing: false, prepareVideo: async () => true, cancel: async () => {} });
+  await session.joinConfirmed(key);
+  assert.equal(session.decoderPreference(), 1);
 });
 
 test('a working room survives foreground changes and background input is blocked', async () => {
@@ -613,4 +630,91 @@ test('socket diagnostics record a normal 101 handshake without private payloads'
   assert.equal(report.includes('event=failure'), false);
   assert.equal(report.includes('synthetic.invalid'), false);
   assert.equal(report.includes('synthetic-token'), false);
+});
+
+test('H.265 fallback is offered for every first-frame or decode failure reason', () => {
+  const { offerAvcRetry } = setup();
+  for (const reason of ['remote_hevc_unsupported', 'media/unsupported_codec', 'no_sdp_answer',
+    'video/waiting_parameter_sets_idr deadline=20s', 'video/no_access_unit', 'video/no_decode_output',
+    'video/no_decoder_input', 'video/no_surface_render', 'video/no_rtp']) {
+    assert.equal(offerAvcRetry(2, reason), true, reason);
+  }
+  assert.equal(offerAvcRetry(2, 'peer_failed'), false);
+  assert.equal(offerAvcRetry(2, 'signal_timeout'), false);
+  assert.equal(offerAvcRetry(1, 'video/no_rtp'), false);
+  assert.equal(offerAvcRetry(1, 'media/unsupported_codec'), false);
+});
+
+test('H.265 first-frame wait shortens to 9s and only applies before the first fallback', () => {
+  const { session, advanceTime } = setup();
+  Object.assign(session, { roomCodec: 2, videoCodecPreference: 0, firstFrame: false,
+    answerAt: 10000, controlOpenedAt: 0, codecFallbackAttempted: false });
+  advanceTime(9000);
+  assert.equal(session.hevcFallbackTimedOut(), false);
+  advanceTime(1);
+  assert.equal(session.hevcFallbackTimedOut(), true);
+  session.firstFrame = true;
+  assert.equal(session.hevcFallbackTimedOut(), false);
+  Object.assign(session, { firstFrame: false, codecFallbackAttempted: true });
+  assert.equal(session.hevcFallbackTimedOut(), false);
+  Object.assign(session, { codecFallbackAttempted: false, videoCodecPreference: 1 });
+  assert.equal(session.hevcFallbackTimedOut(), false);
+  Object.assign(session, { videoCodecPreference: 0, answerAt: 0, controlOpenedAt: 10000 });
+  advanceTime(1);
+  assert.equal(session.hevcFallbackTimedOut(), true);
+});
+
+test('an H.265 decode failure starts exactly one automatic H.264 reconnect', async () => {
+  const { session } = setup(() => undefined, { hardStopVideo() {}, stopVideo() {} });
+  let joined;
+  session.joinConfirmed = async (deviceKey, retryH264) => { joined = { deviceKey, retryH264 }; };
+  Object.assign(session, { roomCodec: 2, videoCodecPreference: 0, deviceName: 'Test desktop',
+    codecFallbackAttempted: false });
+  assert.equal(await session.retryUnsupportedHevc(session.epoch, 'video/no_decode_output'), true);
+  assert.deepEqual(joined, { deviceKey: key, retryH264: true });
+  assert.equal(session.decoderPreference(), 1);
+  const repeated = await session.retryUnsupportedHevc(session.epoch, 'video/no_decode_output');
+  assert.equal(repeated, false);
+});
+
+test('a multi-window H.265 failure still falls back when the window is not focused', async () => {
+  const { session } = setup(() => undefined, { hardStopVideo() {}, stopVideo() {} });
+  let joined;
+  session.joinConfirmed = async (deviceKey, retryH264) => { joined = { deviceKey, retryH264 }; };
+  Object.assign(session, { roomCodec: 2, videoCodecPreference: 0, windowActive: false,
+    multi: { seal() {}, async dispose() {} }, multiRequested: true, codecFallbackAttempted: false });
+  assert.equal(await session.retryUnsupportedHevc(session.epoch, 'video/no_access_unit'), true);
+  assert.deepEqual(joined, { deviceKey: key, retryH264: true });
+});
+
+test('switching back to H.265-first clears remembered H.264 fallbacks and keeps other preferences', async () => {
+  const values = new Map([[`codec_${key}`, 1], [`codec_${otherKey}`, 1], [`fps_${key}`, 60]]);
+  const { session, RemotePreferences } = setup(() => undefined, { preferences: { getPreferencesSync: () => ({
+    getSync: (name, fallback) => values.get(name) ?? fallback,
+    putSync: (name, value) => values.set(name, value),
+    deleteSync: name => values.delete(name),
+    getAllSync: () => Object.fromEntries(values),
+    async flush() {},
+  }) } });
+  session.setVideoPreferences(new RemotePreferences({}));
+  Object.assign(session, { busy: false, closing: false, selected: key, deviceCodecOverride: 1 });
+  session.setVideoCodecPreference(1);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(values.get(`codec_${key}`), 1, 'H.264 choice is remembered for the selected device');
+  session.setVideoCodecPreference(0);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(values.has(`codec_${key}`), false);
+  assert.equal(values.has(`codec_${otherKey}`), false);
+  assert.equal(values.get(`fps_${key}`), 60);
+  assert.equal(session.deviceCodecOverride, -1);
+});
+
+test('PcTitleLayout removes the 360vp cap and lets monitor tabs fill available width', () => {
+  const layoutCode = stripTypeScriptTypes(arkCode('PcTitleLayout.ts') + '\n({ pcTitleLayout });');
+  const { pcTitleLayout } = vm.runInNewContext(layoutCode, {});
+  const wide = pcTitleLayout(1280, 120);
+  assert.ok(wide.tabsWidth > 700, `expected wide tabsWidth > 700, got ${wide.tabsWidth}`);
+  const narrow = pcTitleLayout(680, 120);
+  assert.ok(narrow.tabsWidth > 150, `expected narrow tabsWidth > 150, got ${narrow.tabsWidth}`);
+  assert.ok(wide.tabsWidth > narrow.tabsWidth);
 });

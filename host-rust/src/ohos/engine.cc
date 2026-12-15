@@ -1,5 +1,6 @@
 // HarmonyOS screen -> encoder surface; event injection uses local system consent.
 #include <multimedia/player_framework/native_avscreen_capture.h>
+#include <multimedia/player_framework/native_avcapability.h>
 #include <multimedia/player_framework/native_avcodec_videoencoder.h>
 #include <multimedia/player_framework/native_avformat.h>
 #include <multimedia/player_framework/native_avbuffer.h>
@@ -9,6 +10,7 @@
 #include <hilog/log.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -51,7 +53,7 @@ constexpr unsigned long kFunctionFirst = 0xffbe;
 constexpr unsigned long kFunctionLast = 0xffc9;
 constexpr unsigned long kKeypadDigitFirst = 0xffb0;
 constexpr unsigned long kKeypadDigitLast = 0xffb9;
-constexpr size_t kMaxFrames = 4;
+constexpr size_t kMaxFrames = 8;
 constexpr size_t kMaxFrameBytes = 8 * 1024 * 1024;
 constexpr int kWheelUpButton = 4;
 constexpr int kWheelDownButton = 5;
@@ -69,14 +71,28 @@ std::mutex input_mutex;
 OH_AVCodec* encoder = nullptr;
 OH_AVScreenCapture* capture = nullptr;
 OHNativeWindow* surface = nullptr;
+struct VideoProfile {
+  int width;
+  int height;
+  int fps_limit;
+};
+VideoProfile encoder_profile{};
+VideoProfile capture_profile{};
+int viewer_fps = 30;
 std::deque<std::vector<uint8_t>> frames;
 std::vector<uint8_t> codec_data;
+uint64_t codec_data_size = 0;
 bool needs_idr = true;
 std::atomic<bool> accept_input{false};
+std::atomic<bool> media_stopping{false};
+std::atomic<bool> idr_requested_by_overflow{false};
+std::atomic<int64_t> last_overflow_idr_ms{0};
 std::atomic<int> capture_state{-1};
 std::atomic<int> media_error{0};
+std::atomic<uint32_t> capture_fps_limit{0};
 std::atomic<uint64_t> frame_count{0};
 std::atomic<uint64_t> output_size{0};
+std::atomic<uint64_t> encoded_size{0};
 std::string message;
 std::vector<uint8_t> qr;
 int qr_edge = 0;
@@ -92,20 +108,40 @@ std::set<int> held_keys;
 std::set<int> held_buttons;
 
 void OnError(OH_AVCodec*, int32_t code, void*) { media_error.store(code ? code : -1); }
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 void ObserveFormat(OH_AVFormat* format) {
   int32_t width = 0;
   int32_t height = 0;
-  if (!format || !OH_AVFormat_GetIntValue(format, OH_MD_KEY_WIDTH, &width) ||
-      !OH_AVFormat_GetIntValue(format, OH_MD_KEY_HEIGHT, &height) ||
-      width <= 0 || height <= 0 || width > 8192 || height > 8192) return;
+  if (!format) return;
+  if (!OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_WIDTH, &width) ||
+      !OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_HEIGHT, &height) ||
+      width <= 0 || height <= 0) {
+    if (!OH_AVFormat_GetIntValue(format, OH_MD_KEY_WIDTH, &width) ||
+        !OH_AVFormat_GetIntValue(format, OH_MD_KEY_HEIGHT, &height)) return;
+  }
+  if (width <= 0 || height <= 0 || width > 8192 || height > 8192) return;
   const uint64_t size = (static_cast<uint64_t>(width) << 32) | static_cast<uint32_t>(height);
-  if (output_size.exchange(size) != size) {
+  std::lock_guard<std::mutex> lock(frame_mutex);
+  const uint64_t previous = output_size.exchange(size);
+  if (previous != size) {
+    if (previous == 0 && codec_data_size == 0) codec_data_size = size;
+    if (previous != 0) { frames.clear(); needs_idr = true; }
     OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "UUHarmony", "AVC output size=%{public}dx%{public}d", width, height);
   }
 }
-void OnFormat(OH_AVCodec*, OH_AVFormat* format, void*) { ObserveFormat(format); }
+void OnFormat(OH_AVCodec*, OH_AVFormat* format, void*) {
+  if (media_stopping.load(std::memory_order_acquire)) return;
+  ObserveFormat(format);
+}
 void OnInput(OH_AVCodec*, uint32_t, OH_AVBuffer*, void*) {}
 void OnOutput(OH_AVCodec* codec, uint32_t index, OH_AVBuffer* buffer, void*) {
+  if (media_stopping.load(std::memory_order_acquire)) {
+    OH_VideoEncoder_FreeOutputBuffer(codec, index);
+    return;
+  }
   if (output_size.load() == 0 && frame_count.load() < 3) {
     OH_AVFormat* format = OH_VideoEncoder_GetOutputDescription(codec);
     if (format) {
@@ -121,14 +157,24 @@ void OnOutput(OH_AVCodec* codec, uint32_t index, OH_AVBuffer* buffer, void*) {
     std::lock_guard<std::mutex> lock(frame_mutex);
     if (attr.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA) {
       codec_data.assign(data + attr.offset, data + attr.offset + attr.size);
+      codec_data_size = output_size.load();
     } else {
       const bool idr = attr.flags & AVCODEC_BUFFER_FLAGS_SYNC_FRAME;
-      if (frames.size() >= kMaxFrames) { frames.clear(); needs_idr = true; }
+      if (frames.size() >= kMaxFrames) {
+        frames.clear();
+        needs_idr = true;
+        // Dropped P frames leave the viewer undecodable until a new keyframe.
+        idr_requested_by_overflow.store(true, std::memory_order_release);
+      }
       if (!needs_idr || idr) {
         std::vector<uint8_t> bytes;
-        if (idr) { bytes = codec_data; needs_idr = false; }
+        if (idr) {
+          if (codec_data_size == output_size.load()) bytes = codec_data;
+          needs_idr = false;
+        }
         bytes.insert(bytes.end(), data + attr.offset, data + attr.offset + attr.size);
         frames.push_back(std::move(bytes));
+        if (idr) encoded_size.store(output_size.load());
         const uint64_t count = frame_count.fetch_add(1) + 1;
         if (count <= 3) {
           OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "UUHarmony", "Encoded frame=%{public}llu bytes=%{public}d keyframe=%{public}d",
@@ -140,6 +186,7 @@ void OnOutput(OH_AVCodec* codec, uint32_t index, OH_AVBuffer* buffer, void*) {
   OH_VideoEncoder_FreeOutputBuffer(codec, index);
 }
 void OnState(OH_AVScreenCapture* session, OH_AVScreenCaptureStateCode state, void*) {
+  if (media_stopping.load(std::memory_order_acquire)) return;
   if (state == OH_SCREEN_CAPTURE_STATE_STARTED) {
     const int code = OH_AVScreenCapture_SetMaxVideoFrameRate(session, requested_fps.load());
     if (code != 0) media_error.store(code);
@@ -148,24 +195,71 @@ void OnState(OH_AVScreenCapture* session, OH_AVScreenCaptureStateCode state, voi
   accept_input.store(state == OH_SCREEN_CAPTURE_STATE_STARTED);
   OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "UUHarmony", "Capture state=%{public}d", static_cast<int>(state));
 }
-void OnCaptureError(OH_AVScreenCapture*, int32_t code, void*) { media_error.store(code ? code : -1); }
+void OnCaptureError(OH_AVScreenCapture*, int32_t code, void*) {
+  if (media_stopping.load(std::memory_order_acquire)) return;
+  media_error.store(code ? code : -1);
+}
 void OnCaptureData(OH_AVScreenCapture*, OH_AVBuffer* buffer, OH_AVScreenCaptureBufferType type, int64_t, void*) {
+ if(media_stopping.load(std::memory_order_acquire))return;
  if(type!=OH_SCREEN_CAPTURE_BUFFERTYPE_AUDIO_INNER||!buffer)return;
  OH_AVCodecBufferAttr attr{};
  if(OH_AVBuffer_GetBufferAttr(buffer,&attr)!=AV_ERR_OK||attr.offset<0||attr.size<=0||static_cast<int64_t>(attr.offset)+attr.size>OH_AVBuffer_GetCapacity(buffer))return;
  const auto* data=OH_AVBuffer_GetAddr(buffer);if(data)uu_host_audio_pcm(data+attr.offset,static_cast<size_t>(attr.size));
 }
+void StopEncoder() {
+  media_stopping.store(true, std::memory_order_release);
+  accept_input.store(false);
+  if (encoder) { OH_VideoEncoder_Stop(encoder); OH_VideoEncoder_Destroy(encoder); encoder = nullptr; }
+  if (surface) { OH_NativeWindow_DestroyNativeWindow(surface); surface = nullptr; }
+  encoder_profile = {};
+}
 void StopMedia() {
+  media_stopping.store(true, std::memory_order_release);
   accept_input.store(false);
   if (capture) { OH_AVScreenCapture_StopScreenCapture(capture); OH_AVScreenCapture_Release(capture); capture = nullptr; }
   uu_host_audio_prepare(false);
-  if (encoder) { OH_VideoEncoder_Stop(encoder); OH_VideoEncoder_Destroy(encoder); encoder = nullptr; }
-  if (surface) { OH_NativeWindow_DestroyNativeWindow(surface); surface = nullptr; }
+  StopEncoder();
+  capture_profile = {};
   std::lock_guard<std::mutex> lock(frame_mutex);
-  frames.clear(); codec_data.clear(); needs_idr = true;
+  frames.clear(); codec_data.clear(); codec_data_size = 0; needs_idr = true;
   frame_count.store(0);
   output_size.store(0);
+  encoded_size.store(0);
+  capture_fps_limit.store(0);
+  idr_requested_by_overflow.store(false, std::memory_order_release);
   capture_state.store(-1);
+}
+int StartEncoder(const VideoProfile& profile) {
+  encoder = OH_VideoEncoder_CreateByMime("video/avc");
+  if (!encoder) return -1;
+  OH_AVCodecCallback callbacks{OnError, OnFormat, OnInput, OnOutput};
+  int code = OH_VideoEncoder_RegisterCallback(encoder, callbacks, nullptr);
+  OH_AVFormat* format = OH_AVFormat_Create();
+  if (!format) return -1;
+  OH_AVFormat_SetIntValue(format, OH_MD_KEY_WIDTH, profile.width);
+  OH_AVFormat_SetIntValue(format, OH_MD_KEY_HEIGHT, profile.height);
+  OH_AVFormat_SetDoubleValue(format, OH_MD_KEY_FRAME_RATE, profile.fps_limit);
+  OH_AVFormat_SetLongValue(format, OH_MD_KEY_BITRATE, 8000000);
+  OH_AVFormat_SetIntValue(format, OH_MD_KEY_VIDEO_ENCODE_BITRATE_MODE, BITRATE_MODE_CBR);
+  OH_AVFormat_SetIntValue(format, OH_MD_KEY_PIXEL_FORMAT, AV_PIXEL_FORMAT_SURFACE_FORMAT);
+  OH_AVFormat_SetIntValue(format, OH_MD_KEY_I_FRAME_INTERVAL, 1000);
+  OH_AVFormat_SetIntValue(format, OH_MD_KEY_PROFILE, AVC_PROFILE_BASELINE);
+  OH_AVFormat_SetIntValue(format, OH_MD_KEY_VIDEO_ENCODER_ENABLE_B_FRAME, 0);
+  if (code == AV_ERR_OK) code = OH_VideoEncoder_Configure(encoder, format);
+  OH_AVFormat_Destroy(format);
+  if (code == AV_ERR_OK) code = OH_VideoEncoder_GetSurface(encoder, &surface);
+  if (code == AV_ERR_OK) code = OH_VideoEncoder_Prepare(encoder);
+  if (code == AV_ERR_OK) code = OH_VideoEncoder_Start(encoder);
+  if (code == AV_ERR_OK) encoder_profile = profile;
+  return code;
+}
+void RequestEncoderIdr() {
+  if (!encoder) return;
+  OH_AVFormat* format = OH_AVFormat_Create();
+  if (!format) return;
+  OH_AVFormat_SetIntValue(format, OH_MD_KEY_REQUEST_I_FRAME, 1);
+  OH_VideoEncoder_SetParameter(encoder, format);
+  OH_AVFormat_Destroy(format);
 }
 int KeyCode(unsigned long symbol) {
   if (symbol >= 'a' && symbol <= 'z') return KEYCODE_A + symbol - 'a';
@@ -274,31 +368,33 @@ int MoveMouseLocked(int x, int y) {
 using namespace steamsir::ohos;
 
 extern "C" int uu_media_start_options_for_pc(int width, int height, bool sound, int fps_limit,
-                                             bool show_cursor, bool primary) {
+                                             bool show_cursor, bool primary, int max_width, int max_height) {
   std::lock_guard<std::mutex> lock(api_mutex);
-  StopMedia(); media_error.store(0); frame_count.store(0); output_size.store(0); requested_fps.store(30);
-  if(uu_host_audio_prepare(sound)!=0)return -1;
-  encoder = OH_VideoEncoder_CreateByMime("video/avc");
-  if (!encoder) { StopMedia(); return -1; }
-  OH_AVCodecCallback callbacks{OnError, OnFormat, OnInput, OnOutput};
-  int code = OH_VideoEncoder_RegisterCallback(encoder, callbacks, nullptr);
-  OH_AVFormat* format = OH_AVFormat_Create();
-  if (!format) { StopMedia(); return -1; }
-  OH_AVFormat_SetIntValue(format, OH_MD_KEY_WIDTH, width);
-  OH_AVFormat_SetIntValue(format, OH_MD_KEY_HEIGHT, height);
-  OH_AVFormat_SetDoubleValue(format, OH_MD_KEY_FRAME_RATE, fps_limit);
-  OH_AVFormat_SetLongValue(format, OH_MD_KEY_BITRATE, 8000000);
-  OH_AVFormat_SetIntValue(format, OH_MD_KEY_VIDEO_ENCODE_BITRATE_MODE, BITRATE_MODE_CBR);
-  OH_AVFormat_SetIntValue(format, OH_MD_KEY_PIXEL_FORMAT, AV_PIXEL_FORMAT_SURFACE_FORMAT);
-  OH_AVFormat_SetIntValue(format, OH_MD_KEY_I_FRAME_INTERVAL, 1000);
-  OH_AVFormat_SetIntValue(format, OH_MD_KEY_PROFILE, AVC_PROFILE_BASELINE);
-  OH_AVFormat_SetIntValue(format, OH_MD_KEY_VIDEO_ENCODER_ENABLE_B_FRAME, 0);
-  if (code == AV_ERR_OK) code = OH_VideoEncoder_Configure(encoder, format);
-  OH_AVFormat_Destroy(format);
-  if (code == AV_ERR_OK) code = OH_VideoEncoder_GetSurface(encoder, &surface);
-  if (code == AV_ERR_OK) code = OH_VideoEncoder_Prepare(encoder);
-  if (code == AV_ERR_OK) code = OH_VideoEncoder_Start(encoder);
+  StopMedia();
+  media_stopping.store(false, std::memory_order_release);
+  media_error.store(0);
+  frame_count.store(0);
+  output_size.store(0);
+  encoded_size.store(0);
+  idr_requested_by_overflow.store(false, std::memory_order_release);
+  last_overflow_idr_ms.store(0);
+  viewer_fps = 30;
+  requested_fps.store(30);
+  const VideoProfile initial{width, height, fps_limit};
+  int code = -1;
+  // Surface input can change size up to the dimensions configured on the encoder.
+  // Keep the exact-profile startup for encoders that cannot accept the full display.
+  if (max_width >= width && max_height >= height && max_width <= 8192 && max_height <= 8192 &&
+      (max_width > width || max_height > height || fps_limit < 60)) {
+    auto* capability = OH_AVCodec_GetCapability("video/avc", true);
+    if (capability && OH_AVCapability_AreVideoSizeAndFrameRateSupported(capability, max_width, max_height, 60)) {
+      code = StartEncoder({max_width, max_height, 60});
+      if (code != AV_ERR_OK) { StopMedia(); media_error.store(0); media_stopping.store(false, std::memory_order_release); }
+    }
+  }
+  if (code != AV_ERR_OK) code = StartEncoder(initial);
   if (code != AV_ERR_OK) { StopMedia(); return code; }
+  if (uu_host_audio_prepare(sound) != 0) { StopMedia(); return -1; }
   capture = OH_AVScreenCapture_Create();
   if (!capture) { StopMedia(); return -1; }
   OH_AVScreenCaptureConfig config{};
@@ -314,25 +410,78 @@ extern "C" int uu_media_start_options_for_pc(int width, int height, bool sound, 
   if (code == 0 && sound) code = OH_AVScreenCapture_SetDataCallback(capture, OnCaptureData, nullptr);
   if (code == 0) code = OH_AVScreenCapture_SetMicrophoneEnabled(capture, false);
   if (code == 0) code = OH_AVScreenCapture_Init(capture, config);
+  if (code == 0 && !primary) {
+    // PcShare supplies the display ID. The system still enforces recording consent.
+    int picker_code = -1;
+    auto* strategy = OH_AVScreenCapture_CreateCaptureStrategy();
+    if (strategy) {
+      picker_code = OH_AVScreenCapture_StrategyForPickerPopUp(strategy, false);
+      if (picker_code == 0) picker_code = OH_AVScreenCapture_SetCaptureStrategy(capture, strategy);
+      OH_AVScreenCapture_ReleaseCaptureStrategy(strategy);
+    }
+    if (picker_code != 0) {
+      OH_LOG_Print(LOG_APP, LOG_WARN, 0xFF00, "UUHarmony", "Capture picker strategy unavailable: %{public}d", picker_code);
+    }
+  }
   if (code == 0) code = OH_AVScreenCapture_ShowCursor(capture, show_cursor);
+  capture_profile = initial;
+  capture_fps_limit.store(initial.fps_limit);
   if (code == 0) code = OH_AVScreenCapture_StartScreenCaptureWithSurface(capture, surface);
   if (code != 0) StopMedia();
   return code;
 }
 extern "C" int uu_media_start_options(int width, int height, bool sound) {
-  return uu_media_start_options_for_pc(width, height, sound, 60, true, false);
+  return uu_media_start_options_for_pc(width, height, sound, 60, true, false, width, height);
 }
 extern "C" int uu_media_start(int width,int height){return uu_media_start_options(width,height,false);}
 extern "C" void uu_media_stop() { std::lock_guard<std::mutex> lock(api_mutex); StopMedia(); }
 extern "C" int uu_media_state() { return media_error.load() ? -2 : capture_state.load(); }
 extern "C" uint64_t uu_media_frame_count() { return frame_count.load(); }
-extern "C" uint64_t uu_media_output_size() { return frame_count.load() ? output_size.load() : 0; }
+extern "C" uint64_t uu_media_output_size() { return encoded_size.load(); }
+extern "C" uint32_t uu_media_capture_fps_limit() {
+  return uu_media_state() == OH_SCREEN_CAPTURE_STATE_STARTED ? capture_fps_limit.load() : 0;
+}
+extern "C" int uu_media_update_profile(int width, int height, int fps_limit) {
+  std::lock_guard<std::mutex> lock(api_mutex);
+  if (!capture || capture_state.load() != OH_SCREEN_CAPTURE_STATE_STARTED) return 1;
+  if (!encoder || media_error.load() || width < 1 || height < 1 || fps_limit < 30 ||
+      width > encoder_profile.width || height > encoder_profile.height || fps_limit > encoder_profile.fps_limit) return -2;
+
+  const int previous_fps = requested_fps.load();
+  const int fps = std::min(viewer_fps, fps_limit);
+  if (fps != previous_fps && OH_AVScreenCapture_SetMaxVideoFrameRate(capture, fps) != 0) return -2;
+
+  const uint64_t expected_size = (static_cast<uint64_t>(width) << 32) | static_cast<uint32_t>(height);
+  const uint64_t actual_size = output_size.load();
+  const bool resize = width != capture_profile.width || height != capture_profile.height ||
+                      (actual_size != 0 && actual_size != expected_size);
+  if (resize) {
+    const int code = OH_AVScreenCapture_ResizeCanvas(capture, width, height);
+    if (code != 0) {
+      if (fps != previous_fps) OH_AVScreenCapture_SetMaxVideoFrameRate(capture, previous_fps);
+      OH_LOG_Print(LOG_APP, LOG_WARN, 0xFF00, "UUHarmony", "Capture resize rejected: %{public}dx%{public}d result=%{public}d",
+                   width, height, code);
+      return -2;
+    }
+  }
+
+  capture_profile = {width, height, fps_limit};
+  capture_fps_limit.store(fps_limit);
+  requested_fps.store(fps);
+  if (resize) {
+    { std::lock_guard<std::mutex> guard(frame_mutex); frames.clear(); needs_idr = true; }
+    RequestEncoderIdr();
+  }
+  return 0;
+}
 extern "C" int uu_video_config(uint32_t fps, uint32_t kbps) {
   std::lock_guard<std::mutex> lock(api_mutex);
   if (!encoder || capture_state.load() != OH_SCREEN_CAPTURE_STATE_STARTED || fps < 1 || fps > 60) return -1;
-  const int capture_code = OH_AVScreenCapture_SetMaxVideoFrameRate(capture, static_cast<int32_t>(fps));
+  const int effective_fps = std::min(static_cast<int>(fps), capture_profile.fps_limit);
+  const int capture_code = OH_AVScreenCapture_SetMaxVideoFrameRate(capture, effective_fps);
   if (capture_code != 0) return capture_code;
-  requested_fps.store(static_cast<int>(fps));
+  viewer_fps = static_cast<int>(fps);
+  requested_fps.store(effective_fps);
   OH_AVFormat* format = OH_AVFormat_Create();
   if (!format) return -1;
   OH_AVFormat_SetLongValue(format, OH_MD_KEY_BITRATE, static_cast<int64_t>(std::clamp(kbps, 500u, 30000u)) * 1000);
@@ -345,13 +494,21 @@ extern "C" int uu_video_config(uint32_t fps, uint32_t kbps) {
 extern "C" void uu_video_request_idr() {
   std::lock_guard<std::mutex> lock(api_mutex);
   if (!encoder) return;
-  OH_AVFormat* format = OH_AVFormat_Create();
-  if (!format) return;
-  OH_AVFormat_SetIntValue(format, OH_MD_KEY_REQUEST_I_FRAME, 1);
-  OH_VideoEncoder_SetParameter(encoder, format); OH_AVFormat_Destroy(format);
+  RequestEncoderIdr();
 }
 extern "C" int uu_video_poll(uint8_t* data, size_t capacity) {
   if (media_error.load()) return -2;
+  // A dropped overflow queue needs a fresh keyframe to become decodable again.
+  // This path never runs on the encoder callback thread.
+  if (idr_requested_by_overflow.load(std::memory_order_acquire) &&
+      NowMs() - last_overflow_idr_ms.load(std::memory_order_relaxed) >= 300) {
+    std::lock_guard<std::mutex> lock(api_mutex);
+    if (encoder && !media_stopping.load(std::memory_order_acquire)) {
+      idr_requested_by_overflow.store(false, std::memory_order_release);
+      last_overflow_idr_ms.store(NowMs(), std::memory_order_relaxed);
+      RequestEncoderIdr();
+    }
+  }
   if (capture_state.load() != OH_SCREEN_CAPTURE_STATE_STARTED) return -1;
   std::lock_guard<std::mutex> lock(frame_mutex);
   if (frames.empty()) return 0;

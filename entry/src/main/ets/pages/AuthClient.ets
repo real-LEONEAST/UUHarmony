@@ -10,11 +10,11 @@ import { LocalDeviceProfile } from './LocalDeviceProfile';
 import { validatedLocalName } from './LocalNameModel';
 import { ClientVersionOverride, emptyClientVersionOverride, loadClientVersionOverride } from './ClientVersionOverride';
 import { diag } from './ConnectionDiagnostics';
-export interface AuthView { registeredIdentity?:boolean; manualNameStatus?:string; deviceRemovalStatus?:string; nameSyncStatus?:string; deviceMigration?:string; migrationDiagnostic?:string; migrationValidation?:string; migrationReadback?:number; migrationHttp?:number; migrationApi?:number; wallpaperAccountKey?:string; state: string; clientVersionStatus?:string; message: string; loggedIn: boolean; accountLabel: string; qr: string; devices: DeviceRow[]; devicesUpdatedAtMs: number; devicesRefreshFailed: boolean; devicesIncomplete: number; refreshes: number; httpStatus: number; apiCode: number; pending: boolean; suspended: boolean; canResume: boolean; qrExpiresAtMs: number; qrPersistence: string; qrExportAllowed: boolean; smsSupported: boolean; authMode: string; smsState: string; smsMessage: string; smsRetryAfterSec: number; smsCodeExpiresInSec: number; smsMaskedPhone: string; sameDeviceDeepLinkSupported: boolean; }
+export interface AuthView { registeredIdentity?:boolean; manualNameStatus?:string; deviceRemovalStatus?:string; nameSyncStatus?:string; deviceMigration?:string; migrationDiagnostic?:string; migrationValidation?:string; migrationReadback?:number; migrationHttp?:number; migrationApi?:number; wallpaperAccountKey?:string; accountIdentity?:string; state: string; clientVersionStatus?:string; message: string; loggedIn: boolean; accountLabel: string; qr: string; devices: DeviceRow[]; devicesUpdatedAtMs: number; devicesRefreshFailed: boolean; devicesIncomplete: number; refreshes: number; httpStatus: number; apiCode: number; pending: boolean; suspended: boolean; canResume: boolean; qrExpiresAtMs: number; qrPersistence: string; qrExportAllowed: boolean; smsSupported: boolean; authMode: string; smsState: string; smsMessage: string; smsRetryAfterSec: number; smsCodeExpiresInSec: number; smsMaskedPhone: string; sameDeviceDeepLinkSupported: boolean; }
 interface WireRequest { id: number; kind: string; url: string; method: string; headers: Record<string, string>; body: string; timeoutMs: number; }
 interface Envelope { view: AuthView; request: WireRequest | null; qrExport?: string; }
 interface Command { op: string; owner?:string; id?: number; httpStatus?: number; body?: string; timeout?: boolean; confirmed?: boolean; name?:string; deviceKey?:string; participantToken?:string; deviceProfile?:LocalDeviceProfile; phone?:string; code?:string; clientVersion?:string; clientVersionCode?:string; }
-export function emptyView(): AuthView { return { state: 'starting', message: '初始化系统安全存储…', loggedIn: false, accountLabel: '', qr: '', devices: [], devicesUpdatedAtMs: 0, devicesRefreshFailed: false, devicesIncomplete: 0, refreshes: 0, httpStatus: 0, apiCode: 0, pending: false, suspended: false, canResume: false, qrExpiresAtMs: 0, qrPersistence: 'none', qrExportAllowed: false, smsSupported: false, authMode: 'qr', smsState: 'off', smsMessage: '', smsRetryAfterSec: 0, smsCodeExpiresInSec: 0, smsMaskedPhone: '', sameDeviceDeepLinkSupported: false }; }
+export function emptyView(): AuthView { return { state: 'starting', message: '初始化系统安全存储…', loggedIn: false, accountLabel: '', accountIdentity: '', qr: '', devices: [], devicesUpdatedAtMs: 0, devicesRefreshFailed: false, devicesIncomplete: 0, refreshes: 0, httpStatus: 0, apiCode: 0, pending: false, suspended: false, canResume: false, qrExpiresAtMs: 0, qrPersistence: 'none', qrExportAllowed: false, smsSupported: false, authMode: 'qr', smsState: 'off', smsMessage: '', smsRetryAfterSec: 0, smsCodeExpiresInSec: 0, smsMaskedPhone: '', sameDeviceDeepLinkSupported: false }; }
 
 export class AuthClient {
   slot:number=0;
@@ -78,6 +78,7 @@ export class AuthClient {
   private labelTask:http.HttpRequest|undefined=undefined;
   private labelOwner:string='';
   private retryLabelAt:number=0;
+  private labelInFlight:boolean=false;
   private stopLabelLookup():void{
     const task=this.labelTask;
     this.labelTask=undefined;
@@ -90,9 +91,10 @@ export class AuthClient {
     if(owner!==this.labelOwner){
       this.stopLabelLookup();this.labelOwner=owner;this.retryLabelAt=0;
     }
-    if(!owner||!this.foreground||v.pending||v.suspended||v.state!=='signed_in'||v.refreshes<1||
-       (v.accountLabel.length>0&&v.accountLabel!=='UU账号已登录')||this.labelTask||Date.now()<this.retryLabelAt){return;}
-    this.retryLabelAt=Date.now()+300000;
+    if(!owner||!this.foreground||v.pending||v.suspended||
+       (v.accountLabel.length>0&&v.accountLabel!=='UU账号已登录')||this.labelInFlight||this.labelTask||Date.now()<this.retryLabelAt){return;}
+    this.labelInFlight=true;
+    this.retryLabelAt=Date.now()+30000;
     let task:http.HttpRequest|undefined=undefined;
     let request:WireRequest|null=null;
     try{
@@ -113,6 +115,7 @@ export class AuthClient {
     }catch(_){
       // Device refresh and authentication must keep working without a profile.
     }finally{
+      this.labelInFlight=false;
       if(request){request.headers={};}
       if(task&&this.labelTask===task){this.stopLabelLookup();}
     }
@@ -128,6 +131,7 @@ export class AuthClient {
     if(v.migrationDiagnostic&&v.migrationDiagnostic!=='pending'){hilog.info(0x0303,'UUS3C','migration outcome=%{public}s http=%{public}d api=%{public}d',v.migrationDiagnostic,v.migrationHttp||0,v.migrationApi??-1);if(v.migrationValidation){hilog.info(0x0303,'UUS3C','migration validation=%{public}s',v.migrationValidation);}}
     if(v.deviceMigration==='success'||v.deviceMigration==='readback_unconfirmed'||v.deviceMigration==='alias_changed'){const own=v.devices.filter((d:DeviceRow)=>d.current);const raw=own.length===1?own[0].fields['platform']:undefined;hilog.info(0x0303,'UUS3C','migration status=%{public}s native_platform=%{public}d projected_platform=%{public}d',v.deviceMigration,v.migrationReadback??-1,typeof raw==='number'?raw:-1);}
     hilog.info(0x0303, 'UUS3C', 'state=%{public}s logged=%{public}d http=%{public}d api=%{public}d devices=%{public}d refreshes=%{public}d slot=%{public}d', v.state, v.loggedIn ? 1 : 0, v.httpStatus, v.apiCode, v.devices.length, v.refreshes, this.slot);
+    if(v.state==='error'){hilog.error(0x0303,'UUS3C','state_error message=%{public}s slot=%{public}d',v.message||'',this.slot);}
     this.slotChanged(this.slot);
   }
   // Async NAPI workers can run on different threads: serialize auth commands before enqueue.

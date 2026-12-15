@@ -376,7 +376,7 @@ async fn open(c:RTCConfiguration,files_only:bool,catalog_only:bool,lock_only:boo
   control.on_open(Box::new(move || {
    Box::pin(async move {
     if let Some(control) = weak.upgrade() {
-     let echo = bytes::Bytes::from(crate::wire::echo_request(1));
+      let echo = bytes::Bytes::from(crate::wire::echo_request_with_clipboard(1, !lock_only && !terminal_only && !mapping_only));
      if matches!(tokio::time::timeout(Duration::from_secs(5), control.send(&echo)).await, Ok(Ok(_))) {
       st.echo_sent.store(true, Ordering::Release);
      } else if mapping_only {
@@ -404,7 +404,7 @@ async fn open(c:RTCConfiguration,files_only:bool,catalog_only:bool,lock_only:boo
      mapping.observe_echo();
     }
     if let (Some(seq), Some(control)) = (crate::wire::echo_request_seq(data), weak.upgrade()) {
-     let echo = bytes::Bytes::from(crate::wire::echo_response(seq.wrapping_add(1_000_000), seq));
+      let echo = bytes::Bytes::from(crate::wire::echo_response_with_clipboard(seq.wrapping_add(1_000_000), seq, !lock_only && !terminal_only && !mapping_only));
      let _ = tokio::time::timeout(Duration::from_secs(5), control.send(&echo)).await;
     }
     if mapping_only { return; }
@@ -435,7 +435,7 @@ async fn open(c:RTCConfiguration,files_only:bool,catalog_only:bool,lock_only:boo
   if !mapping_only {
   // Stock Windows returns FTP replies and download RPCs on TEXT, while other
   // hosts use FILE/CONTROL. Route all three through the same correlated state.
-  let text=channels[1].clone();let weak_text=Arc::downgrade(&text);let file_channels=channels.iter().map(Arc::downgrade).collect::<Vec<_>>();let st=state.clone();text.on_message(Box::new(move|m|{let weak=weak_text.clone();let st=st.clone();let file_channels=file_channels.clone();Box::pin(async move{if let Some(value)=crate::tablet_wire::support_touch(&m.data){st.touch_support.store(if value{2}else{1},Ordering::Release);}st.files.lock().unwrap().observe_metadata(&m.data);let outgoing=if lock_only||terminal_only{vec![]}else{st.files.lock().unwrap().on_packet(1,&m.data,now_ms()).unwrap_or_default()};let live_channels=file_channels.iter().filter_map(|c|c.upgrade()).collect::<Vec<_>>();if live_channels.len()==5{send_files(&st,&live_channels,outgoing).await;}st.catalog.lock().unwrap().observe(&m.data);st.microphone.lock().unwrap().observe(&m.data);st.center.lock().unwrap().observe(&m.data);st.terminal_privacy.lock().unwrap().observe(&m.data);st.advanced.lock().unwrap().observe(&m.data);if multi_video{let d=st.advanced.lock().unwrap().snapshot();{let mut multi=st.multi.lock().unwrap();multi.observe(&m.data,&d);for(slot,generation,epoch)in multi.lanes(){unsafe{s5_video_slot_begin_epoch(slot,generation,epoch)}}}}let replies=if lock_only||terminal_only{vec![]}else{st.clipboard.lock().unwrap().receive(&m.data)};if let Some(c)=weak.upgrade(){for data in replies{if !matches!(tokio::time::timeout(Duration::from_secs(2),c.send(&bytes::Bytes::from(data))).await,Ok(Ok(_))){break;}}}})}));
+  let text=channels[1].clone();let weak_text=Arc::downgrade(&text);let file_channels=channels.iter().map(Arc::downgrade).collect::<Vec<_>>();let st=state.clone();text.on_message(Box::new(move|m|{let weak=weak_text.clone();let st=st.clone();let file_channels=file_channels.clone();Box::pin(async move{if let Some(value)=crate::tablet_wire::support_touch(&m.data){st.touch_support.store(if value{2}else{1},Ordering::Release);}st.files.lock().unwrap().observe_metadata(&m.data);let outgoing=if lock_only||terminal_only{vec![]}else{st.files.lock().unwrap().on_packet(1,&m.data,now_ms()).unwrap_or_default()};let live_channels=file_channels.iter().filter_map(|c|c.upgrade()).collect::<Vec<_>>();if live_channels.len()==5{send_files(&st,&live_channels,outgoing).await;}st.catalog.lock().unwrap().observe(&m.data);st.microphone.lock().unwrap().observe(&m.data);st.center.lock().unwrap().observe(&m.data);st.terminal_privacy.lock().unwrap().observe(&m.data);st.advanced.lock().unwrap().observe(&m.data);if multi_video{let d=st.advanced.lock().unwrap().snapshot();{let mut multi=st.multi.lock().unwrap();multi.observe(&m.data,&d);for(slot,generation,epoch)in multi.lanes(){unsafe{s5_video_slot_begin_epoch(slot,generation,epoch)}}}}let replies=if lock_only||terminal_only{vec![]}else{st.clipboard.lock().unwrap().receive(&m.data)};if let Some(c)=weak.upgrade(){for data in replies{if !matches!(tokio::time::timeout(Duration::from_secs(2),c.send_text_bytes(&bytes::Bytes::from(data))).await,Ok(Ok(_))){break;}}}})}));
   let st=state.clone();channels[4].on_message(Box::new(move|m|{let st=st.clone();Box::pin(async move{st.terminal.lock().unwrap().observe(&m.data);})}));
   }
   let file_channels = channels.iter().map(Arc::downgrade).collect::<Vec<_>>();
@@ -821,6 +821,7 @@ fn call_inner(v:Value, port_mapping:Option<BoundMapping>)->Value{
   }
   if !p.port_mapping.is_empty(){out["portMappings"]=json!(p.port_mapping.values().map(ActiveMapping::snapshot).collect::<Vec<_>>());}
   out},
+ Some("peer_input_batch")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};let Some(list)=v["events"].as_array().filter(|a|!a.is_empty()&&a.len()<=256)else{return error("invalid_input_batch")};let result=rt.block_on(async{for e in list{input(p,e).await?;}Ok::<(),&'static str>(())});let mut reply=json!({"answered":p.answered,"inputSent":p.state.input.load(Ordering::Relaxed),"pressedMouse":p.input.button_count(),"pressedKeys":p.input.key_count()});match result{Ok(())=>{},Err(e)=>reply["error"]=json!(e)};reply},
  Some("peer_receive"|"peer_input")=>{let is_input=v["op"]=="peer_input";let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};let result=rt.block_on(async{tokio::time::timeout(Duration::from_secs(6),async{if is_input{input(p,&v["event"]).await}else{receive(p,&v["event"]).await}}).await});let mut reply=json!({"answered":p.answered,"inputSent":p.state.input.load(Ordering::Relaxed),"pressedMouse":p.input.button_count(),"pressedKeys":p.input.key_count()});match result{Ok(Ok(()))=>(),Ok(Err(e))=>reply["error"]=json!(e),Err(_)=>reply["error"]=json!("peer_operation_timeout")};reply},
  Some("peer_multi")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};rt.block_on(multi_command(p,&v["event"]))},
  Some("peer_touch")=>{if w.peer.as_ref().is_some_and(|p|p.multi_video){return error("multi_touch_not_supported")}let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};match rt.block_on(touch_input(p,&v["event"])) {Ok(())=>json!({"sent":true}),Err(e)=>error(e)}},
@@ -841,8 +842,8 @@ fn call_inner(v:Value, port_mapping:Option<BoundMapping>)->Value{
  json!({"sent":false,"prepared":true,"remoteAck":null,"operation":"prepare_disconnect","privacyRestore":privacy_restore})},
  Some("peer_microphone")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};rt.block_on(microphone(p,&v["event"]))},
  Some("peer_advanced")=>{if w.peer.as_ref().is_some_and(|p|p.multi_video){return error("multi_advanced_not_supported")}let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};display_sample(p);rt.block_on(advanced(p,&v["event"]))},
- Some("peer_clipboard")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};let prepared=p.state.clipboard.lock().unwrap().command(&v["event"]);let(mut out,messages)=match prepared{Ok(r)=>r,Err(e)=>return error(e)};let total=messages.len();let mut sent=0;
-  for(channel,data)in messages{if !matches!(rt.block_on(async{tokio::time::timeout(Duration::from_secs(2),p.channels[channel].send(&bytes::Bytes::from(data))).await}),Ok(Ok(_))){break;}sent+=1;}
+  Some("peer_clipboard")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};let prepared=p.state.clipboard.lock().unwrap().command(&v["event"]);let(mut out,messages)=match prepared{Ok(r)=>r,Err(e)=>return error(e)};let total=messages.len();let mut sent=0;
+   for(channel,data)in messages{let payload=bytes::Bytes::from(data);let ok=if channel==1{matches!(rt.block_on(async{tokio::time::timeout(Duration::from_secs(2),p.channels[channel].send_text_bytes(&payload)).await}),Ok(Ok(_)))}else{matches!(rt.block_on(async{tokio::time::timeout(Duration::from_secs(2),p.channels[channel].send(&payload)).await}),Ok(Ok(_)))};if !ok{break;}sent+=1;}
   if let Some(seq)=out["seq"].as_u64(){p.state.clipboard.lock().unwrap().mark_sent(seq,sent==total);}
   if total>0{out["sentMessages"]=json!(sent);out["totalMessages"]=json!(total);out["sent"]=json!(sent==total);if sent!=total{out["error"]=json!("clipboard_send_incomplete");}}
   out

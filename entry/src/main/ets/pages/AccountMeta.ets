@@ -22,6 +22,10 @@ class AccountMetaStore {
     this.selectedIndex=next;
     this.persist('selectedSlot',next);
   }
+  normalizeSelection(logged:number[]):void{
+    if(!logged.includes(this.defaultIndex)){this.setDefaultSlot(logged.length>0?logged[0]:0);}
+    if(!logged.includes(this.selectedIndex)){this.rememberSelection(logged.length>0?logged[0]:0);}
+  }
   private filterAll:boolean=true;
   attach(context:common.UIAbilityContext):void{
     if(this.store){return;}
@@ -59,14 +63,23 @@ class AccountMetaStore {
     if(!store){return;}
     try{store.putSync(key,value);store.flush().catch(()=>{});}catch(_){}
   }
-  bind(slot:number,owner:string):void {
+  bind(slot:number,owner:string,legacyOwner:string=''):void {
     if(this.owners[slot]===owner){return;}
     this.owners[slot]=owner;
     this.notes[slot]='';
     this.collapsed[slot]=false;
     if(!owner||!this.store){return;}
     try {
-      const note=this.store.getSync('note.'+owner,'');
+      const missing='\u0000missing';
+      let note=this.store.getSync('note.'+owner,missing);
+      const previous=legacyOwner&&legacyOwner!==owner?legacyOwner:'';
+      if(note===missing&&previous){
+        const legacy=this.store.getSync('note.'+previous,missing);
+        if(legacy!==missing&&typeof legacy==='string'){
+          note=legacy;
+          this.persist('note.'+owner,legacy.slice(0,96));
+        }else{note='';}
+      }else if(note===missing){note='';}
       this.notes[slot]=typeof note==='string'?note.slice(0,96):'';
       this.collapsed[slot]=this.store.getSync('offlineCollapsed.'+owner,false)===true;
     } catch (_) {}
@@ -101,10 +114,9 @@ class AccountMetaStore {
   }
   clear(slot:number):void{
     const index=slot;
-    this.notes[index]='';
     this.collapsed[index]=false;
-    this.persist('note.'+this.owners[index],'');
     this.persist('offlineCollapsed.'+this.owners[index],false);
+    this.notes[index]='';
     this.owners[index]='';
   }
 }

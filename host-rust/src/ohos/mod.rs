@@ -6,7 +6,9 @@ use tokio::sync::watch;
 static CONFIG: OnceLock<String> = OnceLock::new();
 static WIDTH: AtomicU32 = AtomicU32::new(0);
 static HEIGHT: AtomicU32 = AtomicU32::new(0);
-static STREAM_SIZE: AtomicU64 = AtomicU64::new(0);
+// Desired profile, packed as fps:32 / width:16 / height:16. The active
+// encoder can have a different profile while a canvas change is pending.
+static STREAM_PROFILE: AtomicU64 = AtomicU64::new(60 << 32);
 static CAPTURE_REQUESTS: AtomicU32 = AtomicU32::new(0);
 static CURSOR_REQUESTS: AtomicU32 = AtomicU32::new(0);
 static ONLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -47,9 +49,9 @@ pub(crate) fn transfer_history_path() -> Option<std::path::PathBuf> {
 pub extern "C" fn uu_host_wants_embedded_cursor() -> bool {
     CURSOR_REQUESTS.load(Ordering::Acquire) > 0
 }
-struct CaptureLease(bool);
+pub(crate) struct CaptureLease(bool);
 impl CaptureLease {
-    fn new(embedded_cursor: bool) -> Self {
+    pub(crate) fn new(embedded_cursor: bool) -> Self {
         if embedded_cursor { CURSOR_REQUESTS.fetch_add(1, Ordering::AcqRel); }
         CAPTURE_REQUESTS.fetch_add(1, Ordering::AcqRel);
         Self(embedded_cursor)
@@ -82,6 +84,7 @@ extern "C" {
     fn uu_video_request_idr();
     fn uu_media_state()->i32;
     fn uu_media_output_size() -> u64;
+    fn uu_media_capture_fps_limit() -> u32;
     fn uu_platform_status(text: *const libc::c_char);
 }
 pub(crate) fn status(text: &str) {
@@ -100,25 +103,46 @@ pub fn dimensions() -> (u32, u32) {
 // Update stream metadata while stopped; this never changes display modes.
 #[no_mangle]
 pub extern "C" fn uu_host_set_dimensions(width: u32, height: u32) -> i32 {
-    uu_host_set_display(width, height, 0, 0)
+    uu_host_set_display(width, height, 0, 0, 60)
 }
 #[no_mangle]
-pub extern "C" fn uu_host_set_display(width: u32, height: u32, stream_width: u32, stream_height: u32) -> i32 {
+pub extern "C" fn uu_host_set_display(width: u32, height: u32, stream_width: u32, stream_height: u32, fps_limit: u32) -> i32 {
     let task = TASK.lock().unwrap();
     if width == 0 || height == 0 || width > 8192 || height > 8192 ||
-        stream_width > width || stream_height > height ||
-        (stream_width == 0) != (stream_height == 0) ||
+        !valid_profile((width, height), stream_width, stream_height, fps_limit) ||
         task.as_ref().is_some_and(|t| !t.is_finished()) {
         return -1;
     }
     WIDTH.store(width, Ordering::Release);
     HEIGHT.store(height, Ordering::Release);
-    STREAM_SIZE.store((u64::from(stream_width) << 32) | u64::from(stream_height), Ordering::Release);
+    store_profile(stream_width, stream_height, fps_limit);
     0
 }
+
+fn valid_profile(screen: (u32, u32), width: u32, height: u32, fps_limit: u32) -> bool {
+    width <= screen.0 && height <= screen.1 && (width == 0) == (height == 0) && (30..=60).contains(&fps_limit)
+}
+
+fn store_profile(width: u32, height: u32, fps_limit: u32) {
+    let profile = (u64::from(fps_limit) << 32) | (u64::from(width) << 16) | u64::from(height);
+    STREAM_PROFILE.store(profile, Ordering::Release);
+}
+
+// Can be called online. Input geometry stays with the already selected screen.
+#[no_mangle]
+pub extern "C" fn uu_host_set_quality(width: u32, height: u32, stream_width: u32, stream_height: u32, fps_limit: u32) -> i32 {
+    let _task = TASK.lock().unwrap();
+    if (width, height) != dimensions() || !valid_profile((width, height), stream_width, stream_height, fps_limit) {
+        return -1;
+    }
+    store_profile(stream_width, stream_height, fps_limit);
+    0
+}
+
 #[no_mangle]
 pub extern "C" fn uu_host_stream_size() -> u64 {
-    STREAM_SIZE.load(Ordering::Acquire)
+    let profile = STREAM_PROFILE.load(Ordering::Acquire);
+    ((profile >> 16 & 0xffff) << 32) | (profile & 0xffff)
 }
 pub fn stream_size() -> Option<(u32, u32)> {
     let size = uu_host_stream_size();
@@ -128,8 +152,13 @@ pub fn actual_stream_size() -> Option<(u32, u32)> {
     let size = unsafe { uu_media_output_size() };
     (size != 0).then_some(((size >> 32) as u32, size as u32))
 }
+#[no_mangle]
+pub extern "C" fn uu_host_capture_fps_limit() -> u32 {
+    (STREAM_PROFILE.load(Ordering::Acquire) >> 32) as u32
+}
 pub fn capture_fps_limit() -> u32 {
-    if stream_size().is_some() { 30 } else { 60 }
+    let active = unsafe { uu_media_capture_fps_limit() };
+    if active == 0 { uu_host_capture_fps_limit() } else { active }
 }
 #[no_mangle]
 pub unsafe extern "C" fn uu_host_init(path: *const libc::c_char, width: u32, height: u32,
@@ -272,13 +301,9 @@ pub extern "C" fn uu_host_stop() {
 }
 pub struct Encoder {
     buffer: Vec<u8>,
-    _lease: CaptureLease,
 }
 impl Encoder {
-    pub async fn open(_: (u32, u32), fps: u32, kbps: u32, embedded_cursor: bool) -> Result<Self, String> {
-        // Publishing a room never starts capture. A real desktop stream owns
-        // this cancellable demand lease; ArkUI requests system consent on demand.
-        let lease=CaptureLease::new(embedded_cursor);
+    pub async fn open(fps: u32, kbps: u32) -> Result<Self, String> {
         let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
         loop {
             match unsafe{uu_media_state()} {
@@ -295,7 +320,6 @@ impl Encoder {
         }
         Ok(Self {
             buffer: vec![0; 8 * 1024 * 1024],
-            _lease:lease,
         })
     }
     pub fn request_idr(&self) {

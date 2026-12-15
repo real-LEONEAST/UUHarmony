@@ -3,6 +3,7 @@ import { DeviceCard, DeviceRow } from './DeviceListModel';
 export interface AccountViewLike {
   loggedIn:boolean;
   accountLabel:string;
+  accountIdentity?:string;
   wallpaperAccountKey?:string;
   devices:DeviceRow[];
 }
@@ -34,11 +35,14 @@ export function myAccountDisplayLabel(view:AccountViewLike,slot:number,note:stri
   const remark=note.trim();
   return phone?phone+(remark?'（'+remark+'）':''):(remark||('账号'+(slot+1)));
 }
+export function accountViewIdentity(view:AccountViewLike):string{
+  return view.accountIdentity||view.wallpaperAccountKey||'';
+}
 export function duplicateAccountSlot(slot:number,views:AccountViewLike[]):number{
-  const key=views[slot]&&views[slot].loggedIn?(views[slot].wallpaperAccountKey||''):'';
+  const key=views[slot]&&views[slot].loggedIn?accountViewIdentity(views[slot]):'';
   if(key.length===0){return -1;}
   for(let other:number=0;other<views.length;other++){
-    if(other!==slot&&views[other].loggedIn&&views[other].wallpaperAccountKey===key){return other;}
+    if(other!==slot&&views[other].loggedIn&&accountViewIdentity(views[other])===key){return other;}
   }
   return -1;
 }

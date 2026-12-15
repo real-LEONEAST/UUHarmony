@@ -75,10 +75,11 @@ fn now(v:&Value)->u64{v["nowMs"].as_u64().unwrap_or(0)}
 fn err(s:&str)->Value{json!({"error":s,"actions":[],"signal":{"state":"error","message":s}})}
 fn allowed(dev:&Value,own:&str,previous_mobile:&str)->bool{dev["platform"]==1 && dev["status"]=="CONNECTED" && dev["device_id"].as_str().is_some_and(|s|!s.is_empty()&&s!=own&&s!=previous_mobile)}
 fn harmony_host(dev:&Value)->bool {
-    dev["platform"] == 1 && dev["os"].as_str().is_some_and(|os| {
-        let os = os.trim();
-        os.eq_ignore_ascii_case("HarmonyOS") || os.to_ascii_lowercase().starts_with("harmonyos ")
-    })
+    dev["platform"] == 1 && dev["os"].as_str().is_some_and(is_harmony_os)
+}
+fn is_harmony_os(os:&str)->bool {
+    let os = os.trim().to_ascii_lowercase();
+    os == "harmonyos" || os.starts_with("harmonyos ") || os.starts_with("harmonyos-") || os.starts_with("openharmony")
 }
 fn windows_cursor_capture(dev:&Value,client_type:u32,requested:&Value)->(Option<bool>, &'static str){
     if client_type!=3 || dev["platform"]!=1 { return (None,"unsupported_platform"); }
@@ -536,7 +537,10 @@ pub fn cleanup(){
  #[test]fn harmony_host_requires_reported_pc_platform_and_os(){
     assert!(harmony_host(&json!({"platform":1,"os":"HarmonyOS"})));
     assert!(harmony_host(&json!({"platform":1,"os":"HarmonyOS 6"})));
+    assert!(harmony_host(&json!({"platform":1,"os":"HarmonyOS-7.0.0"})));
+    assert!(harmony_host(&json!({"platform":1,"os":"OpenHarmony-7.0.0.130"})));
     assert!(!harmony_host(&json!({"platform":2,"os":"HarmonyOS"})));
+    assert!(!harmony_host(&json!({"platform":2,"os":"OpenHarmony-7.0.0.130"})));
     assert!(!harmony_host(&json!({"platform":1,"name":"HarmonyOS"})));
     assert!(!harmony_host(&json!({"platform":1,"os":"Windows 11"})));
  }

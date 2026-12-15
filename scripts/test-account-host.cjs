@@ -6,7 +6,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = file => fs.readFileSync(path.join(__dirname,'../entry/src/main/ets',file),'utf8')
-  .replace(/^import .*$/gm,'').replace(/^export /gm,'');
+  .replace(/^import .*$/gm,'').replace(/^export /gm,'')
+  // strip-only TypeScript cannot erase enums; the members are plain numbers.
+  .replace(/enum ShareQuality \{[\s\S]*?\}/,'const ShareQuality={Original:0,Smooth:1,Balanced:2,High:3};');
 const tick = () => new Promise(resolve=>setImmediate(resolve));
 function setup(store=new Map(), extra={}) {
   const prefs={getSync:(k,f)=>store.has(k)?store.get(k):f,putSync:(k,v)=>store.set(k,v),flush:async()=>{}};

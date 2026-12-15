@@ -142,9 +142,9 @@ struct Devices {
     for(let slot:number=0;slot<client.slotCount();slot++){
       const view=client.viewSlot(slot);
       if(!view.loggedIn){continue;}
-      accountMeta.bind(slot,view.wallpaperAccountKey||'');
+      accountMeta.bind(slot,view.accountIdentity||view.wallpaperAccountKey||'',view.wallpaperAccountKey||'');
       const stale=listIsStale(view.devicesUpdatedAtMs,view.devicesRefreshFailed,now);
-      groups.push({slot:slot,accountKey:view.wallpaperAccountKey||'',accountLabel:accountDisplayLabel(view,slot,accountMeta.note(slot)),note:accountMeta.note(slot),isDefault:accountMeta.defaultSlot()===slot,stale:stale,cards:deviceCards(view.devices,stale,slot===client.activeSlot()?session.checkingEndedDevice:'')});
+      groups.push({slot:slot,accountKey:view.accountIdentity||view.wallpaperAccountKey||'',accountLabel:accountDisplayLabel(view,slot,accountMeta.note(slot)),note:accountMeta.note(slot),isDefault:accountMeta.defaultSlot()===slot,stale:stale,cards:deviceCards(view.devices,stale,slot===client.activeSlot()?session.checkingEndedDevice:'')});
     }
     this.accountGroups=groups;
     if(this.detailSessionKey&&detailSessionInvalidated(this.cards,this.detailSessionKey,this.detailSessionName,this.detailListStartedAt,this.view.devicesUpdatedAtMs,this.view.devicesRefreshFailed)){this.closeDetailSession();}
@@ -160,6 +160,12 @@ struct Devices {
     if(logged.length>0){client.activate(logged[0]);}
   }
   private onAccountsChanged():void{
+    const currentDefault=accountMeta.defaultSlot();
+    const loggedNow=accounts.loggedSlots();
+    if(loggedNow.length>0&&!client.viewSlot(currentDefault).loggedIn&&!pcHost.busy&&!pcHost.accountTransitionBusy){
+      accountMeta.normalizeSelection(loggedNow);
+      this.defaultAccount=accountMeta.defaultSlot();
+    }
     this.rebuild();
     if(!this.visible){return;}
     const logged=accounts.loggedSlots();
@@ -608,7 +614,7 @@ struct Devices {
         this.actionRow(card,$r('app.media.device_grid'),'更多','','more')
         if(card.category==='computer'&&card.platformLabel==='Windows'){PinnedApplications({deviceKey:card.key,deviceName:card.name,ready:this.ready(card),launch:(id:string,name:string)=>this.connect(card,'app-'+id,name)})}
         if(!card.connectable){UiSecondaryButton({label:'刷新设备状态',onAction:()=>this.refresh()})}
-      }.width('100%').padding({bottom:24})}.layoutWeight(1).width('100%').id('deviceDetailsScroll').scrollBar(BarState.Off)
+      }.width('100%').padding({bottom:24})}.layoutWeight(1).width('100%').align(Alignment.TopStart).id('deviceDetailsScroll').scrollBar(BarState.Off)
     }.width('100%').height('100%')
   }
   }
@@ -625,7 +631,7 @@ struct Devices {
           }else{this.actionRow(card,this.moreIcon(tool),moreActionLabel(tool),tool==='wake'?'此设备未报告可用的远程开机能力':'',tool)}
         },(tool:string)=>tool)
         if(!this.orderEditing){this.removeDeviceButton(card)}
-      }.width('100%').padding({bottom:24})}.layoutWeight(1).width('100%').scrollBar(BarState.Off)
+      }.width('100%').padding({bottom:24})}.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off)
     }.width('100%').height('100%')
   }
   private accountTitle(slot:number):string{return myAccountDisplayLabel(this.slotViews[slot],slot,accountMeta.note(slot));}
@@ -639,7 +645,7 @@ struct Devices {
   }
   private accountRowKey(slot:number):string{
     const view=this.slotViews[slot];
-    return slot.toString()+'|'+(view.loggedIn?'logged':view.state)+'|'+this.accountTitle(slot)+'|'+(view.wallpaperAccountKey||'')+'|'+accountMeta.offlineCollapsed(slot).toString();
+    return slot.toString()+'|'+(view.loggedIn?'logged':view.state)+'|'+this.accountTitle(slot)+'|'+(view.accountIdentity||view.wallpaperAccountKey||'')+'|'+accountMeta.offlineCollapsed(slot).toString();
   }
   // Adding or re-logging a non-active account is allowed while the PC is only
   // waiting for a viewer, but never while sharing/preparing/cleaning or in a session.
@@ -750,7 +756,7 @@ struct Devices {
         Row({space:12}){Column({space:5}){Text('设置').fontSize(20).fontColor(UiColor.text).width('100%')}.layoutWeight(1);Text('›').fontSize(26).fontColor(UiColor.secondary)}.width('100%')
       }.id('openAppSettings').width('100%').padding(14).borderRadius(18).backgroundColor(UiColor.surface).onClick(()=>{this.getUIContext().getRouter().pushUrl({url:'pages/AppSettings'}).catch(()=>{});})
     }.width('100%').padding({left:5,right:5,bottom:12})
-    }.width('100%').height('100%').scrollBar(BarState.Off)
+    }.width('100%').height('100%').align(Alignment.TopStart).scrollBar(BarState.Off)
   }
   @Builder
   navigation(){

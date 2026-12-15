@@ -51,7 +51,7 @@ use base64::Engine;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::Sha256;
+use sha2::{Digest,Sha256};
 use std::{collections::BTreeMap, ffi::{CStr,CString}, os::raw::c_char, sync::{Mutex,OnceLock}, time::{SystemTime,UNIX_EPOCH}};
 use zeroize::Zeroize;
 const SIGN_KEY:&str="alWiSzXZTLu3WfFnw13uBru3"; // Public upstream client-wide signing constant, not an account secret.
@@ -81,11 +81,15 @@ impl Core {
  fn new_uuid()->Result<String,&'static str>{let mut b=[0u8;16]; getrandom::getrandom(&mut b).map_err(|_|"secure_random_failed")?; b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;let s=hex::encode(b);Ok(format!("{}-{}-{}-{}-{}",&s[..8],&s[8..12],&s[12..16],&s[16..20],&s[20..]))}
  fn clear_qr(&mut self){self.qr.zeroize();self.ticket.zeroize();self.last=1;self.qr_created_ms=0;self.qr_expires_ms=0;self.qr_clock=None;}
  fn logged(&self)->bool{!self.account.token.is_empty()}
+ fn account_identity(&self)->String{
+  if !self.logged()||self.account.user_id.is_empty(){return String::new()}
+  hex::encode(Sha256::digest(format!("UUHarmony/account-identity/v1\0{}",self.account.user_id).as_bytes()))
+ }
  fn valid_restored_identity(&self,expected:bool)->bool{
   if expected||self.logged(){return self.id.registered();}
   self.id.empty()||self.id.has_local_ids()
  }
- fn view(&self)->Value { let live=self.qr_live_at(auth_resume::now_ms()); json!({"state":self.state,"clientVersionStatus":self.client_version_status,"message":self.message,"registeredIdentity":self.id.registered(),"nameSyncStatus":self.name_sync_status,"manualNameStatus":self.manual_name_status,"deviceMigration":self.migration_status,"deviceRemovalStatus":self.device_removal_status,"migrationDiagnostic":self.migration_diagnostic,"migrationValidation":self.migration_validation,"migrationReadback":self.migration_readback,"migrationHttp":self.migration_http,"migrationApi":self.migration_api,"loggedIn":self.logged(),"accountLabel":if self.logged(){if self.account_label.is_empty(){"UU账号已登录"}else{&self.account_label}}else{""},"qr":if live&&!self.suspended{self.qr.as_str()}else{""},"devices":self.devices,"wallpaperAccountKey":self.wallpaper_account_key(),"devicesUpdatedAtMs":self.devices_updated_ms,"devicesRefreshFailed":self.devices_refresh_failed,"devicesIncomplete":self.devices_incomplete,"refreshes":self.refreshes,"httpStatus":self.last_http,"apiCode":self.last_code,"pending":self.pending.is_some(),"suspended":self.suspended,"canResume":live&&!self.logged(),"qrExpiresAtMs":if live{self.qr_expires_ms}else{0},"qrPersistence":self.qr_persistence(),"qrExportAllowed":live&&!self.suspended&&self.last!=4,"authMode":if self.sms.in_sms_mode(){"sms"}else{"qr"},"smsSupported":self.sms.supported(),"smsState":self.sms.state(),"smsMessage":if self.state=="identity_conflict"{self.message.as_str()}else{self.sms.message()},"smsRetryAfterSec":self.sms.retry_after_sec(),"smsCodeExpiresInSec":self.sms.code_expires_in_sec(),"smsMaskedPhone":self.sms.masked_phone(),"sameDeviceDeepLinkSupported":false}) }
+ fn view(&self)->Value { let live=self.qr_live_at(auth_resume::now_ms()); json!({"state":self.state,"clientVersionStatus":self.client_version_status,"message":self.message,"registeredIdentity":self.id.registered(),"nameSyncStatus":self.name_sync_status,"manualNameStatus":self.manual_name_status,"deviceMigration":self.migration_status,"deviceRemovalStatus":self.device_removal_status,"migrationDiagnostic":self.migration_diagnostic,"migrationValidation":self.migration_validation,"migrationReadback":self.migration_readback,"migrationHttp":self.migration_http,"migrationApi":self.migration_api,"loggedIn":self.logged(),"accountIdentity":self.account_identity(),"accountLabel":if self.logged(){if self.account_label.is_empty(){"UU账号已登录"}else{&self.account_label}}else{""},"qr":if live&&!self.suspended{self.qr.as_str()}else{""},"devices":self.devices,"wallpaperAccountKey":self.wallpaper_account_key(),"devicesUpdatedAtMs":self.devices_updated_ms,"devicesRefreshFailed":self.devices_refresh_failed,"devicesIncomplete":self.devices_incomplete,"refreshes":self.refreshes,"httpStatus":self.last_http,"apiCode":self.last_code,"pending":self.pending.is_some(),"suspended":self.suspended,"canResume":live&&!self.logged(),"qrExpiresAtMs":if live{self.qr_expires_ms}else{0},"qrPersistence":self.qr_persistence(),"qrExportAllowed":live&&!self.suspended&&self.last!=4,"authMode":if self.sms.in_sms_mode(){"sms"}else{"qr"},"smsSupported":self.sms.supported(),"smsState":self.sms.state(),"smsMessage":if self.state=="identity_conflict"{self.message.as_str()}else{self.sms.message()},"smsRetryAfterSec":self.sms.retry_after_sec(),"smsCodeExpiresInSec":self.sms.code_expires_in_sec(),"smsMaskedPhone":self.sms.masked_phone(),"sameDeviceDeepLinkSupported":false}) }
  fn reply(&self,req:Option<Value>)->Value{json!({"view":self.view(),"request":req})}
  fn error(&mut self,code:&str)->Value{self.pending=None;self.state="error".into();self.message=if code=="unknown_local_device_type"{"无法识别此设备类型，请确认系统设备信息后重试".into()}else{code.into()};self.reply(None)}
  fn validate_pending_alias_owner(&mut self){if !self.id.pending_alias_restore.is_empty()&&(self.id.pending_alias_owner.is_empty()||self.account.user_id.is_empty()||self.id.pending_alias_owner!=self.account.user_id){self.id.pending_alias_restore.clear();self.id.pending_alias_owner.clear();self.migration_status="alias_owner_changed".into();}}
@@ -328,6 +332,18 @@ fn cstring(s:String)->*mut c_char{CString::new(s).unwrap().into_raw()}
 }
 #[no_mangle] pub unsafe extern "C" fn s3a_free(p:*mut c_char){if !p.is_null(){let mut s=CString::from_raw(p).into_bytes();s.zeroize();}}
 #[cfg(test)] mod tests{
+ #[test]
+ fn account_identity_is_stable_and_install_independent() {
+  let mut c=Core::default();
+  assert!(c.account_identity().is_empty());
+  c.account=Account{user_id:"synthetic-account-a".into(),token:"synthetic-token".into(),csrf:"synthetic-csrf".into()};
+  let first=c.account_identity();
+  assert_eq!(first.len(),64);assert_eq!(first,c.account_identity());assert_eq!(c.view()["accountIdentity"],first);
+  c.id.client_id="synthetic-install-a".into();assert_eq!(first,c.account_identity());
+  c.id.client_id="synthetic-install-b".into();assert_eq!(first,c.account_identity());
+  c.account.user_id="synthetic-account-b".into();assert_ne!(first,c.account_identity());
+  c.account=Account::default();assert!(c.account_identity().is_empty());
+ }
  #[test]
  fn controller_requests_report_platform_compatible_versions() {
   for device in ["2in1", "pc"] {

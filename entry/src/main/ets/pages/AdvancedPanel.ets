@@ -1,8 +1,9 @@
 import { UiColor } from './UiFoundation';
-import { AdvancedClient, AdvancedView } from './AdvancedClient';
+import { AdvancedClient, AdvancedView, ClipboardPushResult } from './AdvancedClient';
 import { ScreenRow } from './DisplayModel';
 import { SharedFileTransfer } from './SharedFileTransfer';
 import { common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 
 @Component
 export struct AdvancedPanel {
@@ -57,9 +58,10 @@ export struct AdvancedPanel {
   @Builder
   clipboardTools(){
     Text('手动文本剪贴板').fontSize(18).fontColor(UiColor.text).width('100%')
+    Row({space:8}){Text('自动同步纯文本').fontSize(15).fontColor(UiColor.text).layoutWeight(1);Toggle({type:ToggleType.Switch,isOn:this.view.autoClipboard}).id('autoClipboard').onChange((on:boolean)=>this.client.setAutoClipboard(on))}.width('100%')
     Text('鸿蒙 → Windows').fontSize(15).fontColor(UiColor.text).width('100%')
     Flex({wrap:FlexWrap.Wrap}){
-      PasteButton().padding({top:12,bottom:12,left:24,right:24}).onClick((event:ClickEvent,result:PasteButtonOnClickResult)=>{if(result===PasteButtonOnClickResult.SUCCESS){this.client.captureLocalClipboard();}})
+      PasteButton({icon:PasteIconStyle.LINES,text:PasteDescription.PASTE,buttonType:ButtonType.Normal}).padding({top:12,bottom:12,left:24,right:24}).onClick((event:ClickEvent,result:PasteButtonOnClickResult)=>{if(result===PasteButtonOnClickResult.SUCCESS){this.client.pushLocalClipboardNow().then((res:ClipboardPushResult)=>{this.getUIContext().getPromptAction().showToast({message:res.message,duration:2000});}).catch(()=>{this.getUIContext().getPromptAction().showToast({message:'剪贴板发送未完成，请重试',duration:2000});});}else{hilog.warn(0x0303,'UUS5','paste_button_denied result=%{public}d',result);this.getUIContext().getPromptAction().showToast({message:'剪贴板未获系统授权，请重试',duration:2000});}})
       Button('确认发送本机文本',{type:ButtonType.Normal}).borderRadius(12).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).constraintSize({minHeight:48}).id('sendLocalClipboard').enabled(this.view.clipHasDraft).onClick(()=>this.client.sendLocalClipboard())
     }
     Text('Windows → 鸿蒙').fontSize(15).fontColor(UiColor.text).width('100%')

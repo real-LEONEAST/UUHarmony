@@ -88,6 +88,21 @@ function run(executable, args, cwd = root) {
   }
 }
 
+function assertFreshNativeLibraries() {
+  const checks = [
+    ['libs3c.so', ['restore account=', 'account_present=', 'accountIdentity']],
+    ['libuuhost.so', ['4.50.0.6652']],
+  ];
+  for (const [file, markers] of checks) {
+    const data = fs.readFileSync(path.join(outputLibs, file));
+    for (const marker of markers) {
+      if (!data.includes(marker)) {
+        throw new Error(file + ' is stale: missing "' + marker + '". Run node scripts/build.cjs native --offline before packaging.');
+      }
+    }
+  }
+}
+
 const libraryNames = ['s3c', 'uuhost', 'uufiles', 'uumic'];
 if (command !== 'hap') {
   const buildArgs = ['build', '--locked', '--lib', '--release', '--target', target, '-j', '2'];
@@ -115,9 +130,11 @@ if (command !== 'hap') {
   }
   fs.copyFileSync(path.join(native, 'llvm', 'lib', 'aarch64-linux-ohos', 'libc++_shared.so'),
     path.join(outputLibs, 'libc++_shared.so'));
+  assertFreshNativeLibraries();
 }
 
 if (command !== 'native') {
+  assertFreshNativeLibraries();
   for (const file of [...libraryNames.map(name => 'lib' + name + '.so'), 'libc++_shared.so']) {
     if (!fs.existsSync(path.join(outputLibs, file))) {
       throw new Error('Native libraries are missing. Build them with node scripts/build.cjs native first.');

@@ -123,8 +123,8 @@ test('the displayed number is the one the core will verify', () => {
 
 test('a completed SMS login waits for a fresh own-device list', () => {
   // No page jump merely because a token arrived.
-  assert.match(indexPage, /if\(v\.loggedIn&&this\.visible&&!this\.smsDevicesPending\)\{this\.finishLogin\(\);\}/);
-  assert.match(indexPage, /if\(client\.view\.loggedIn&&!this\.smsDevicesPending\)\{this\.finishLogin\(\);\}/);
+  assert.match(indexPage, /if\(v\.loggedIn&&this\.visible&&!this\.smsDevicesPending\)\{if\(this\.loginPending\)\{this\.finishLogin\(\);\}else if\(this\.restored\)\{this\.toDevices\(\);\}\}/);
+  assert.match(indexPage, /if\(this\.restored&&client\.view\.loggedIn&&!this\.smsDevicesPending\)\{if\(this\.loginPending\)\{this\.finishLogin\(\);\}else\{this\.toDevices\(\);\}\}/);
   assert.match(indexPage, /await accounts\.completeLogin\(slot\)/);
   assert.match(indexPage, /this\.loginChecked=true;\s*this\.toDevices\(\);/);
   // The gate is a device response received after the login, not a cached list and not

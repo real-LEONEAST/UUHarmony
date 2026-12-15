@@ -18,6 +18,14 @@ extern "C" {
     fn clipboard_close(handle: *mut libc::c_void);
 }
 
+#[cfg(target_env = "ohos")]
+extern "C" {
+    fn uu_ohos_clipboard_open() -> std::os::raw::c_int;
+    fn uu_ohos_clipboard_set(text: *const u8, length: usize) -> std::os::raw::c_int;
+    fn uu_ohos_clipboard_poll(out: *mut u8, capacity: usize) -> std::os::raw::c_int;
+    fn uu_ohos_clipboard_close();
+}
+
 pub fn start(display: String) -> ClipboardBridge {
     if display == "wayland:native" { return start_wayland(); }
     if display == "wayland:portal" || display.starts_with("kms:") {
@@ -57,7 +65,38 @@ pub fn start(display: String) -> ClipboardBridge {
         }
         unsafe { clipboard_close(handle) };
     });
-    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+    #[cfg(target_env = "ohos")]
+    {
+        let _ = display;
+        tokio::task::spawn_blocking(move || {
+            if unsafe { uu_ohos_clipboard_open() } != 0 {
+                let _ = ready_tx.send(false);
+                return;
+            }
+            let _ = ready_tx.send(true);
+            let mut buffer = vec![0; MAX_TEXT];
+            while !output.is_closed() && input.has_changed().is_ok() {
+                if input.has_changed().unwrap_or(false) {
+                    let text = input.borrow_and_update().clone();
+                    if let Some(text) = text {
+                        if text.len() <= MAX_TEXT {
+                            let result = unsafe { uu_ohos_clipboard_set(text.as_ptr(), text.len()) };
+                            if result != 0 { log::warn!("Native clipboard ownership failed"); }
+                        }
+                    }
+                }
+                let length = unsafe { uu_ohos_clipboard_poll(buffer.as_mut_ptr(), buffer.len()) };
+                if length >= 0 {
+                    if let Ok(text) = std::str::from_utf8(&buffer[..length as usize]) {
+                        output.send_replace(Some(text.to_owned()));
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            unsafe { uu_ohos_clipboard_close() };
+        });
+    }
+    #[cfg(not(any(all(target_os = "linux", not(target_env = "ohos")), target_env = "ohos")))]
     {
         let _ = (display, input, output);
         let _ = ready_tx.send(false);

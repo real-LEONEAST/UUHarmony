@@ -448,7 +448,7 @@ impl WebRtcSession {
         let initial_video = crate::capture_setting::VideoSettings::default();
         #[cfg(target_env = "ohos")]
         let initial_video = crate::capture_setting::VideoSettings {
-            embedded_cursor: controller != crate::input::Controller::Windows,
+            embedded_cursor: controller.default_embedded_cursor(),
             ..initial_video
         };
         let (video_settings, video_settings_rx) = tokio::sync::watch::channel(initial_video);

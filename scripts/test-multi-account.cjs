@@ -102,6 +102,18 @@ test('duplicate account keys are detected without touching the existing account'
   assert.equal(m.myAccountDisplayLabel({...account,accountLabel:''}, 2), '账号3');
 });
 
+test('duplicate detection follows stable account identity, not the install-bound wallpaper key', () => {
+  const m = loadModel();
+  const identity = 'i'.repeat(64);
+  const views = [
+    {loggedIn: true, accountLabel: 'A', accountIdentity: identity, wallpaperAccountKey: 'a'.repeat(64), devices: []},
+    {loggedIn: true, accountLabel: 'B', accountIdentity: identity, wallpaperAccountKey: 'b'.repeat(64), devices: []},
+  ];
+  assert.equal(m.duplicateAccountSlot(1, views), 0, 'same account on another install is still a duplicate');
+  views[1].accountIdentity = 'j'.repeat(64);
+  assert.equal(m.duplicateAccountSlot(1, views), -1, 'different accounts stay distinct even with a legacy fallback');
+});
+
 test('offline groups respect the configured default, toggle per account, and online stays visible', () => {
   const m = loadModel();
   assert.equal(m.isFolded([], 0, 'offline', true), true);

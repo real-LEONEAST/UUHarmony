@@ -25,6 +25,44 @@ impl std::fmt::Display for RoomError {
 
 pub const BASE_URL: &str = "https://api.nrd.nie.163.com";
 
+/// Host version pair reported as `x-param-vn` / `x-param-vc`.
+/// Defaults match the released combination. `UU_HOST_VERSION` / `UU_HOST_VERSION_CODE`
+/// (or config `host_version` / `host_version_code`) override the pair when the service
+/// raises its minimum version; invalid values fall back to the default.
+fn valid_host_version(version: &str) -> bool {
+    let parts: Vec<&str> = version.split('.').collect();
+    (parts.len() == 3 || parts.len() == 4)
+        && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+fn valid_host_version_code(code: &str) -> bool {
+    !code.is_empty() && code.len() <= 8 && code.bytes().all(|b| b.is_ascii_digit())
+}
+fn host_version_default() -> (&'static str, &'static str) {
+    // 官方公开版（上游 uu-remote-linux v0.2.83 同款 4.50.0.6652/6652）。
+    ("4.50.0.6652", "6652")
+}
+fn resolve_host_version(override_pair: Option<(&str, &str)>, default: (&str, &str)) -> (String, String) {
+    if let Some((version, code)) = override_pair {
+        if valid_host_version(version) && valid_host_version_code(code) {
+            return (version.to_string(), code.to_string());
+        }
+        log::warn!("Ignoring invalid host version override (need dotted numeric version and numeric code <= 8 digits)");
+    }
+    (default.0.to_string(), default.1.to_string())
+}
+fn host_version_pair() -> (String, String) {
+    let env_version = std::env::var("UU_HOST_VERSION").ok().filter(|v| !v.is_empty());
+    let env_code = std::env::var("UU_HOST_VERSION_CODE").ok().filter(|v| !v.is_empty());
+    let file = crate::config::read_fresh().ok().flatten();
+    let version = env_version.or_else(|| file.as_ref().and_then(|f| f.get("host_version")).and_then(|v| v.as_str()).map(str::to_owned));
+    let code = env_code.or_else(|| file.as_ref().and_then(|f| f.get("host_version_code")).and_then(|v| v.as_str()).map(str::to_owned));
+    if version.is_some() != code.is_some() {
+        log::warn!("UU_HOST_VERSION and UU_HOST_VERSION_CODE must be set together; ignoring the partial override");
+    }
+    let override_pair = version.as_deref().zip(code.as_deref());
+    resolve_host_version(override_pair, host_version_default())
+}
+
 /// Account binding and request-signing key. Never committed: loaded at startup from
 /// a private config file or environment variables (see config.example.json).
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -242,13 +280,12 @@ impl UUAuthClient {
         param_map.insert("x-param-plat".into(), "1".into());
         // Match the reported version and build-code combination from upstream #265.
         // The feature bitmap continues to describe the capabilities of this host.
-        let (version, code, user_agent) = if cfg!(target_env = "ohos") {
-            ("4.48.4.0", "4318", "UURemote/4.48.4 (Windows NT 10.0; Win64; x64)")
-        } else {
-            ("4.42.0.2770", "2770", "UURemote/4.42.0 (Windows NT 10.0; Win64; x64)")
-        };
-        param_map.insert("x-param-vn".into(), version.into());
-        param_map.insert("x-param-vc".into(), code.into());
+        // UU_HOST_VERSION / UU_HOST_VERSION_CODE (or config) override the pair; invalid values fall back.
+        let (version, code) = host_version_pair();
+        let user_agent = format!("UURemote/{} (Windows NT 10.0; Win64; x64)",
+            version.split('.').take(3).collect::<Vec<_>>().join("."));
+        param_map.insert("x-param-vn".into(), version);
+        param_map.insert("x-param-vc".into(), code);
         param_map.insert("x-param-pkgn".into(), "com.netease.gameviewer".into());
         param_map.insert("x-param-chn".into(), "gwqd".into());
         param_map.insert("x-param-lang".into(), "zh-CN".into());
@@ -268,7 +305,7 @@ impl UUAuthClient {
         headers.insert("Accept", HeaderValue::from_static("application/json"));
         headers.insert(
             "User-Agent",
-            HeaderValue::from_static(user_agent),
+            HeaderValue::from_str(&user_agent).unwrap(),
         );
         if !self.creds.token.is_empty() {
             if let Ok(v) = HeaderValue::from_str(&format!("Bearer {}", self.creds.token)) { headers.insert("Authorization", v); }
@@ -380,6 +417,26 @@ fn room_token_lifetime(token: &str, now: u64) -> Option<i64> {
     let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let remaining = claims.get("exp")?.as_i64()?.saturating_sub(i64::try_from(now).ok()?);
     (remaining.unsigned_abs() <= 7 * 24 * 3600).then_some(remaining)
+}
+
+#[cfg(test)]
+mod host_version_tests {
+    use super::*;
+    #[test]
+    fn host_version_override_is_validated_and_falls_back() {
+        assert_eq!(resolve_host_version(None, ("4.48.4.0", "4318")), ("4.48.4.0".to_string(), "4318".to_string()));
+        assert_eq!(resolve_host_version(Some(("4.49.0.6162", "6162")), ("4.48.4.0", "4318")),
+            ("4.49.0.6162".to_string(), "6162".to_string()));
+        assert_eq!(resolve_host_version(Some(("4.49", "6162")), ("4.48.4.0", "4318")).0, "4.48.4.0");
+        assert_eq!(resolve_host_version(Some(("4.49.0.6162", "abc")), ("4.48.4.0", "4318")).1, "4318");
+        assert_eq!(resolve_host_version(Some(("4.49.0.6162", "123456789")), ("4.48.4.0", "4318")).1, "4318");
+        assert!(valid_host_version("4.49.0.6162"));
+        assert!(valid_host_version("4.49.0"));
+        assert!(!valid_host_version("4.49"));
+        assert!(valid_host_version_code("6162"));
+        assert!(!valid_host_version_code(""));
+        assert_eq!(host_version_default(), ("4.50.0.6652", "6652"));
+    }
 }
 
 #[cfg(test)]

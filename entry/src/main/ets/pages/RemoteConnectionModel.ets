@@ -27,8 +27,12 @@ export function recoverableDesktopFailure(reason: string): boolean {
 }
 
 export function offerAvcRetry(codec: number, reason: string): boolean {
-  return codec === 2 && (reason === 'remote_hevc_unsupported' || reason === 'media/unsupported_codec' ||
-    (reason.startsWith('video/') && reason.includes('kind=codec')));
+  if (codec !== 2) {
+    return false;
+  }
+  // Any H.265 first-frame/decode failure is a codec problem, so offer an H.264 retry.
+  return reason === 'remote_hevc_unsupported' || reason === 'media/unsupported_codec' ||
+    reason === 'no_sdp_answer' || reason.startsWith('video/');
 }
 
 export function remoteFailureMessage(reason: string): string {

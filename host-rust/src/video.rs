@@ -1130,6 +1130,8 @@ pub async fn probe(size:(u32,u32),display:String,portal:Option<Arc<crate::portal
     let (tx,mut rx)=mpsc::channel(4);
     let sequence=Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (selection, settings)=probe_plan()?;
+    #[cfg(target_env = "ohos")]
+    let _capture_lease = crate::ohos::CaptureLease::new(settings.embedded_cursor);
     let _reader=EncoderTask(tokio::spawn(read_encoder(size,display,portal,tx,settings,sequence,Arc::new(AtomicBool::new(false)),Arc::new(Semaphore::new(4)),selection)));
     let mut count=0;
     let mut bytes=0;
@@ -1182,6 +1184,10 @@ pub async fn stream_desktop_at(pc: Arc<RTCPeerConnection>, track: Arc<crate::vid
     let budget=Arc::new(Semaphore::new(4));
     let sequence = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let mut current = *settings.borrow_and_update();
+    // A viewer settings change can restart the reader without ending the
+    // authorized capture. Keep the demand lease for the whole video stream.
+    #[cfg(target_env = "ohos")]
+    let _capture_lease = crate::ohos::CaptureLease::new(current.embedded_cursor);
     if !track.supports(current.codec) && track.supports(VideoCodec::H265) {
         current.codec = VideoCodec::H265; // H265-only remote video offer.
         applied.send_replace(current);
@@ -1223,7 +1229,7 @@ pub async fn stream_desktop_at(pc: Arc<RTCPeerConnection>, track: Arc<crate::vid
     let (mut window_frames, mut window_skipped) = (0u64, 0u64);
     let mut send_interrupted=false;
     #[cfg(target_env = "ohos")]
-    let mut reported_size = None;
+    let mut reported_format = None;
     'stream: loop {
         if reload.has_changed().unwrap_or(false) || reload_pending {
             reload_pending = false;
@@ -1335,11 +1341,14 @@ pub async fn stream_desktop_at(pc: Arc<RTCPeerConnection>, track: Arc<crate::vid
                 if !frame.matches(&current) { continue; }
                 #[cfg(target_env = "ohos")]
                 if let Some(actual) = crate::ohos::actual_stream_size() {
-                    if reported_size != Some(actual) {
+                    let fps = current.fps.min(crate::ohos::capture_fps_limit());
+                    timeline.fps = u64::from(fps);
+                    let format = (actual, fps);
+                    if reported_format != Some(format) {
                         if let Some(sync) = sync_tx.as_ref() {
                             let _ = sync.send(crate::capture_setting::sync_payload(&current, actual));
                         }
-                        reported_size = Some(actual);
+                        reported_format = Some(format);
                     }
                 }
                 let duration = timeline.duration_after(frame.completed_at);
@@ -1882,13 +1891,11 @@ mod screen_frame_tests {
 }
 
 #[cfg(target_env = "ohos")]
-async fn read_ohos_encoder(size: (u32, u32), latest: mpsc::Sender<Arc<CompleteFrame>>,
+async fn read_ohos_encoder(_size: (u32, u32), latest: mpsc::Sender<Arc<CompleteFrame>>,
     mut settings: VideoSettings, sequence: Arc<std::sync::atomic::AtomicU64>, idr: Arc<AtomicBool>, budget: Arc<Semaphore>) -> Result<(), String> {
     settings.codec = VideoCodec::H264;
     settings.chroma = crate::capture_setting::CHROMA_420;
-    let output = settings.output.unwrap_or(size);
-    let mut encoder = crate::ohos::Encoder::open(output, settings.fps,
-        settings.max_kbps().unwrap_or(8000), settings.embedded_cursor).await?;
+    let mut encoder = crate::ohos::Encoder::open(settings.fps, settings.max_kbps().unwrap_or(8000)).await?;
     let mut tick = tokio::time::interval(Duration::from_millis(3));
     loop {
         if latest.is_closed() { return Ok(()); }

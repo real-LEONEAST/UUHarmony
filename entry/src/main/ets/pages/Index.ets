@@ -28,6 +28,7 @@ struct Index {
   private loginChecked:boolean=false;
   private loginChecking:boolean=false;
   private loginTarget:number=-1;
+  private loginPending:boolean=false;
   private directed:AuthClient|undefined=undefined;
   private scroller:Scroller=new Scroller();
   private visible:boolean=false;
@@ -36,17 +37,18 @@ struct Index {
   aboutToAppear():void {
     this.visible=true;this.restored=false;this.loginChecked=false;this.loginChecking=false;windowPolicy.applyRemote(false);
     this.loginTarget=takeLoginSlot();
+    this.loginPending=this.loginTarget>=0;
     // A directed add-account login drives the target AuthClient directly and never
     // activates it, so the account that is sharing or waiting keeps ownership.
     this.directed=this.loginTarget>=0?client.slotClient(this.loginTarget):undefined;
     if(this.directed){this.stopObserving=client.observeLogin(this.directed,(v:AuthView)=>{this.handleView(v);});}
-    else{accounts.activateDefault();this.stopObserving=client.observe((v:AuthView)=>{this.handleView(v);});}
+    else{this.stopObserving=client.observe((v:AuthView)=>{this.handleView(v);});}
     this.boot();this.timer=setInterval(()=>{this.seconds=Math.max(0,Math.ceil((this.view.qrExpiresAtMs-Date.now())/1000));this.nowMs=Date.now();},1000);
   }
   private handleView(v:AuthView):void{
     this.view=v;this.syncSmsTimers(v);this.smsDevicesPending=this.loginClient().smsLoginNeedsDevices();
     if(v.authMode!=='sms'){this.smsCode='';}
-    if(v.loggedIn&&this.visible&&!this.smsDevicesPending){this.finishLogin();}
+    if(v.loggedIn&&this.visible&&!this.smsDevicesPending){if(this.loginPending){this.finishLogin();}else if(this.restored){this.toDevices();}}
   }
   private loginClient():AuthClient{return this.directed?this.directed:client.slotClient(client.activeSlot());}
   private async boot():Promise<void>{
@@ -56,38 +58,45 @@ struct Index {
       this.restored=true;
       await this.directed.resume();
       this.smsDevicesPending=this.directed.smsLoginNeedsDevices();
-      if(this.directed.view.loggedIn&&!this.smsDevicesPending){this.finishLogin();}
+      if(this.directed.view.loggedIn&&!this.smsDevicesPending){if(this.loginPending){this.finishLogin();}else{this.toDevices();}}
       return;
     }
-    await accounts.bootAll();if(!this.visible||this.leaving){return;}this.restored=true;accounts.activateDefault();await client.boot();await client.resume();this.smsDevicesPending=client.smsLoginNeedsDevices();if(client.view.loggedIn&&!this.smsDevicesPending){this.finishLogin();}}
+    await accounts.bootAll();if(!this.visible||this.leaving){return;}this.restored=true;accounts.activateDefault();await client.boot();await client.resume();this.smsDevicesPending=client.smsLoginNeedsDevices();if(client.view.loggedIn&&!this.smsDevicesPending){if(this.loginPending){this.finishLogin();}else{this.toDevices();}}}
   // ArkTS strings cannot be zeroized; the UI only drops its references as early as it can.
   private clearSmsInputs():void {this.smsPhone='';this.smsCode='';}
-  aboutToDisappear():void {this.visible=false;this.stopObserving();if(this.timer>=0){clearInterval(this.timer);this.timer=-1;}this.clearSmsInputs();}
+  aboutToDisappear():void {this.visible=false;this.loginPending=false;this.stopObserving();if(this.timer>=0){clearInterval(this.timer);this.timer=-1;}this.clearSmsInputs();}
   onPageShow():void{
     this.visible=true;windowPolicy.applyRemote(false);
     if(this.directed){
-      if(this.restored){this.directed.resume();this.smsDevicesPending=this.directed.smsLoginNeedsDevices();if(this.directed.view.loggedIn&&!this.smsDevicesPending){this.finishLogin();}}
+      if(this.restored){this.directed.resume();this.smsDevicesPending=this.directed.smsLoginNeedsDevices();if(this.directed.view.loggedIn&&!this.smsDevicesPending){if(this.loginPending){this.finishLogin();}else{this.toDevices();}}}
       return;
     }
-    this.smsDevicesPending=client.smsLoginNeedsDevices();if(client.view.loggedIn&&!this.smsDevicesPending){this.finishLogin();}
+    this.smsDevicesPending=client.smsLoginNeedsDevices();if(this.restored&&client.view.loggedIn&&!this.smsDevicesPending){if(this.loginPending){this.finishLogin();}else{this.toDevices();}}
   }
   private async finishLogin():Promise<void>{
+    if(!this.loginPending){return;}
     const signedIn=this.directed?this.directed.view.loggedIn:client.view.loggedIn;
     if(this.leaving||!this.restored||this.loginChecked||this.loginChecking||!this.visible||!signedIn||this.loginClient().smsLoginNeedsDevices()){return;}
     this.loginChecking=true;
-    const slot=this.directed?this.loginTarget:client.activeSlot();
-    const result=await accounts.completeLogin(slot);
-    this.loginChecking=false;
-    if(!this.visible||this.leaving){return;}
-    if(result==='duplicate'){
-      if(!this.directed){const remaining=accounts.loggedSlots();if(remaining.length>0){client.activate(remaining[0]);}}
-      this.loginChecked=true;this.toDevices();
-      return;
+    try {
+      const slot=this.directed?this.loginTarget:client.activeSlot();
+      const result=await accounts.completeLogin(slot);
+      if(!this.visible||this.leaving){return;}
+      if(result==='duplicate'){
+        await accounts.logout(slot);
+        if(!this.directed){const remaining=accounts.loggedSlots();if(remaining.length>0){client.activate(remaining[0]);}}
+        this.loginPending=false;
+        this.loginChecked=true;this.toDevices();
+        return;
+      }
+      // Directed add-account success keeps the original account active; the newly
+      // logged-in slot is available in My without taking over the current share.
+      this.loginPending=false;
+      this.loginChecked=true;
+      this.toDevices();
+    } finally {
+      this.loginChecking=false;
     }
-    // Directed add-account success keeps the original account active; the newly
-    // logged-in slot is available in My without taking over the current share.
-    this.loginChecked=true;
-    this.toDevices();
   }
   onPageHide():void{this.visible=false;this.clearSmsInputs();}
   private toDevices():void {
@@ -105,20 +114,21 @@ struct Index {
   private async cancelAddition():Promise<void> {
     if(this.leaving||this.loginTarget<0){return;}
     this.leaving=true;
+    this.loginPending=false;
     this.clearSmsInputs();
     const target=this.loginClient();
     if(this.restored&&target.view.state!=='storage_error'){
       const pendingConfirmation=target.smsLoginNeedsDevices();
       if(!target.view.loggedIn||pendingConfirmation){
         await target.cancel();
-        if(target.view.loggedIn){await target.logout();}
+        if(target.view.loggedIn){await accounts.logout(target.slot);}
       }
     }
     // The original active account was never changed, so it remains current.
     if(this.visible){this.getUIContext().getRouter().back();}
   }
   private refreshQr():void{if(this.view.canResume){AlertDialog.show({title:'刷新登录二维码？',message:'会替换当前未过期二维码，请勿在官方UU中继续确认旧二维码。',primaryButton:{value:'保留当前',action:()=>{}},secondaryButton:{value:'刷新',action:()=>this.newQr()}});}else{this.newQr();}}
-  private async newQr():Promise<void>{const target=this.loginClient();await target.cancel();await target.start('begin');}
+  private async newQr():Promise<void>{this.loginPending=true;const target=this.loginClient();await target.cancel();await target.start('begin');}
   // Deadlines come from the auth snapshot; the local tick only renders the countdown.
   private syncSmsTimers(v:AuthView):void {
     const now:number=Date.now();
@@ -131,6 +141,7 @@ struct Index {
   private smsBusyNow():boolean {return smsBusy(this.view.smsState);}
   private async sendSmsCode():Promise<void> {const target:string=this.smsPhone;this.smsCode='';await this.loginClient().smsSend(target);if(this.view.smsMaskedPhone.length>0){setTimeout(()=>{this.getUIContext().getFocusController().requestFocus('smsCode');},60);}}
   private async submitSmsCode():Promise<void> {
+    this.loginPending=true;
     const code:string=this.smsCode;
     const confirmed:boolean=await this.loginClient().smsSubmit(code);
     this.smsCode='';
@@ -138,7 +149,7 @@ struct Index {
     if(confirmed){this.finishLogin();}
   }
   private async switchToQr():Promise<void> {this.clearSmsInputs();await this.loginClient().smsCancel();await this.newQr();}
-  private async retrySmsDevices():Promise<void> {const loaded:boolean=await this.loginClient().smsRetryDevices();this.smsDevicesPending=this.loginClient().smsLoginNeedsDevices();if(loaded){this.finishLogin();}}
+  private async retrySmsDevices():Promise<void> {this.loginPending=true;const loaded:boolean=await this.loginClient().smsRetryDevices();this.smsDevicesPending=this.loginClient().smsLoginNeedsDevices();if(loaded){this.finishLogin();}}
   private primaryLabel():string {
     if(this.view.state==='storage_error'){return '重试恢复登录';}
     if(this.view.pending){return this.view.qr.length>0||this.view.state==='scanned'?'正在检查授权…':'正在获取二维码…';}
@@ -146,7 +157,7 @@ struct Index {
     if(this.view.canResume){return this.view.suspended?'继续登录':'检查授权结果';}
     return this.view.qr.length>0?'重新获取二维码':'获取登录二维码';
   }
-  private primaryAction():void {if(this.view.state==='storage_error'||this.view.canResume){this.loginClient().resume();}else{this.refreshQr();}}
+  private primaryAction():void {if(this.view.state==='storage_error'||this.view.canResume){this.loginPending=true;this.loginClient().resume();}else{this.refreshQr();}}
   build(){
     Scroll(this.scroller){Column({space:18}){
       Row({space:12}){Text('UH').fontColor(UiColor.onPrimary).fontWeight(FontWeight.Bold).fontSize(20).width(46).height(46).textAlign(TextAlign.Center).backgroundColor(UiColor.primary).borderRadius(14);Column({space:3}){Text('UUHarmony').fontSize(19).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%');Text('UU远控 · 非官方客户端').fontSize(12).fontColor(UiColor.secondary).width('100%')}.layoutWeight(1)}.width('100%').margin({bottom:12})
@@ -164,7 +175,7 @@ struct Index {
           Text('账号已登录，但还没取到本账号最新的设备列表，本次登录尚未完成。').fontSize(UiFont.caption).fontColor(UiColor.secondary).lineHeight(19).width('100%')
           Text(this.view.message).id('smsDeviceStatus').fontSize(UiFont.body).fontColor(UiColor.text).textAlign(TextAlign.Center).lineHeight(24).width('100%')
           UiActionButton({label:'重试加载设备列表',available:!this.view.pending,onAction:()=>{this.retrySmsDevices();}}).id('smsRetryDevices')
-          UiSecondaryButton({label:'退出登录并改回扫码',available:!this.view.pending,onAction:()=>{this.loginClient().logout();}}).id('smsPendingLogout')
+          UiSecondaryButton({label:'退出登录并改回扫码',available:!this.view.pending,onAction:()=>{accounts.logout(this.loginClient().slot);}}).id('smsPendingLogout')
         }.padding(UiSpace.card).width('100%').backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
         }else if(this.smsMode()){
         Column({space:12}){
@@ -241,7 +252,7 @@ struct Index {
       }.padding(16).width('100%').backgroundColor(UiColor.surface).borderRadius(16)}
       if(this.view.canResume){Button('取消当前授权').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(UiColor.secondary).height('auto').constraintSize({minHeight:48}).onClick(()=>{this.loginClient().cancel();})}
       Text(this.smsMode()?'非官方客户端，请勿向他人分享验证码。':'登录信息由系统安全保存。请勿向他人分享登录二维码或授权链接。').fontSize(UiFont.caption).fontColor(UiColor.secondary).lineHeight(19).width('100%')
-    }.padding({left:24,right:24,top:this.safeTop+20,bottom:this.safeBottom+20}).width('100%').constraintSize({maxWidth:560})}.width('100%').height('100%').scrollBar(BarState.Off).backgroundColor(UiColor.background)
+    }.padding({left:24,right:24,top:this.safeTop+20,bottom:this.safeBottom+20}).width('100%').constraintSize({maxWidth:560})}.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off).backgroundColor(UiColor.background)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM],[LayoutSafeAreaEdge.TOP,LayoutSafeAreaEdge.BOTTOM])
       .expandSafeArea([SafeAreaType.SYSTEM],[SafeAreaEdge.TOP,SafeAreaEdge.BOTTOM])
   }

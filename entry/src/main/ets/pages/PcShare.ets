@@ -5,7 +5,8 @@ import { windowPolicy } from './WindowPolicy';
 import { session } from './SessionClient';
 import { UiColor,UiFont,UiSpace,UiActionButton,UiSecondaryButton,UiNotice } from './UiFoundation';
 import { pcHost,ShareView,emptyShare,HostDisplay } from '../pc/PcHostService';
-import { hostBusy,hostDisplayName,hostStopping,inputPermissionLabel } from '../pc/PcHostModel';
+import { hostBusy,hostDisplayName,hostStopping,inputPermissionLabel,ShareQuality,shareQualityLabel,
+  shareQualitySize,shareQualityMaxFps } from '../pc/PcHostModel';
 import { libraryTabState } from './LibraryTabState';
 import { AppNavigation } from '../pc/AppNavigation';
 import { DeviceRow, deviceName } from './DeviceListModel';
@@ -47,7 +48,7 @@ struct PcShare {
     const host=pcHost.hostClient;
     this.offAuth=host.monitor((value:AuthView)=>{
       this.auth=value;
-      if(value.loggedIn){accountMeta.bind(host.slot,value.wallpaperAccountKey||'');}
+      if(value.loggedIn){accountMeta.bind(host.slot,value.accountIdentity||value.wallpaperAccountKey||'',value.wallpaperAccountKey||'');}
     });
     this.offShare=pcHost.observe((value:ShareView)=>{this.share=value;if(!value.online||!value.assistance||value.deviceId.length===0){this.revealCode=false;}});
     pcHost.syncAccount();pcHost.refreshDisplays();this.sound=pcHost.sound;if(host.view.loggedIn){host.refreshDevices(false);}
@@ -120,6 +121,34 @@ struct PcShare {
   private changeCode():void {
     this.getUIContext().showAlertDialog({title:'更换临时验证码？',message:'旧验证码将失效，请将新验证码提供给可信联系人。',primaryButton:{value:'保留当前',action:()=>{}},secondaryButton:{value:'更换验证码',action:()=>{this.revealCode=false;pcHost.resetCode();}}});
   }
+  @Builder qualityOption(quality:ShareQuality,buttonId:string) {
+    Column({space:4}){
+      UiSecondaryButton({
+        label:(this.share.quality===quality?'已选 · ':'')+shareQualityLabel(quality),
+        available:this.share.canChangeQuality,
+        onAction:()=>pcHost.setQuality(quality)
+      }).id(buttonId)
+      Text(shareQualitySize(quality)+' · 最高 '+shareQualityMaxFps(quality)+' 帧')
+        .fontSize(UiFont.caption).fontColor(UiColor.secondary).textAlign(TextAlign.Center)
+    }.layoutWeight(1)
+  }
+  @Builder qualitySettings() {
+    Column({space:8}){
+      Text('共享画质').fontSize(UiFont.body).fontWeight(FontWeight.Medium).fontColor(UiColor.text)
+      Row({space:8}){
+        this.qualityOption(ShareQuality.Original,'pcOriginalQuality')
+        this.qualityOption(ShareQuality.High,'pcHighQuality')
+      }.width('100%').alignItems(VerticalAlign.Top)
+      Row({space:8}){
+        this.qualityOption(ShareQuality.Balanced,'pcBalancedQuality')
+        this.qualityOption(ShareQuality.Smooth,'pcSmoothQuality')
+      }.width('100%').alignItems(VerticalAlign.Top)
+      if(this.share.qualityMessage){
+        Text(this.share.qualityMessage).id('pcQualityMessage')
+          .fontSize(UiFont.caption).fontColor(UiColor.secondary)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
   @Builder overview() {
     Column({space:18}) {
       Row({space:14}) {
@@ -131,22 +160,12 @@ struct PcShare {
       }.width('100%')
       Text(this.share.message).id('pcShareState').fontSize(UiFont.body).fontColor(UiColor.text).width('100%')
       if(this.share.settingsMessage){UiNotice({text:this.share.settingsMessage})}
+      this.qualitySettings()
       this.permissions()
       if(this.share.encoderKnown&&!this.share.encoder){UiNotice({text:'未检测到系统 H.264 视频编码器，当前无法向其他设备发送屏幕画面。仍可连接其他电脑。'})}
       if(this.share.soundRequested&&this.share.phase==='sharing'){Text(this.share.audioFrames>0?'已采集系统声音，远端播放待确认':'已请求系统声音，等待音频数据').fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')}
       if(this.share.viewerBusy&&this.share.phase!=='waiting'){UiNotice({text:'请先断开当前远控连接，再启动共享。'})}
       if(!hostBusy(this.share.phase)&&this.share.phase!=='waiting'){
-        Text('共享画质').fontSize(UiFont.body).fontWeight(FontWeight.Medium).fontColor(UiColor.text)
-        Row({space:8}){
-          Column(){
-            UiSecondaryButton({label:this.share.smooth?'原画':'已选 · 原画',onAction:()=>pcHost.setSmooth(false)}).id('pcOriginalQuality')
-          }.layoutWeight(1)
-          Column(){
-            UiSecondaryButton({label:this.share.smooth?'已选 · 流畅':'流畅',onAction:()=>pcHost.setSmooth(true)}).id('pcSmoothQuality')
-          }.layoutWeight(1)
-        }.width('100%')
-        Text(this.share.smooth?'按屏幕比例限制在 1920 × 1080 范围内，最高 30 帧。':'申请屏幕原始分辨率，连接后可查看编码器输出尺寸。')
-          .fontSize(UiFont.caption).fontColor(UiColor.secondary)
         Row({space:12}){Text('共享系统声音').fontColor(UiColor.text).layoutWeight(1);Toggle({type:ToggleType.Switch,isOn:this.sound}).onChange((value:boolean)=>{this.sound=value;pcHost.setSound(value);})}.width('100%')
         Text('仅共享系统播放声音；受系统授权与应用音频捕获策略限制。').fontColor(UiColor.secondary).fontSize(UiFont.caption)
         Row({space:12}){
@@ -166,13 +185,17 @@ struct PcShare {
       }
       if(hostBusy(this.share.phase)||this.share.phase==='waiting'){
         if(this.share.streamWidth>0&&this.share.streamHeight>0){
-          Text((this.share.smooth?'流畅':'原画')+' · 目标 '+this.share.streamWidth+' × '+this.share.streamHeight+(this.share.smooth?' · 最高 30 帧':''))
+          Text(shareQualityLabel(this.share.quality)+' · 目标 '+this.share.streamWidth+' × '+this.share.streamHeight+' · 最高 '+shareQualityMaxFps(this.share.quality)+' 帧')
             .id('pcStreamSize').fontSize(UiFont.caption).fontColor(UiColor.secondary)
           if((this.share.encodedWidth||0)>0&&(this.share.encodedHeight||0)>0){
             Text('实际编码 '+this.share.encodedWidth+' × '+this.share.encodedHeight).id('pcEncodedSize')
               .fontSize(UiFont.body).fontColor(UiColor.text)
           }
-          Text('停止共享后可切换画质。').fontSize(UiFont.caption).fontColor(UiColor.secondary)
+          if(this.share.encodedFps!==undefined){
+            Text('鸿蒙被控端编码输出 '+this.share.encodedFps+' 帧/秒').id('pcEncodedFps')
+              .fontSize(UiFont.body).fontColor(UiColor.text)
+            Text('静止画面可能降低编码输出帧率。').fontSize(UiFont.caption).fontColor(UiColor.secondary)
+          }
         }
         Row(){UiActionButton({label:this.stopLabel(),available:this.share.phase!=='stopping',onAction:()=>this.stopSharing()}).id('pcStopSharing')}.width('100%').constraintSize({maxWidth:240})
       }else{

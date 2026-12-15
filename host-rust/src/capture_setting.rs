@@ -233,12 +233,12 @@ fn apply_rpc(rpc: &[WireField], settings: &watch::Sender<VideoSettings>, native:
         return None;
     }
     next.fps = next.fps.clamp(MIN_FPS, MAX_FPS);
-    // The consented HarmonyOS encoder surface remains fixed for the sharing session.
-    // Report the actual format rather than claiming a requested resize was applied.
+    // The HarmonyOS host owns the capture size. Keep the viewer's FPS request
+    // so the encoder can apply the current local limit when it changes.
     #[cfg(target_env = "ohos")]
     {
-        next.fps = next.fps.clamp(1, crate::ohos::capture_fps_limit());
-        next.output = crate::ohos::stream_size();
+        next.fps = next.fps.min(60);
+        next.output = crate::ohos::actual_stream_size().or_else(crate::ohos::stream_size);
         next.codec = VideoCodec::H264;
         next.chroma = CHROMA_420;
     }
@@ -299,10 +299,13 @@ pub fn screen_sources(seq: u64, timestamp: u64, native: (u32, u32), output: Opti
 /// Message 25 CaptureSettingSync payload reporting what the host now encodes.
 pub fn sync_payload(settings: &VideoSettings, native: (u32, u32)) -> Vec<u8> {
     let size = settings.output.unwrap_or(native);
+    let fps = settings.fps;
     #[cfg(target_env = "ohos")]
     let size = crate::ohos::actual_stream_size().unwrap_or(size);
+    #[cfg(target_env = "ohos")]
+    let fps = fps.min(crate::ohos::capture_fps_limit());
     let mut out = Vec::new();
-    put_varint(1, u64::from(settings.fps), &mut out);
+    put_varint(1, u64::from(fps), &mut out);
     put_varint(2, settings.quality, &mut out);
     put_varint(3, settings.chroma, &mut out);
     if settings.custom_bps > 0 { put_varint(4, u64::from(settings.custom_bps), &mut out); }

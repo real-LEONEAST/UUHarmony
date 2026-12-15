@@ -2,6 +2,7 @@
 #define UU_PC_HOST_SHARE_SIZE_H
 
 #include <algorithm>
+#include <array>
 #include <numeric>
 
 namespace uu::pc {
@@ -10,10 +11,21 @@ struct ShareSize {
   int height;
 };
 
-// Keep the long edge within 1920 and the short edge within 1080.
-inline ShareSize SmoothShareSize(int width, int height, int width_alignment, int height_alignment) {
-  const int max_width = std::min(width, width >= height ? 1920 : 1080);
-  const int max_height = std::min(height, width >= height ? 1080 : 1920);
+struct ShareProfile {
+  int long_edge;
+  int short_edge;
+  int fps_limit;
+};
+
+// IDs are shared with PcHostModel.ets. Zero edges select the native screen size.
+inline constexpr std::array<ShareProfile, 4> kShareProfiles{{
+    {0, 0, 60}, {1920, 1080, 30}, {2304, 1296, 45}, {2560, 1440, 60},
+}};
+
+constexpr ShareSize ScaledShareSize(int width, int height, int width_alignment, int height_alignment,
+                                    const ShareProfile& profile) {
+  const int max_width = std::min(width, width >= height ? profile.long_edge : profile.short_edge);
+  const int max_height = std::min(height, width >= height ? profile.short_edge : profile.long_edge);
   const int divisor = std::gcd(width, height);
   const int unit_width = width / divisor;
   const int unit_height = height / divisor;

@@ -25,10 +25,13 @@ bool uu_host_wants_embedded_cursor();
 int uu_host_start();
 void uu_host_stop();
 int x11_release_all();
-int uu_media_start_options_for_pc(int, int, bool, int, bool, bool);
+int uu_media_start_options_for_pc(int, int, bool, int, bool, bool, int, int);
+int uu_media_update_profile(int, int, int);
 int uu_host_set_dimensions(uint32_t, uint32_t);
-int uu_host_set_display(uint32_t, uint32_t, uint32_t, uint32_t);
+int uu_host_set_display(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+int uu_host_set_quality(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 uint64_t uu_host_stream_size();
+uint32_t uu_host_capture_fps_limit();
 void uu_input_set_display(int, int, int);
 void uu_media_stop();
 int uu_media_state();
@@ -76,26 +79,50 @@ void ReleaseCapture() {
   x11_release_all();
 }
 napi_value StopCapture(napi_env env, napi_callback_info) { ReleaseCapture(); return Integer(env, 0); }
+bool ResolveShareSize(int width, int height, const uu::pc::ShareProfile& profile, uu::pc::ShareSize& stream) {
+  if (profile.long_edge == 0) return true;
+  auto* capability = OH_AVCodec_GetCapability("video/avc", true);
+  int32_t width_alignment = 0, height_alignment = 0;
+  if (!capability || OH_AVCapability_GetVideoWidthAlignment(capability, &width_alignment) != AV_ERR_OK ||
+      OH_AVCapability_GetVideoHeightAlignment(capability, &height_alignment) != AV_ERR_OK ||
+      width_alignment < 1 || height_alignment < 1 || width_alignment > width || height_alignment > height) return false;
+  stream = uu::pc::ScaledShareSize(width, height, width_alignment, height_alignment, profile);
+  return stream.width > 0 && stream.height > 0 &&
+      OH_AVCapability_AreVideoSizeAndFrameRateSupported(capability, stream.width, stream.height, profile.fps_limit);
+}
 napi_value ConfigureDisplay(napi_env env,napi_callback_info info) {
   napi_value args[4];size_t count=4;napi_get_cb_info(env,info,&count,args,nullptr,nullptr);
-  int32_t w=0,h=0,id=-1;
-  bool smooth = false;
-  if (count < 3 || (count == 4 && napi_get_value_bool(env, args[3], &smooth) != napi_ok) ||
+  int32_t w=0,h=0,id=-1,profile_id=0;
+  if (count < 3 || (count == 4 && napi_get_value_int32(env, args[3], &profile_id) != napi_ok) ||
+      profile_id < 0 || static_cast<size_t>(profile_id) >= uu::pc::kShareProfiles.size() ||
       napi_get_value_int32(env,args[0],&w)!=napi_ok||napi_get_value_int32(env,args[1],&h)!=napi_ok||
       napi_get_value_int32(env,args[2],&id)!=napi_ok||id<0||w<1||h<1||w>8192||h>8192) return Integer(env,-1);
+  const auto& profile = uu::pc::kShareProfiles[profile_id];
   uu::pc::ShareSize stream{0, 0};
-  if (smooth) {
-    auto* capability = OH_AVCodec_GetCapability("video/avc", true);
-    int32_t width_alignment = 0, height_alignment = 0;
-    if (!capability || OH_AVCapability_GetVideoWidthAlignment(capability, &width_alignment) != AV_ERR_OK ||
-        OH_AVCapability_GetVideoHeightAlignment(capability, &height_alignment) != AV_ERR_OK ||
-        width_alignment < 1 || height_alignment < 1 || width_alignment > w || height_alignment > h) return Integer(env, -2);
-    stream = uu::pc::SmoothShareSize(w, h, width_alignment, height_alignment);
-    if (stream.width < 1 || stream.height < 1 ||
-        !OH_AVCapability_AreVideoSizeAndFrameRateSupported(capability, stream.width, stream.height, 30)) return Integer(env, -2);
-  }
-  if (uu_host_set_display(w, h, stream.width, stream.height) != 0) return Integer(env,-1);
+  if (!ResolveShareSize(w, h, profile, stream)) return Integer(env, -2);
+  if (uu_host_set_display(w, h, stream.width, stream.height, profile.fps_limit) != 0) return Integer(env,-1);
   uu_input_set_display(id,w,h);return Integer(env,0);
+}
+napi_value SetShareQuality(napi_env env, napi_callback_info info) {
+  napi_value args[3];
+  size_t count = 3;
+  napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+  int32_t width = 0, height = 0, profile_id = 0;
+  if (count != 3 || napi_get_value_int32(env, args[0], &width) != napi_ok ||
+      napi_get_value_int32(env, args[1], &height) != napi_ok ||
+      napi_get_value_int32(env, args[2], &profile_id) != napi_ok || width < 1 || height < 1 ||
+      width > 8192 || height > 8192 || profile_id < 0 ||
+      static_cast<size_t>(profile_id) >= uu::pc::kShareProfiles.size()) return Integer(env, -1);
+
+  const auto& profile = uu::pc::kShareProfiles[profile_id];
+  uu::pc::ShareSize stream{0, 0};
+  if (!ResolveShareSize(width, height, profile, stream)) return Integer(env, -2);
+  if (uu_host_set_quality(width, height, stream.width, stream.height, profile.fps_limit) != 0) return Integer(env, -1);
+
+  const int updated = uu_media_update_profile(stream.width ? stream.width : width,
+      stream.height ? stream.height : height, profile.fps_limit);
+  // A valid profile is saved for subsequent captures even if the running one rejects the resize.
+  return Integer(env, updated == 0 ? 1 : updated < 0 ? 2 : 0);
 }
 napi_value Stop(napi_env env, napi_callback_info) {
   uu_host_stop();
@@ -152,7 +179,8 @@ napi_value StartCapture(napi_env env, napi_callback_info info) {
   const int stream_width = size ? static_cast<int>(size >> 32) : width;
   const int stream_height = size ? static_cast<int>(uint32_t(size)) : height;
   const bool show_cursor = !primary && (uu_host_capture_requests() == 0 || uu_host_wants_embedded_cursor());
-  return Integer(env, uu_media_start_options_for_pc(stream_width, stream_height, sound, size ? 30 : 60, show_cursor, primary));
+  return Integer(env, uu_media_start_options_for_pc(stream_width, stream_height, sound,
+                                                    uu_host_capture_fps_limit(), show_cursor, primary, width, height));
 }
 void OnAuthorized(Input_InjectionStatus) {}
 napi_value RequestInput(napi_env env, napi_callback_info) {
@@ -327,6 +355,7 @@ napi_value Register(napi_env env, napi_value exports) {
     {"refreshQr", nullptr, Refresh, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"startHost", nullptr, StartHost, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"configureDisplay", nullptr, ConfigureDisplay, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"setShareQuality", nullptr, SetShareQuality, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"stopCapture", nullptr, StopCapture, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"stopCaptureAsync", nullptr, StopCaptureAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"startCapture", nullptr, StartCapture, nullptr, nullptr, nullptr, napi_default, nullptr},

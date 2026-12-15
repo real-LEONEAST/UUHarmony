@@ -1,7 +1,7 @@
 {
-  "versionCode": 1001014,
-  "versionName": "1.1.14",
-  "notes": "支持多账号登录、凭证隔离与默认被控账号；优化账号备注、设备分组和封面缓存；整理“我的”和“关于”页面，保留版本信息与检查更新入口。",
-  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.1.14/UUHarmony-v1.1.14.hap",
+  "versionCode": 1001015,
+  "versionName": "1.1.15",
+  "notes": "【重要】应用包名由 com.example.uus3c 正式更名为 com.leoneast.uuharmony，需卸载旧版后全新安装。新增：鸿蒙 PC 免 ACL 无感 Ctrl+V 跨端粘贴、双向剪贴板修复、PC 整段发送输入框（可拖动/折叠/独立子窗缩放/一键放回）、Swiper 滑动分页自定义快捷键（复用电脑键盘选键，新增 Alt+Space）、双端 Backspace 滑动退格与右滑恢复、PC 顶栏多显示器自适应宽度、四档共享画质与防卡死修复、放宽 H.265 自动回退 H.264 策略及多账号稳定性修复。",
+  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.1.15/UUHarmony-v1.1.15.hap",
   "store": "https://www.sydxky.cn/detail.php?id=1341"
 }

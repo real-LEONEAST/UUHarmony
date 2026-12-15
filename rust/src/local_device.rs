@@ -1,4 +1,8 @@
 use super::*;
+fn is_harmony_os(os: &str) -> bool {
+    let os = os.to_ascii_lowercase();
+    os.contains("harmonyos") || os.contains("openharmony")
+}
 impl Core {
     pub(crate) fn accept_device_profile(&mut self, profile:&Value) {
         if !profile.is_object() { return; }
@@ -32,7 +36,13 @@ impl Core {
             _ => false,
         }
     }
-    pub(crate) fn registration_path(&self)->Option<&'static str>{match self.local_kind(){Some("mobile")=>Some("/api/v1/device/android/init"),Some("pc")=>Some("/api/v1/device/windows/init"),_=>None}}
+    pub(crate) fn registration_path(&self)->Option<&'static str>{match self.local_kind(){
+        // HarmonyOS phones/tablets register through the HarmonyOS endpoint so the server lists them
+        // as HarmonyOS instead of Android; the request body schema is identical to android/init.
+        Some("mobile") if is_harmony_os(self.device_profile["os"].as_str().unwrap_or(""))=>Some("/api/v1/device/harmonyos/init"),
+        Some("mobile")=>Some("/api/v1/device/android/init"),
+        Some("pc")=>Some("/api/v1/device/windows/init"),
+        _=>None}}
     pub(crate) fn mobile_registration_profile(&self, alias:Option<&str>)->Value {
         let mut body=json!({"client_id":self.id.client_id,"system_id":self.id.system_id,"install_id":self.id.machine_guid,
           "system_version":self.device_profile["os"],"model":self.device_profile["model"],"abi":self.device_profile["cpu"],
@@ -235,6 +245,15 @@ impl Core {
     #[test] fn expired_after_accepted_migration_explains_relogin(){let (mut c,r,_)=migration_request();c.migration_alias=None;let next=c.response(json!({"id":r["request"]["id"],"httpStatus":200,"body":json!({"code":0,"data":{"device_id":"new"}}).to_string()}));let reply=c.response(json!({"id":next["request"]["id"],"httpStatus":400,"body":json!({"code":1120}).to_string()}));assert_eq!(reply["view"]["state"],"expired");assert_eq!(reply["view"]["deviceMigration"],"needs_relogin");assert!(reply["view"]["message"].as_str().unwrap().contains("重新扫码"));assert_eq!(c.id.device_id,"new");assert!(!c.logged());}
     #[test] fn current_device_exact_match_readback_and_conflict(){
         for (current_id,current_platform,bound_platform,expected,rows) in [("new",2,None,2,1),("other",2,None,-1,0),("new",2,Some(2),2,1),("new",2,Some(1),-1,1)]{let mut c=Core::default();c.accept_device_profile(&json!({"name":"phone","deviceType":"phone"}));c.id.client_id="client".into();c.id.device_id="new".into();c.id.registered_kind="mobile".into();c.account.token="token".into();c.account.user_id="account".into();let r=c.call(json!({"op":"refresh"}));let list=if let Some(p)=bound_platform{vec![json!({"device_id":"new","platform":p})]}else{vec![]};let body=json!({"code":0,"data":{"current_device":{"device_id":current_id,"platform":current_platform},"my_binded_devices":list}});let result=c.response(json!({"id":r["request"]["id"],"httpStatus":200,"body":body.to_string()}));assert_eq!(result["view"]["migrationReadback"],expected);assert_eq!(c.devices.len(),rows);assert_eq!(c.migration_status,if expected==2{"success"}else{"readback_unconfirmed"});if bound_platform==Some(1){assert!(c.devices[0]["fields"]["platform"].is_null());}}
+    }
+    #[test]fn harmony_mobile_registers_through_harmonyos_endpoint(){
+        let mut c=Core::default();
+        c.accept_device_profile(&json!({"name":"phone","deviceType":"phone","os":"OpenHarmony-7.0.0.130"}));
+        assert_eq!(c.registration_path(),Some("/api/v1/device/harmonyos/init"));
+        c.accept_device_profile(&json!({"name":"phone","deviceType":"phone","os":"HarmonyOS 6.0.1"}));
+        assert_eq!(c.registration_path(),Some("/api/v1/device/harmonyos/init"));
+        c.accept_device_profile(&json!({"name":"phone","deviceType":"phone","os":"Android 14"}));
+        assert_eq!(c.registration_path(),Some("/api/v1/device/android/init"));
     }
     #[test]fn optional_empty_hardware_does_not_discard_system_name(){let mut c=Core::default();c.accept_device_profile(&json!({"name":"我的鸿蒙电脑","os":"HarmonyOS","cpu":"","model":"","screen":""}));assert_eq!(c.registration_profile()["name"],"我的鸿蒙电脑");assert_eq!(c.device_profile["cpu"],"Unknown");}
 }

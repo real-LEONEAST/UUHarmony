@@ -75,7 +75,9 @@ test('waiting-only share allows switching the operated account but real share/se
 test('PC host separates waiting-for-viewer from real share activity', () => {
   const host = read('entry/src/main/ets/pc/PcHostService.ets');
   const getters = host.slice(host.indexOf('get waitingForConnection'), host.indexOf('get blocksOutgoing'));
-  const model = read('entry/src/main/ets/pc/PcHostModel.ets').replace(/^import .*$/gm, '').replace(/^export /gm, '');
+  const model = read('entry/src/main/ets/pc/PcHostModel.ets').replace(/^import .*$/gm, '').replace(/^export /gm, '')
+    // strip-only TypeScript cannot erase enums; the members are plain numbers.
+    .replace(/enum ShareQuality \{[\s\S]*?\}/, 'const ShareQuality={Original:0,Smooth:1,Balanced:2,High:3};');
   const Host = vm.runInNewContext(stripTypeScriptTypes(model + '\n(class Host { '+getters+' })'), {});
   const state = new Host();
   state.view = {phase:'waiting',keepPrimary:true};

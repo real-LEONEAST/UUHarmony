@@ -95,6 +95,13 @@ impl Controller {
             _ => Self::Other,
         }
     }
+    /// Whether a desktop stream for this controller should composite the cursor into the video.
+    /// Windows and mobile viewers draw their own pointer, so embedding one too would show two
+    /// cursors (the "ghost cursor" report). Only desktop-class viewers that do not draw one
+    /// keep the embedded cursor as the default.
+    pub fn default_embedded_cursor(self) -> bool {
+        !matches!(self, Self::Windows | Self::Mobile)
+    }
 }
 /// Mac viewer with 「使用 macOS 快捷键」 off sends Cmd as VK_LWIN (verified: Cmd 0x5B, Option 0xA4,
 /// Ctrl 0xA2). Cmd is held back until we know whether it starts a Mac shortcut.
@@ -1192,6 +1199,11 @@ mod touch_tests {
         assert_eq!(Controller::from_platform(Some(&json!("MacOS"))), Controller::Mac);
         assert_eq!(Controller::from_platform(Some(&json!(1))), Controller::Windows);
         assert_eq!(Controller::from_platform(None), Controller::Other);
+        // Windows and mobile viewers draw their own cursor: embedding one too would double it.
+        assert!(!Controller::Windows.default_embedded_cursor());
+        assert!(!Controller::Mobile.default_embedded_cursor());
+        assert!(Controller::Mac.default_embedded_cursor());
+        assert!(Controller::Other.default_embedded_cursor());
     }
     #[test]
     fn a_press_scrolls_past_the_slop_and_selects_when_held() {

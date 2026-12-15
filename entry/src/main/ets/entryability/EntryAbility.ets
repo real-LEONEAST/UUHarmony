@@ -3,7 +3,9 @@ import { virtualSelection } from '../pages/VirtualPlanSelection';
 import { AuthView } from '../pages/AuthClient';
 import { accountMeta } from '../pages/AccountMeta';
 import { initializeDataOwner } from '../pages/AccountDataScope';
-import { UIAbility, Configuration, ConfigurationConstant } from '@kit.AbilityKit';
+import { UIAbility, Configuration, ConfigurationConstant, wantAgent } from '@kit.AbilityKit';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { appAppearance } from '../pages/AppAppearance';
@@ -13,6 +15,7 @@ import { session } from '../pages/SessionClient';
 import { windowPolicy } from '../pages/WindowPolicy';
 import { pcHost } from '../pc/PcHostService';
 import { pcFileWindows } from '../pc/PcFileWindows';
+import { pcKeyboardWindows } from '../pc/PcKeyboardWindows';
 import type { TrayController } from '../pc/PcTray';
 import { localDeviceProfile } from '../pages/LocalDeviceProfile';
 
@@ -23,6 +26,37 @@ export default class EntryAbility extends UIAbility {
   private closeStage:window.WindowStage|undefined=undefined;
   private hidingWindow:window.Window|undefined=undefined;
   private destroyed:boolean=false;
+  private offHost:()=>void=()=>{};
+  private keepAliveRunning:boolean=false;
+  private keepAliveSerial:number=0;
+  private syncKeepAlive():void{
+    if(!pcHost.supported){return;}
+    const active=pcHost.view.enabled===true&&['waiting','preparing','sharing'].includes(pcHost.view.phase);
+    if(active){this.startKeepAlive();}else{this.stopKeepAlive();}
+  }
+  private startKeepAlive():void{
+    if(this.keepAliveRunning||this.keepAliveSerial>0){return;}
+    const serial=++this.keepAliveSerial;
+    (async()=>{
+      try{
+        const agent=await wantAgent.getWantAgent({
+          wants:[{bundleName:this.context.abilityInfo.bundleName,abilityName:this.context.abilityInfo.name}],
+          actionType:wantAgent.OperationType.START_ABILITY,requestCode:0,
+          actionFlags:[wantAgent.WantAgentFlags.CONSTANT_FLAG]
+        });
+        await backgroundTaskManager.startBackgroundRunning(this.context,backgroundTaskManager.BackgroundMode.TASK_KEEPING,agent);
+        if(serial===this.keepAliveSerial){this.keepAliveRunning=true;hilog.info(0x0303,'UUHost','background_keep_alive=on');}
+        else{await backgroundTaskManager.stopBackgroundRunning(this.context);}
+      }catch(error){hilog.warn(0x0303,'UUHost','background_keep_alive_failed code=%{public}d',(error as BusinessError).code||0);}
+      finally{if(serial===this.keepAliveSerial){this.keepAliveSerial=0;}}
+    })();
+  }
+  private stopKeepAlive():void{
+    if(!this.keepAliveRunning&&this.keepAliveSerial===0){return;}
+    this.keepAliveSerial++;
+    const wasRunning=this.keepAliveRunning;this.keepAliveRunning=false;
+    if(wasRunning){backgroundTaskManager.stopBackgroundRunning(this.context).then(()=>{hilog.info(0x0303,'UUHost','background_keep_alive=off');}).catch(()=>{});}
+  }
   private closeWindow=():boolean=>{
     if(this.tray?.isExiting()){return false;}
     const current=this.mainWindow;
@@ -64,10 +98,12 @@ export default class EntryAbility extends UIAbility {
     windowPolicy.attach(stage,this.context);
     if(pcHost.supported){
       pcFileWindows.attach(stage);
+      pcKeyboardWindows.attach(stage);
       this.mainWindow=stage.getMainWindowSync();
       try{this.mainWindow.on('windowWillClose',this.closeWindowAsync);}
       catch(_){try{stage.on('windowStageClose',this.closeWindow);this.closeStage=stage;}catch(_){hilog.warn(0x0303,'UUTitle','main_close_listener_unavailable');}}
       this.installTray();
+      this.offHost=pcHost.observe(()=>this.syncKeepAlive());this.syncKeepAlive();
     }
     stage.on('windowStageEvent',(event:window.WindowStageEventType)=>{if(event===window.WindowStageEventType.INACTIVE){session.setWindowActive(false);}else if(event===window.WindowStageEventType.ACTIVE){session.setWindowActive(true);}});
     stage.loadContent('pages/Index');
@@ -80,6 +116,7 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     session.setForeground(true,false);
+    this.syncKeepAlive();
     AppStorage.setOrCreate('uuRecordingPermissionRevision',(AppStorage.get<number>('uuRecordingPermissionRevision') ?? 0)+1);
     try{session.setWindowActive(this.mainWindow?.isFocused()===true);}catch(_){session.setWindowActive(false);}
     client.resume();
@@ -87,6 +124,7 @@ export default class EntryAbility extends UIAbility {
   onBackground():void {
     virtualLibraryLifecycle.suspend();
     windowPolicy.setScreenForeground(false);
+    this.syncKeepAlive();
     if (!pcHost.supported) { session.suspendMobileDesktop(); }
     else if (!detached.hasPane()) { session.setForeground(false); }
     else { session.setWindowActive(false); }
@@ -100,10 +138,11 @@ export default class EntryAbility extends UIAbility {
   }
   onWindowStageDestroy():void {
     pcFileWindows.detach();
+    pcKeyboardWindows.detach();
     if(this.closeStage){try{this.closeStage.off('windowStageClose',this.closeWindow);}catch(_){}}
     else{try{this.mainWindow?.off('windowWillClose',this.closeWindowAsync);}catch(_){}}
     this.closeStage=undefined;this.mainWindow=undefined;this.hidingWindow=undefined;
     windowPolicy.setScreenForeground(false);session.setMobileDesktopRoute('');if(session.busy){session.cancel('window_stage_destroyed');}windowPolicy.detach();
   }
-  onDestroy():void {this.selectionMonitor();virtualSelection.clear();windowPolicy.setScreenForeground(false);this.destroyed=true;client.suspend();if(session.busy){session.cancel('application_destroyed');}pcHost.dispose();this.tray?.dispose();windowPolicy.detach();}
+  onDestroy():void {this.selectionMonitor();this.offHost();this.stopKeepAlive();virtualSelection.clear();windowPolicy.setScreenForeground(false);this.destroyed=true;client.suspend();if(session.busy){session.cancel('application_destroyed');}pcHost.dispose();this.tray?.dispose();windowPolicy.detach();}
 }
