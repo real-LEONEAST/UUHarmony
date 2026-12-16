@@ -716,7 +716,11 @@ void Decode(Request &r)
                     r.previousTs = frame.ts; r.timestampEpoch = frame.epoch;
                 } else {
                     const uint32_t rawDelta = frame.ts - r.previousTs;
-                    r.ticks += r.codecType.load() == 2 ? static_cast<int32_t>(rawDelta) : static_cast<int64_t>(rawDelta);
+                    // A VFR host may pause for tens of seconds; the RTP layer already bounds
+                    // accepted gaps. Clamp an impossible jump so int64 PTS never overflows
+                    // or turns negative (InvalidPresentationTimestamp) after a wrap.
+                    if (r.codecType.load() != 2 && rawDelta > 90000u * 60u) r.ticks += 3000;
+                    else r.ticks += r.codecType.load() == 2 ? static_cast<int32_t>(rawDelta) : static_cast<int64_t>(rawDelta);
                     r.previousTs = frame.ts;
                 }
                 if (r.ticks < 0) { r.Fail(-45, "InvalidPresentationTimestamp"); break; }

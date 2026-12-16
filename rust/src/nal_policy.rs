@@ -13,7 +13,17 @@ pub(crate) const MAX_AU: usize = 8 * 1024 * 1024;
 pub fn fits_native_input(size: usize) -> bool { size > 0 && size <= MAX_AU }
 pub fn rtp_delta(codec: u32, previous: u32, current: u32) -> Option<i64> {
     let delta = current.wrapping_sub(previous) as i32;
-    if delta.unsigned_abs() > 90000 * 5 || (codec == 1 && delta < 0) { None } else { Some(i64::from(delta)) }
+    // VFR desktop capture (notably HarmonyOS PC) can stay still for tens of seconds
+    // between frames, so a positive gap is valid up to 60s. H.264 output arrives in
+    // decode order, so a backwards step is always a discontinuity; HEVC keeps only a
+    // small negative reordering window.
+    if delta >= 0 {
+        if delta > 90000 * 60 { None } else { Some(i64::from(delta)) }
+    } else if codec == 1 || delta.unsigned_abs() > 90000 * 5 {
+        None
+    } else {
+        Some(i64::from(delta))
+    }
 }
 pub fn mime_matches(codec: u32, mime: &str) -> bool {
     match codec { 1 => mime.eq_ignore_ascii_case("video/H264"), 2 => mime.eq_ignore_ascii_case("video/H265"), _ => false }
@@ -128,5 +138,13 @@ impl NalPolicy {
         assert_eq!(rtp_delta(2, u32::MAX - 9, 10), Some(20));
         assert_eq!(rtp_delta(1, 100_000, 97_000), None);
         assert_eq!(rtp_delta(2, 1_000_000, 1), None);
+    }
+    #[test] fn long_positive_vfr_gaps_are_accepted_up_to_sixty_seconds() {
+        assert_eq!(rtp_delta(1, 0, 90_000), Some(90_000));
+        assert_eq!(rtp_delta(1, 0, 90_000 * 10), Some(900_000));
+        assert_eq!(rtp_delta(1, 0, 90_000 * 60), Some(5_400_000));
+        assert_eq!(rtp_delta(1, 0, 90_000 * 60 + 1), None);
+        assert_eq!(rtp_delta(2, 0, 90_000 * 60 + 1), None);
+        assert_eq!(rtp_delta(1, 90_000 * 60, 0), None);
     }
 }

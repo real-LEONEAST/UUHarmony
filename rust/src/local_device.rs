@@ -3,6 +3,12 @@ fn is_harmony_os(os: &str) -> bool {
     let os = os.to_ascii_lowercase();
     os.contains("harmonyos") || os.contains("openharmony")
 }
+/// Cloud platform ids that prove a mobile registration was read back. 1 is the Windows
+/// desktop id and 4 is macOS; every other positive id is a mobile platform the server
+/// assigns (Android=2, iOS=3, HarmonyOS mobile uses its own non-desktop id).
+pub(crate) fn is_confirmed_mobile_platform(platform: i64) -> bool {
+    platform > 0 && platform != 1 && platform != 4
+}
 impl Core {
     pub(crate) fn accept_device_profile(&mut self, profile:&Value) {
         if !profile.is_object() { return; }
@@ -26,9 +32,9 @@ impl Core {
         let Some(row) = own.next() else { return false; };
         if own.next().is_some() { return false; }
         match row["platform"].as_i64() {
-            Some(2) => {
+            Some(platform) if is_confirmed_mobile_platform(platform) => {
                 self.id.registered_kind = "mobile".into();
-                self.migration_readback = 2;
+                self.migration_readback = platform;
                 self.migration_status = "success".into();
                 false
             }
@@ -198,7 +204,7 @@ impl Core {
     }
     #[test] fn manual_override_keeps_both_accounts_and_rejects_full_storage(){let (mut c,key)=manual_fixture();let req=c.call(json!({"op":"manual_name","name":"old","deviceKey":key}));assert!(req["request"].is_object());c.pending=None;c.manual_name_pending=None;c.account.user_id="other".into();let req=c.call(json!({"op":"manual_name","name":"second","deviceKey":key}));assert!(req["request"].is_object());assert_eq!(c.id.manual_name_owners.get("account").map(String::as_str),Some("own"));assert_eq!(c.id.manual_name_owners.get("other").map(String::as_str),Some("own"));c.pending=None;c.account.user_id="account".into();let own=json!([{"device_id":"own","alias":"old","platform":1}]);assert!(c.maybe_sync_device_name(own.as_array().unwrap()).is_none());assert_eq!(c.name_sync_status,"manual_override");}
     #[test] fn mobile_init_is_official_shape_and_unknown_is_not_pc(){
-        for kind in ["phone","tablet"] {let mut c=Core::default();c.call(json!({"op":"boot","deviceProfile":{"name":"mobile","deviceType":kind,"os":"HarmonyOS","cpu":"arm64","model":"model","screen":"1200x2000"}}));let r=c.call(json!({"op":"begin"}));assert!(r["request"]["url"].as_str().unwrap().ends_with("/api/v1/device/android/init"));assert_eq!(r["request"]["headers"]["x-param-plat"],"2");let body:Value=serde_json::from_str(r["request"]["body"].as_str().unwrap()).unwrap();assert_eq!(body["controllable"],false);assert!(body.get("client_id").is_some());assert!(body.get("system_id").is_some());assert!(body.get("install_id").is_some());assert!(body.get("machine_guid").is_none());}
+        for kind in ["phone","tablet"] {let mut c=Core::default();c.call(json!({"op":"boot","deviceProfile":{"name":"mobile","deviceType":kind,"os":"HarmonyOS","cpu":"arm64","model":"model","screen":"1200x2000"}}));let r=c.call(json!({"op":"begin"}));assert!(r["request"]["url"].as_str().unwrap().ends_with("/api/v1/device/harmonyos/init"));assert_eq!(r["request"]["headers"]["x-param-plat"],"2");let body:Value=serde_json::from_str(r["request"]["body"].as_str().unwrap()).unwrap();assert_eq!(body["controllable"],false);assert!(body.get("client_id").is_some());assert!(body.get("system_id").is_some());assert!(body.get("install_id").is_some());assert!(body.get("machine_guid").is_none());}
         let mut c=Core::default();c.call(json!({"op":"boot","deviceProfile":{"name":"unknown","deviceType":"wearable"}}));assert!(c.call(json!({"op":"begin"}))["request"].is_null());
     }
     #[test] fn migration_uses_own_alias_and_preserves_identity_until_success(){
@@ -256,4 +262,43 @@ impl Core {
         assert_eq!(c.registration_path(),Some("/api/v1/device/android/init"));
     }
     #[test]fn optional_empty_hardware_does_not_discard_system_name(){let mut c=Core::default();c.accept_device_profile(&json!({"name":"我的鸿蒙电脑","os":"HarmonyOS","cpu":"","model":"","screen":""}));assert_eq!(c.registration_profile()["name"],"我的鸿蒙电脑");assert_eq!(c.device_profile["cpu"],"Unknown");}
+    #[test] fn harmony_mobile_platform_ids_count_as_confirmed() {
+        assert!(!is_confirmed_mobile_platform(0));
+        assert!(!is_confirmed_mobile_platform(1));
+        assert!(!is_confirmed_mobile_platform(4));
+        for platform in [2, 3, 5, 6, 7] {
+            assert!(is_confirmed_mobile_platform(platform), "{platform}");
+        }
+        for platform in [2, 3, 5] {
+            let (mut c, r, _) = migration_request();
+            c.migration_alias = None;
+            let list_req = c.response(json!({"id":r["request"]["id"],"httpStatus":200,"body":json!({"code":0,"data":{"device_id":"new"}}).to_string()}));
+            let list = json!({"code":0,"data":{"my_binded_devices":[{"device_id":"new","platform":platform}]}});
+            let done = c.response(json!({"id":list_req["request"]["id"],"httpStatus":200,"body":list.to_string()}));
+            assert_eq!(done["view"]["migrationReadback"], platform);
+            assert_eq!(c.migration_status, "success", "{platform}");
+        }
+    }
+    #[test] fn legacy_mobile_registration_accepts_harmony_platform_without_migration() {
+        let mut c = Core::default();
+        c.accept_device_profile(&json!({"name":"phone","deviceType":"phone","os":"HarmonyOS 6"}));
+        c.id.device_id = "own".into();
+        let own = json!({"device_id":"own","platform":5});
+        assert!(!c.legacy_mobile_registration_needs_change(&[own]));
+        assert_eq!(c.id.registered_kind, "mobile");
+        assert_eq!(c.migration_readback, 5);
+        assert_eq!(c.migration_status, "success");
+    }
+    #[test] fn harmony_mobile_migration_uses_harmonyos_endpoint() {
+        let mut c = Core::default();
+        c.accept_device_profile(&json!({"name":"phone","deviceType":"phone","os":"HarmonyOS 6"}));
+        c.id.device_id = "old".into();
+        c.account.token = "token".into();
+        c.account.user_id = "account".into();
+        let r = c.call(json!({"op":"refresh"}));
+        let list = json!({"code":0,"data":{"my_binded_devices":[{"device_id":"old","alias":"alias","platform":1}]}});
+        let r = c.response(json!({"id":r["request"]["id"],"httpStatus":200,"body":list.to_string()}));
+        assert_eq!(r["request"]["kind"], "init_migrate");
+        assert!(r["request"]["url"].as_str().unwrap().ends_with("/api/v1/device/harmonyos/init"));
+    }
 }

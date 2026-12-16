@@ -89,10 +89,28 @@ export struct UiActionButton {
 export struct UiNotice {
   @Prop text: string = '';
   @Prop tone: string = 'warning';
+  onClose: () => void = () => {};
+  @State private dismissedText: string = '';
+  private visible(): boolean { return this.text.length > 0 && this.dismissedText !== this.text; }
+  private close(): void {
+    if (this.text.length === 0) { return; }
+    this.dismissedText = this.text;
+    this.onClose();
+  }
   build() {
-    Text(this.text).fontSize(UiFont.body).fontColor(this.tone === 'error' ? UiColor.error : UiColor.warning)
-      .width('100%').padding(14).borderRadius(14)
-      .backgroundColor(this.tone === 'error' ? UiColor.errorSoft : UiColor.warningSoft)
+    if (this.visible()) {
+      Row({ space: 8 }) {
+        Text(this.text).fontSize(UiFont.body).fontColor(this.tone === 'error' ? UiColor.error : UiColor.warning)
+          .layoutWeight(1)
+        Button('×', { type: ButtonType.Normal }).focusOnTouch(false)
+          .width(28).height(28).padding(0).fontSize(18).fontWeight(FontWeight.Medium)
+          .fontColor(this.tone === 'error' ? UiColor.error : UiColor.warning)
+          .backgroundColor(Color.Transparent).borderRadius(14)
+          .accessibilityText('关闭提示').onClick(() => this.close())
+      }.width('100%').padding({ left: 14, right: 8, top: 8, bottom: 8 }).borderRadius(14)
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor(this.tone === 'error' ? UiColor.errorSoft : UiColor.warningSoft)
+    }
   }
 }
 

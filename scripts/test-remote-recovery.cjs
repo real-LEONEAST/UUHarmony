@@ -645,11 +645,11 @@ test('H.265 fallback is offered for every first-frame or decode failure reason',
   assert.equal(offerAvcRetry(1, 'media/unsupported_codec'), false);
 });
 
-test('H.265 first-frame wait shortens to 9s and only applies before the first fallback', () => {
+test('H.265 first-frame wait shortens to 5s and only applies before the first fallback', () => {
   const { session, advanceTime } = setup();
   Object.assign(session, { roomCodec: 2, videoCodecPreference: 0, firstFrame: false,
     answerAt: 10000, controlOpenedAt: 0, codecFallbackAttempted: false });
-  advanceTime(9000);
+  advanceTime(5000);
   assert.equal(session.hevcFallbackTimedOut(), false);
   advanceTime(1);
   assert.equal(session.hevcFallbackTimedOut(), true);
@@ -662,6 +662,17 @@ test('H.265 first-frame wait shortens to 9s and only applies before the first fa
   Object.assign(session, { videoCodecPreference: 0, answerAt: 0, controlOpenedAt: 10000 });
   advanceTime(1);
   assert.equal(session.hevcFallbackTimedOut(), true);
+});
+
+test('join polling is fast, the HEVC answer wait is short and 2002 retries back off', () => {
+  const client = source('SessionClient.ets');
+  assert.ok(client.includes('this.pollFast=!this.firstFrame&&!this.dataOnly'));
+  assert.ok(client.includes('this.pollFast?80:250'));
+  assert.ok(client.includes('setInterval(()=>this.pollTick(run),250)'));
+  assert.ok(client.includes('>=3500'));
+  assert.ok(client.includes('>5000'));
+  assert.ok(client.includes('this.hevcJoin2002Retries<2'));
+  assert.ok(client.includes('this.hevcJoin2002Retries===1?600:1000'));
 });
 
 test('an H.265 decode failure starts exactly one automatic H.264 reconnect', async () => {

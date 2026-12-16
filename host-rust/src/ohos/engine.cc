@@ -11,15 +11,20 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <deque>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 extern "C" int uu_host_audio_prepare(bool);
 extern "C" void uu_host_audio_pcm(const unsigned char*, size_t);
+// OHOS pasteboard bridge (entry/src/main/cpp/pc_host/host_clipboard.cc, same libuuhost link).
+extern "C" int uu_ohos_clipboard_open();
+extern "C" int uu_ohos_clipboard_set(const uint8_t* text, size_t length);
 namespace steamsir::ohos {
 // Standard X11 keysyms emitted by the shared Windows VK mapping.
 constexpr unsigned long kBackspace = 0xff08;
@@ -529,7 +534,103 @@ extern "C" void uu_login_ui_close() {}
 extern "C" void uu_login_ui_offer_refresh(int) {}
 extern "C" int uu_login_ui_take_refresh() { std::lock_guard<std::mutex> lock(ui_mutex); bool value = refresh; refresh = false; return value; }
 extern "C" int x11_terminal_shortcut_state() { return 0; }
-extern "C" int x11_type_utf8(const char*) { return -1; }
+namespace {
+constexpr size_t kMaxTypedBytes = 30 * 1024;
+struct AsciiKey { int key; bool shift; };
+AsciiKey AsciiKeyFor(char c) {
+  if (c >= 'a' && c <= 'z') return {KEYCODE_A + (c - 'a'), false};
+  if (c >= 'A' && c <= 'Z') return {KEYCODE_A + (c - 'A'), true};
+  if (c >= '0' && c <= '9') return {KEYCODE_0 + (c - '0'), false};
+  switch (c) {
+    case ' ': return {KEYCODE_SPACE, false};
+    case '-': return {KEYCODE_MINUS, false};
+    case '=': return {KEYCODE_EQUALS, false};
+    case '[': return {KEYCODE_LEFT_BRACKET, false};
+    case ']': return {KEYCODE_RIGHT_BRACKET, false};
+    case '\\': return {KEYCODE_BACKSLASH, false};
+    case ';': return {KEYCODE_SEMICOLON, false};
+    case '\'': return {KEYCODE_APOSTROPHE, false};
+    case ',': return {KEYCODE_COMMA, false};
+    case '.': return {KEYCODE_PERIOD, false};
+    case '/': return {KEYCODE_SLASH, false};
+    case '`': return {KEYCODE_GRAVE, false};
+    case '!': return {KEYCODE_1, true};
+    case '@': return {KEYCODE_2, true};
+    case '#': return {KEYCODE_3, true};
+    case '$': return {KEYCODE_4, true};
+    case '%': return {KEYCODE_5, true};
+    case '^': return {KEYCODE_6, true};
+    case '&': return {KEYCODE_7, true};
+    case '*': return {KEYCODE_8, true};
+    case '(': return {KEYCODE_9, true};
+    case ')': return {KEYCODE_0, true};
+    case '_': return {KEYCODE_MINUS, true};
+    case '+': return {KEYCODE_EQUALS, true};
+    case '{': return {KEYCODE_LEFT_BRACKET, true};
+    case '}': return {KEYCODE_RIGHT_BRACKET, true};
+    case '|': return {KEYCODE_BACKSLASH, true};
+    case ':': return {KEYCODE_SEMICOLON, true};
+    case '"': return {KEYCODE_APOSTROPHE, true};
+    case '<': return {KEYCODE_COMMA, true};
+    case '>': return {KEYCODE_PERIOD, true};
+    case '?': return {KEYCODE_SLASH, true};
+    case '~': return {KEYCODE_GRAVE, true};
+    default: return {-1, false};
+  }
+}
+bool IsPrintableAsciiInput(const char* text, size_t length) {
+  for (size_t i = 0; i < length; ++i) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c == '\n' || c == '\r' || c == '\t') continue;
+    if (c < 0x20 || c > 0x7e) return false;
+  }
+  return true;
+}
+}  // namespace
+// Mobile text input: ASCII is injected key-by-key (no clipboard side effects); any other
+// UTF-8 text goes through the OHOS pasteboard plus Ctrl+V. Returns bytes accepted.
+extern "C" int x11_type_utf8(const char* text) {
+  if (!text || !*text || !accept_input.load()) return -1;
+  const size_t length = std::strlen(text);
+  if (length == 0 || length > kMaxTypedBytes) return -1;
+  if (IsPrintableAsciiInput(text, length)) {
+    std::lock_guard<std::mutex> lock(input_mutex);
+    if (!accept_input.load()) return -1;
+    for (size_t i = 0; i < length; ++i) {
+      const char c = text[i];
+      int code = 0;
+      if (c == '\r' || c == '\n') {
+        if (c == '\r' && i + 1 < length && text[i + 1] == '\n') continue;
+        code = SendKey(KEYCODE_ENTER, true);
+        if (code == 0) SendKey(KEYCODE_ENTER, false);
+      } else if (c == '\t') {
+        code = SendKey(KEYCODE_TAB, true);
+        if (code == 0) SendKey(KEYCODE_TAB, false);
+      } else {
+        const AsciiKey stroke = AsciiKeyFor(c);
+        if (stroke.key < 0) continue;
+        if (stroke.shift) SendKey(KEYCODE_SHIFT_LEFT, true);
+        code = SendKey(stroke.key, true);
+        if (code == 0) SendKey(stroke.key, false);
+        if (stroke.shift) SendKey(KEYCODE_SHIFT_LEFT, false);
+      }
+      if (code != 0) return -1;
+    }
+    return static_cast<int>(length);
+  }
+  // The pasteboard bridge syncs its change counter, so this write never loops back as a
+  // remote clipboard update. Open is idempotent and must not run under input_mutex.
+  if (uu_ohos_clipboard_open() != 0) return -1;
+  if (uu_ohos_clipboard_set(reinterpret_cast<const uint8_t*>(text), length) != 0) return -1;
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  std::lock_guard<std::mutex> lock(input_mutex);
+  if (!accept_input.load()) return -1;
+  SendKey(KEYCODE_CTRL_LEFT, true);
+  SendKey(KEYCODE_V, true);
+  SendKey(KEYCODE_V, false);
+  SendKey(KEYCODE_CTRL_LEFT, false);
+  return static_cast<int>(length);
+}
 extern "C" int x11_pointer_state(int*, int*, unsigned*) { return -1; }
 extern "C" int x11_key_event(int, int) { return -1; }
 extern "C" int x11_key_symbol(unsigned long symbol, int down) {

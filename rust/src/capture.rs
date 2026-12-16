@@ -7,6 +7,17 @@ use webrtc::rtp::packet::Packet;
 use std::collections::{HashSet,VecDeque};
 extern "C" { fn s5_submit_oriented_epoch(data:*const u8,len:usize,ts:u32,flags:u32,epoch:u64,orientation:u32)->i32; fn s26_discontinuity(); fn s5_submit_slot_oriented_epoch(slot:u32,generation:u32,data:*const u8,len:usize,ts:u32,flags:u32,epoch:u64,orientation:u32)->i32; fn s5_video_slot_discontinuity(slot:u32,generation:u32); }
 
+/// A discontinuity must drop the RTP timestamp baseline for every codec. Previously only
+/// HEVC cleared it, so a single long H.264 pause (HarmonyOS PC VFR) permanently rejected
+/// every following frame because `last_ts` stayed frozen at the pre-pause value.
+fn reset_discontinuity_state(codec: u32, last_ts: &mut Option<u32>, ticks: &mut i64, nals: &mut crate::nal_policy::NalPolicy) {
+    *last_ts = None;
+    if codec == 2 {
+        *nals = crate::nal_policy::NalPolicy::default();
+        *ticks = 0;
+    }
+}
+
 pub async fn wait_for_reorder_deadline(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
@@ -24,7 +35,7 @@ impl Capture {
  pub fn new(codec:u32)->Self{Self{cvo_id:0,orientations:crate::orientation::Frames::default(),cvo_packets:0,cvo_rejected:0,last_orientation:0,slot:None,receiver:media::Receiver::new(if codec==2{media::Codec::H265}else{media::Codec::H264}),aus:Vec::new(),errors:Vec::new(),pli:0,epoch:0,packets:0,padding:0,payload_bytes:0,seen:HashSet::new(),recent:VecDeque::new(),first:None,highest:0,unique:0,duplicates:0,reordered:0,complete_aus:0,no_picture:0,profile_rejected:0,timestamp_rejected:0,oversize_rejected:0,other_nal_rejected:0,metadata_rejected:0,started:Instant::now(),last_ts:None,ticks:0,accepted:0,dropped:0,codec,nals:crate::nal_policy::NalPolicy::default(),request_pli:false}}
  pub fn for_epoch(epoch:u64,codec:u32)->Self{let mut c=Self::new(codec);c.epoch=epoch;c.request_pli=true;c}
  pub fn for_slot(epoch:u64,slot:u32,generation:u32,codec:u32)->Self{let mut c=Self::for_epoch(epoch,codec);c.slot=Some((slot,generation));c}
- fn discontinuity(&mut self){self.request_pli=true;if self.codec==2{self.nals=crate::nal_policy::NalPolicy::default();self.last_ts=None;self.ticks=0;}unsafe{if let Some((s,g))=self.slot{s5_video_slot_discontinuity(s,g)}else{s26_discontinuity()}};}
+ fn discontinuity(&mut self){self.request_pli=true;reset_discontinuity_state(self.codec,&mut self.last_ts,&mut self.ticks,&mut self.nals);unsafe{if let Some((s,g))=self.slot{s5_video_slot_discontinuity(s,g)}else{s26_discontinuity()}};}
  fn output(&mut self,o:media::Output,log:&Report){
   if o.pli{self.pli+=1;self.discontinuity();}
   if o.units.len()!=o.timestamps.len(){self.metadata_rejected+=1;self.errors.push("AU timestamp metadata mismatch".into());self.discontinuity();return;}
@@ -53,4 +64,27 @@ impl Capture {
  pub fn counters(&self)->Value{json!({"cvoId":self.cvo_id,"cvoPackets":self.cvo_packets,"cvoRejected":self.cvo_rejected,"orientation":self.last_orientation,"epoch":self.epoch,"packets":self.packets,"padding":self.padding,"payloadBytes":self.payload_bytes,"completeAus":self.complete_aus,"accepted":self.accepted,"queueRejected":self.dropped,"noPicture":self.no_picture,"profileRejected":self.profile_rejected,"timestampRejected":self.timestamp_rejected,"oversizeRejected":self.oversize_rejected,"otherNalRejected":self.other_nal_rejected,"metadataRejected":self.metadata_rejected,"reassemblyPli":self.pli})}
  pub fn stats(&self)->Value{json!({"cvoId":self.cvo_id,"cvoPackets":self.cvo_packets,"cvoRejected":self.cvo_rejected,"orientation":self.last_orientation,"packets_received":self.packets,"padding_only_packets":self.padding,"unique_packets":self.unique,"missing_packets":self.first.map(|f|(self.highest-f+1).saturating_sub(self.unique)).unwrap_or(0),"duplicates":self.duplicates,"reordered":self.reordered,"payload_bytes":self.payload_bytes,"access_units":self.aus.len(),"keyframes":self.aus.iter().filter(|v|v["keyframe"]==true).count(),"accepted":self.accepted,"queue_rejected":self.dropped,"reassembly_pli_events":self.pli,"errors":self.errors,"elapsed_ms":self.started.elapsed().as_millis() as u64})}
  pub fn evidence(&self)->Value{json!({"origin":"live TrackRemote.read_rtp DTLS-SRTP -> RTP receiver -> C ABI bounded queue", "aus":self.aus,"stats":self.stats()})}
+}
+#[cfg(test)] mod tests {
+ use super::*;
+ #[test] fn discontinuity_clears_the_timestamp_baseline_for_every_codec() {
+  let mut last=Some(1234u32);let mut ticks=9000i64;let mut nals=crate::nal_policy::NalPolicy::default();
+  reset_discontinuity_state(1,&mut last,&mut ticks,&mut nals);
+  assert_eq!(last,None);assert_eq!(ticks,9000);
+  let mut last=Some(1u32);let mut ticks=5i64;let mut nals=crate::nal_policy::NalPolicy::default();
+  reset_discontinuity_state(2,&mut last,&mut ticks,&mut nals);
+  assert_eq!(last,None);assert_eq!(ticks,0);
+ }
+ #[test] fn h264_survives_a_ten_second_static_gap_and_recovers_after_anomaly() {
+  let previous=100_000u32;
+  let after_static=previous+90000*10;
+  assert_eq!(crate::nal_policy::rtp_delta(1,previous,after_static),Some(900_000));
+  assert_eq!(crate::nal_policy::rtp_delta(1,after_static,after_static-90000),None);
+  // The rejected frame forces discontinuity(); the next frame then re-anchors from scratch.
+  let mut last=Some(after_static);let mut ticks=900_000i64;let mut nals=crate::nal_policy::NalPolicy::default();
+  reset_discontinuity_state(1,&mut last,&mut ticks,&mut nals);
+  assert_eq!(last,None);
+  last=Some(after_static-90000);
+  assert_eq!(crate::nal_policy::rtp_delta(1,after_static-90000,after_static),Some(90_000));
+ }
 }

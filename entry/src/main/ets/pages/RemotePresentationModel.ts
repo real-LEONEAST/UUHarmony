@@ -6,7 +6,8 @@ export interface RemotePresentationInput {
 export interface RemotePresentation {
   x:number;y:number;width:number;height:number;panelX:number;panelY:number;panelWidth:number;panelHeight:number;
 }
-export const MOBILE_TEXT_DOCK_HEIGHT:number=52;
+// Mobile page-0 dock: 40vp input row + 28vp shortcut/computer-keyboard tab row + 5vp padding.
+export const MOBILE_TEXT_DOCK_HEIGHT:number=78;
 export interface RemoteVideoTransform { scale:number;x:number;y:number; }
 function positive(v:number):number{return Number.isFinite(v)?Math.max(0,v):0;}
 

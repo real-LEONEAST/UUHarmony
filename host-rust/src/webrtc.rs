@@ -24,7 +24,7 @@ use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::media::Sample;
-use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
+use webrtc::rtp_transceiver::rtp_codec::{RTCRtpCodecCapability, RTPCodecType};
 use webrtc::dtls_transport::dtls_role::DTLSRole;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 use webrtc::track::track_local::TrackLocalWriter;
@@ -118,6 +118,9 @@ pub struct WebRtcSession {
     pub controller: crate::input::Controller,
     pub context: Arc<Mutex<SessionContext>>,
     actions: Arc<crate::system_actions::PeerActions>,
+    /// Whether this peer's encoder can produce HEVC; used to reject an H.265-only offer
+    /// explicitly instead of failing answer creation (which leaves the viewer waiting).
+    hevc: bool,
 }
 
 /// Counts a desktop session once it is connected (a failed offer is not a session), while the
@@ -1537,6 +1540,7 @@ impl WebRtcSession {
             controller,
             context,
             actions: session_actions,
+            hevc,
         })
     }
 
@@ -1641,6 +1645,7 @@ impl WebRtcSession {
         }
         flush(&current, &mut names, &mut sections);
         log::info!("Offer SDP structure: {}", sections.join(" | "));
+        let hevc_only_offer = offer_is_hevc_only(&sdp_str);
         let offer = RTCSessionDescription::offer(sdp_str)
             .map_err(|e| format!("Invalid offer: {}", e))?;
 
@@ -1648,6 +1653,23 @@ impl WebRtcSession {
             .set_remote_description(offer)
             .await
             .map_err(|e| format!("Set remote desc failed: {}", e))?;
+
+        if !self.hevc && hevc_only_offer {
+            // webrtc-rs refuses to create an answer when a sending transceiver has no
+            // matching codec (ErrSenderWithNoCodecs), so the viewer would wait for an SDP
+            // answer that never arrives. Drop the video sender here: populate_sdp then
+            // emits a legal `m=video 0` rejected section and the answer returns at once.
+            log::info!("Offer video is H.265-only and HEVC is unavailable; rejecting video section");
+            for sender in self.pc.get_senders().await {
+                if let Some(track) = sender.track().await {
+                    if track.kind() == RTPCodecType::Video {
+                        if let Err(e) = self.pc.remove_track(&sender).await {
+                            log::warn!("Reject unsupported H.265 video track failed: {}", e);
+                        }
+                    }
+                }
+            }
+        }
 
         let answer = self
             .pc
@@ -1726,6 +1748,31 @@ fn with_max_message_size(sdp: &str) -> String {
     out
 }
 
+/// True when the offer's video section only advertises H.265/HEVC (no H.264 fallback).
+/// Such an offer must be answered with `m=video 0`, not an error, so the viewer learns
+/// immediately that HEVC is unsupported and can retry with H.264.
+fn offer_is_hevc_only(sdp: &str) -> bool {
+    let mut in_video = false;
+    let mut any_video = false;
+    let mut h264 = false;
+    let mut hevc = false;
+    for line in sdp.lines() {
+        if let Some(media) = line.strip_prefix("m=") {
+            in_video = media.split_whitespace().next() == Some("video");
+            any_video |= in_video;
+            continue;
+        }
+        if !in_video { continue; }
+        if let Some(rest) = line.strip_prefix("a=rtpmap:") {
+            if let Some(name) = rest.split_whitespace().nth(1).and_then(|c| c.split('/').next()) {
+                h264 |= name.eq_ignore_ascii_case("H264");
+                hevc |= name.eq_ignore_ascii_case("H265") || name.eq_ignore_ascii_case("HEVC");
+            }
+        }
+    }
+    any_video && hevc && !h264
+}
+
 fn negotiated_bundle_media(sdp: &str) -> Option<(String, u16)> {
     let preferred: Vec<&str> = sdp.lines().find_map(|l| l.strip_prefix("a=group:BUNDLE "))?
         .split_whitespace().collect();
@@ -1775,7 +1822,18 @@ async fn take_outbound_once<T>(slot: &tokio::sync::Mutex<Option<T>>) -> Option<T
 
 #[cfg(test)]
 mod tests {
-    use super::negotiated_bundle_media;
+    use super::{negotiated_bundle_media, offer_is_hevc_only};
+    #[test]
+    fn h265_only_offer_is_detected_so_the_video_section_can_be_rejected() {
+        let hevc_only = "a=group:BUNDLE 0 1\r\nm=video 9 UDP/TLS/RTP/SAVPF 98\r\na=mid:0\r\na=rtpmap:98 H265/90000\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:1\r\n";
+        assert!(offer_is_hevc_only(hevc_only));
+        let hevc_and_h264 = "m=video 9 UDP/TLS/RTP/SAVPF 98 102\r\na=mid:0\r\na=rtpmap:98 H265/90000\r\na=rtpmap:102 H264/90000\r\n";
+        assert!(!offer_is_hevc_only(hevc_and_h264));
+        let h264_only = "m=video 9 UDP/TLS/RTP/SAVPF 102\r\na=mid:0\r\na=rtpmap:102 H264/90000\r\n";
+        assert!(!offer_is_hevc_only(h264_only));
+        let audio_only = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=rtpmap:111 opus/48000/2\r\n";
+        assert!(!offer_is_hevc_only(audio_only));
+    }
     #[test]
     fn advertises_max_message_size_once_in_the_data_channel_section() {
         use super::with_max_message_size;

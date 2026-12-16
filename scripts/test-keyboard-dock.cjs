@@ -240,6 +240,19 @@ test('dock has one input mode button, a dock-back control and the renamed title'
   assert.ok(dock.includes('this.onDraftChange(text)'));
 });
 
+test('mobile page 0 keeps the shortcut tabs visible and page switches never grab the IME', () => {
+  const model = source('RemotePresentationModel.ts');
+  assert.ok(model.includes('MOBILE_TEXT_DOCK_HEIGHT:number=78'));
+  const dock = source('RemoteKeyboardDock.ets');
+  const choose = dock.slice(dock.indexOf('  private choose('), dock.indexOf('  private pressKey('));
+  assert.ok(choose.includes('this.page=page'));
+  assert.ok(choose.includes('this.stopIme()'));
+  assert.equal(choose.includes('focusReceiver'), false);
+  assert.ok(choose.includes('if(page===0){this.activate();return;}'));
+  assert.ok(dock.includes(".height(this.collapsed?'auto':this.compactTextBar()?MOBILE_TEXT_DOCK_HEIGHT:'auto')"));
+  assert.ok(dock.includes("this.tab('快捷键',2)"));
+});
+
 test('the input field is the only weighted element in the dock top row', () => {
   const dock = source('RemoteKeyboardDock.ets');
   assert.ok(dock.includes(".id('remoteDraftText').layoutWeight(1).constraintSize({minWidth:160})"));

@@ -421,8 +421,10 @@ export struct RemoteKeyboardDock {
       return;
     }
     this.stopIme();this.onReset();
+    // Shortcut and computer-keyboard pages are not text entry: never steal focus back
+    // and pop the system soft keyboard over them. Tapping the input row/输入法 tab
+    // returns to page 0 through choose(0)/activate(), which restores the IME.
     this.focusRetries=0;
-    this.focusTimer=setTimeout(()=>this.focusReceiver(),32);
   }
   private pressKey(key:ComputerKey):void {
     // The shortcut editor reuses this matrix as a key picker: never send keys

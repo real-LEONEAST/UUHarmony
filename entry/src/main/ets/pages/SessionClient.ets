@@ -453,7 +453,7 @@ class SessionClient {
   private hevcFallbackTimedOut():boolean {
     const since=Math.max(this.answerAt,this.controlOpenedAt);
     return this.roomCodec===2&&this.videoCodecPreference===0&&!this.codecFallbackAttempted&&!this.firstFrame&&
-      since>0&&Date.now()-since>9000;
+      since>0&&Date.now()-since>5000;
   }
   private initialFrameTimedOut():boolean {
     return !this.filesOnly&&!this.catalogOnly&&!this.lockOnly&&!this.terminalOnly&&!this.multi&&
@@ -559,7 +559,7 @@ class SessionClient {
   private wsPhase():string {if(!this.wsOpenVerified){return 'pre_upgrade';}return this.wsEngineConfirmed?'after_engineio':'post_upgrade_waiting_engineio';}
   private static engineConfirmedState(state:string):boolean {return state==='socket_wait'||state==='control_wait'||state==='offer_wait'||state==='ready';}
   private request:http.HttpRequest|undefined=undefined;
-  private timer:number=-1; private epoch:number=0; private pending:number=0;
+  private timer:number=-1; private pollFast:boolean=true; private hevcJoin2002Retries:number=0; private epoch:number=0; private pending:number=0;
   private chain:Promise<void>=Promise.resolve(); private observerSerial:number=0; private observers:Map<number,(s:string)=>void>=new Map();
   private offline:boolean=false;private peer:boolean=false;private answerAt:number=0;private controlOpenedAt:number=0;private began:number=0;
   private localCandidates:number=0;private remoteCandidates:number=0;private answered:boolean=false;private lastPeer:string='';
@@ -599,7 +599,7 @@ class SessionClient {
   clearAssistance():void {this.assistanceId='';this.assistanceCode='';}
   async joinAssistance():Promise<void> {await this.joinConfirmed('assistance');}
   async joinConfirmed(deviceKey:string,retryH264:boolean=false):Promise<void>{
-    if(!retryH264){this.decoderOverride=-1;this.codecFallbackAttempted=false;this.deviceCodecOverride=this.videoPreferences?.loadDeviceCodec(deviceKey)===1?1:-1;}
+    if(!retryH264){this.decoderOverride=-1;this.codecFallbackAttempted=false;this.hevcJoin2002Retries=0;this.deviceCodecOverride=this.videoPreferences?.loadDeviceCodec(deviceKey)===1?1:-1;}
 
     if(!this.foreground||this.busy||this.closing||deviceKey!==this.selected){return;}
     this.desktopOfferAt=0;
@@ -639,7 +639,23 @@ class SessionClient {
         this.clearAssistance();
         diag.addJoin(assist?'assist':'normal',sentHeaders,sentStatus,out.joinCode===undefined?-1:out.joinCode,out.joinReason||'',run);
         hilog.info(0x0303,'UUS5','join http=%{public}d code=%{public}d passed=%{public}d',out.joinHttp||0,out.joinCode||0,out.joinPassed?1:0);
-        if(out.joinCode===2002){await this.cancel(this.portMappingOptions?(out.error||'remote_session_busy'):'目标已有远控会话（2002），已停止');return;}if(out.joinPassed){this.began=Date.now();}await this.apply(out,run);if(run===this.epoch&&this.busy){this.startTimer(run);}
+        if(out.joinCode===2002){
+          // The H.264 retry tears the old room down and reconnects immediately; the cloud may
+          // still be releasing it. Back off briefly instead of surfacing a false 2002 failure.
+          if(retryH264&&this.hevcJoin2002Retries<2){
+            this.hevcJoin2002Retries++;
+            const wait=this.hevcJoin2002Retries===1?600:1000;
+            this.show('旧远控会话尚未释放，正在重试连接');
+            await new Promise<void>((resolve:()=>void)=>{setTimeout(resolve,wait);});
+            if(run!==this.epoch){return;}
+            if(this.request===task){this.request=undefined;task.destroy();}
+            req.body='';req.headers={};req.url='';
+            this.busy=false;
+            await this.joinConfirmed(deviceKey,true);
+            return;
+          }
+          await this.cancel(this.portMappingOptions?(out.error||'remote_session_busy'):'目标已有远控会话（2002），已停止');return;
+        }if(out.joinPassed){this.began=Date.now();}await this.apply(out,run);if(run===this.epoch&&this.busy){this.startTimer(run);}
       }finally{
         if(run===this.epoch){this.clearAssistance();}
         if(this.request===task){this.request=undefined;task.destroy();}
@@ -647,7 +663,15 @@ class SessionClient {
       }
     }catch(_){if(run===this.epoch){await this.cancel('join_transport_failure');}}
   }
-  private startTimer(run:number):void {if(this.timer>=0){clearInterval(this.timer);}this.timer=setInterval(()=>{if(run!==this.epoch||this.closing){return;}
+  private startTimer(run:number):void {
+    if(this.timer>=0){clearInterval(this.timer);this.timer=-1;}
+    // 80ms while joining/negotiating (SDP + ICE candidate exchange), 250ms once the first
+    // frame or data channel is up so a long session keeps a light polling load.
+    this.pollFast=!this.firstFrame&&!this.dataOnly;
+    this.timer=setInterval(()=>this.pollTick(run),this.pollFast?80:250);
+  }
+  private pollTick(run:number):void {if(run!==this.epoch||this.closing){return;}
+    if(this.pollFast&&(this.firstFrame||this.dataOnly)){this.pollFast=false;if(this.timer>=0){clearInterval(this.timer);}this.timer=setInterval(()=>this.pollTick(run),250);}
     const ready=this.portMappingOptions?this.mappingReady:this.filesOnly?this.filesReady:this.controlOpen;
     if(!ready&&Date.now()-this.began>45000){this.cancel('handshake_deadline');return;}
     if(this.pollingRun===run){return;}this.pollingRun=run;
@@ -672,18 +696,18 @@ class SessionClient {
       await this.sendCandidates(p.candidates||[],run);
       if(run!==this.epoch){return;}
       if(!this.multi&&!this.answered&&!this.controlOpen&&this.desktopOfferAt>0&&
-        Date.now()-this.desktopOfferAt>=8000&&await this.retryUnsupportedHevc(run,'no_sdp_answer')){return;}
+        Date.now()-this.desktopOfferAt>=3500&&await this.retryUnsupportedHevc(run,'no_sdp_answer')){return;}
       if(!this.filesOnly&&!this.catalogOnly&&!this.lockOnly&&!this.terminalOnly&&this.controlOpen&&!this.multi&&Date.now()-this.lastHeartbeat>=1000){this.lastHeartbeat=Date.now();await this.peerCommand({op:'peer_input',event:{heartbeat:'kbd_heartbeat'} as RemoteInput});}
       if(run!==this.epoch){return;}
       if(this.multi&&this.primaryAttached&&!this.primaryEverFrame&&!this.multiOpening&&this.answered&&!this.firstFrame&&Date.now()-this.answerAt>20000){this.lastFailure='多屏协商未完成，可选择单窗口重试';this.legacyRetryAvailable=true;}
       if(v.error){const reason=this.videoFailure(v,'decode');if(this.roomCodec===2&&await this.retryUnsupportedHevc(run,reason)){return;}await this.cancel(reason);return;}
       if(p.mediaError){if(this.roomCodec===2&&await this.retryUnsupportedHevc(run,'media/unsupported_codec')){return;}await this.cancel('media/unsupported_codec');return;}
       const frameDeadline=this.initialFrameTimedOut();
-      if(frameDeadline||this.hevcFallbackTimedOut()){const phase=(p.mediaPackets||0)===0?'no_rtp':(p.accessUnits||0)===0?'no_access_unit':!v.firstSps||!v.firstPps||!v.firstIdr?'waiting_parameter_sets_idr':(v.submitted||0)===0?'no_decoder_input':(v.decoded||0)===0?'no_decode_output':'no_surface_render';const reason='video/'+phase+(frameDeadline?' deadline=20s':' hevc_fallback deadline=9s');if(this.roomCodec===2&&await this.retryUnsupportedHevc(run,reason)){return;}await this.cancel(reason);return;}
+      if(frameDeadline||this.hevcFallbackTimedOut()){const phase=(p.mediaPackets||0)===0?'no_rtp':(p.accessUnits||0)===0?'no_access_unit':!v.firstSps||!v.firstPps||!v.firstIdr?'waiting_parameter_sets_idr':(v.submitted||0)===0?'no_decoder_input':(v.decoded||0)===0?'no_decode_output':'no_surface_render';const reason='video/'+phase+(frameDeadline?' deadline=20s':' hevc_fallback deadline=5s');if(this.roomCodec===2&&await this.retryUnsupportedHevc(run,reason)){return;}await this.cancel(reason);return;}
       if(p.connectionState==='failed'||p.iceState==='failed'||p.connectionState==='disconnected'||p.iceState==='disconnected'||p.connectionState==='closed'){await this.cancel('peer_failed');return;}
     }).catch(()=>{if(run===this.epoch){this.cancel('peer_poll_failure');}});}
     this.chain=this.chain.finally(()=>{if(this.pollingRun===run){this.pollingRun=-1;}});
-  },250);}
+  }
   private async sendCandidates(candidates:Object[],run:number):Promise<void> {
     for(const candidate of candidates){if(run!==this.epoch){return;}this.localCandidates++;await this.apply(await this.command({op:'signal_candidate',candidate:candidate}),run);}
   }
