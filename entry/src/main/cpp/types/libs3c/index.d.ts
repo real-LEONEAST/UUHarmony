@@ -1,4 +1,5 @@
 export const invoke: (input: string, expectRegisteredIdentity?: boolean, accountSlot?: number) => Promise<string>;
+export const wsCall: (input: string) => Promise<string>;
 
 export interface VideoStageResult {
   stage: string;

@@ -176,6 +176,8 @@ struct AppSettings {
           Column({space:14}){
             Text('连接失败后点下面的按钮复制最小诊断记录，直接粘贴到反馈中。').fontSize(15).fontColor(UiColor.text).width('100%')
             Text('只记录入房请求画像、HTTP/业务码、固定服务端原因分类和 WebSocket 阶段；不含账号、令牌、房间地址、请求正文、设备名或设备标识，也不会上传。').fontSize(13).fontColor(UiColor.secondary).width('100%')
+            Text('如需定位：先进入设备发起一次连接，再点「运行连接自检」，结果会并入下方诊断。').fontSize(13).fontColor(UiColor.secondary).width('100%')
+            Button('运行连接自检').id('settingsRunSelfCheck').width('100%').height(48).fontSize(16).fontColor(UiColor.text).backgroundColor(UiColor.surface).borderRadius(12).onClick(async()=>{const r=await session.runSelfCheck();this.diagCount=diag.count();const msg=r==='no_endpoint'?'请先发起一次连接（进入设备）再运行自检':r==='done'?'自检完成，可复制诊断信息':'自检未完成，请重试';this.getUIContext().getPromptAction().showToast({message:msg,duration:2500});})
             Button('复制诊断信息').id('settingsCopyDiagnostics').width('100%').height(52).fontSize(17).fontColor('#FFFFFF').backgroundColor(UiColor.primary).borderRadius(12).onClick(()=>{this.getUIContext().getPromptAction().showToast({message:'正在生成…'});diag.copy().then((ok:boolean)=>{this.diagCount=diag.count();this.getUIContext().getPromptAction().showToast({message:ok?'已复制，可直接粘贴反馈':'复制失败，请重试'});},()=>{this.getUIContext().getPromptAction().showToast({message:'复制失败，请重试'});});})
             Button('清空记录').id('settingsClearDiagnostics').width('100%').height(48).fontSize(16).fontColor(UiColor.text).backgroundColor(UiColor.surface).borderRadius(12).onClick(()=>{diag.clear();this.diagCount=0;this.getUIContext().getPromptAction().showToast({message:'已清空'});})
             Text('当前记录 '+this.diagCount+' 条').fontSize(13).fontColor(UiColor.secondary).width('100%')

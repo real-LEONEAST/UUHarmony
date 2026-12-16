@@ -1,5 +1,6 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { connection } from '@kit.NetworkKit';
 
 interface DiagEvent {
   at: number;
@@ -16,6 +17,7 @@ interface DiagEvent {
   reason: string;
   phase: string;
   sdkCode: number;
+  detail?: string;
 }
 
 export interface JoinRequestProfile {
@@ -28,6 +30,30 @@ export interface JoinRequestProfile {
 const MAX_EVENTS: number = 80;
 const MAX_REPORT_CHARS: number = 16 * 1024;
 const REASONS: string[] = ['controller_version_too_low', 'empty_or_missing', 'unrecognized'];
+const WS_DETAILS: string[] = ['http', 'tls', 'timeout', 'refused', 'reset', 'eof', 'io',
+  'protocol', 'url', 'limit', 'invalid', 'send_failed', 'send_timeout', 'closed', 'none'];
+
+function safeWsDetail(value: string): string {
+  return WS_DETAILS.indexOf(value) >= 0 ? value : '';
+}
+
+function classifyErrMessage(value: string | undefined): string {
+  if (value === undefined) {
+    return 'none';
+  }
+  const low: string = value.toLowerCase();
+  const vocab: string[] = ['websocket', 'connect', 'connection', 'failed', 'failure', 'handshake',
+    'tls', 'ssl', 'certificate', 'cert', 'verify', 'verification', 'timeout', 'timed', 'refused',
+    'reset', 'closed', 'error', 'invalid', 'protocol', 'upgrade', 'http', 'status', 'unauthorized',
+    'forbidden', 'bad', 'request', 'server', 'client', 'host', 'network', 'unreachable', 'denied'];
+  const out: string[] = [];
+  for (let i = 0; i < vocab.length; i++) {
+    if (low.indexOf(vocab[i]) >= 0 && out.indexOf(vocab[i]) < 0) {
+      out.push(vocab[i]);
+    }
+  }
+  return out.length > 0 ? out.join('+') : 'unclassified';
+}
 
 function safeVersion(value: string | undefined): string {
   if (value === undefined || value.length < 5 || value.length > 32) {
@@ -112,13 +138,16 @@ export class ConnectionDiagnostics {
     });
   }
 
-  addSocket(epoch: number, event: string, phase: string, sdkCode: number, httpStatus: number): void {
+  addSocket(epoch: number, event: string, phase: string, sdkCode: number, httpStatus: number,
+    detail: string = ''): void {
     this.push({
       at: Date.now(),
       tag: 'ws',
       event: event === 'requested' || event === 'upgrade' || event === 'engineio_confirmed' ||
         event === 'first_packet' || event === 'failure' || event === 'closed' ||
-        event === 'connect_false' || event === 'connect_reject' ? event : 'unknown',
+        event === 'connect_false' || event === 'connect_reject' ||
+        event === 'fallback_requested' || event === 'fallback_upgrade' ||
+        event === 'fallback_failure' || event === 'fallback_closed' ? event : 'unknown',
       epoch: Number.isInteger(epoch) && epoch >= 0 && epoch <= 999999 ? epoch : 0,
       kind: '',
       platform: '',
@@ -131,6 +160,7 @@ export class ConnectionDiagnostics {
       phase: phase === 'pre_upgrade' || phase === 'post_upgrade_waiting_engineio' ||
         phase === 'after_engineio' ? phase : 'unknown',
       sdkCode: Number.isInteger(sdkCode) && sdkCode >= -2147483648 && sdkCode <= 2147483647 ? sdkCode : 0,
+      detail: safeWsDetail(detail),
     });
   }
 
@@ -161,6 +191,29 @@ export class ConnectionDiagnostics {
     }
   }
 
+  addProbe(profile: string, result: string, sdkCode: number, httpStatus: number, message: string): void {
+    this.push({
+      at: Date.now(),
+      tag: 'probe',
+      event: result === 'open' || result === 'status' || result === 'err' || result === 'timeout' ||
+        result === 'false' || result === 'reject' ? result : 'unknown',
+      epoch: 0,
+      kind: profile === 'base' || profile === 'noproxy' || profile === 'tls12' ||
+        profile === 'noproxy_tls12' || profile === 'skipcert' || profile === 'alloff' ||
+        profile === 'live' ? profile : 'unknown',
+      platform: '',
+      platformWire: '',
+      version: '',
+      build: '',
+      httpStatus: safeStatus(httpStatus),
+      apiCode: -1,
+      reason: 'none',
+      phase: '',
+      sdkCode: Number.isInteger(sdkCode) && sdkCode >= -2147483648 && sdkCode <= 2147483647 ? sdkCode : 0,
+      detail: classifyErrMessage(message),
+    });
+  }
+
   clear(): void {
     this.events = [];
     this.began = Date.now();
@@ -170,12 +223,15 @@ export class ConnectionDiagnostics {
     return this.events.length;
   }
 
-  render(appVersion: string, device: string): string {
+  render(appVersion: string, device: string, env: string = ''): string {
     const lines: string[] = [];
     lines.push('UUHarmony connection diagnostics (local only)');
     lines.push('generated: ' + clock(Date.now()));
     lines.push('app: ' + appVersion);
     lines.push('device: ' + device);
+    if (env.length > 0) {
+      lines.push(env);
+    }
     lines.push('---');
     lines.push('reason=unrecognized means the current whitelist cannot classify this rejection; it does not rule out a version problem.');
     lines.push('after_engineio requires the Rust signaling core to confirm Engine.IO; a received message alone stays post_upgrade_waiting_engineio.');
@@ -192,9 +248,14 @@ export class ConnectionDiagnostics {
           ' http=' + e.httpStatus + ' code=' + e.apiCode + ' reason=' + e.reason);
       } else if (e.tag === 'version') {
         lines.push('[' + at + '] version override=' + e.event);
+      } else if (e.tag === 'probe') {
+        lines.push('[' + at + '] ws_probe profile=' + e.kind + ' result=' + e.event +
+          ' sdk=' + e.sdkCode + ' http=' + e.httpStatus +
+          ' msg=' + (e.detail === undefined ? 'none' : e.detail));
       } else {
+        const detailSuffix: string = e.detail !== undefined && e.detail.length > 0 ? ' detail=' + e.detail : '';
         lines.push('[' + at + '] ws epoch=' + e.epoch + ' event=' + e.event +
-          ' phase=' + e.phase + ' sdk=' + e.sdkCode + ' http=' + e.httpStatus);
+          ' phase=' + e.phase + ' sdk=' + e.sdkCode + ' http=' + e.httpStatus + detailSuffix);
       }
     }
     let text: string = lines.join('\n');
@@ -221,8 +282,48 @@ export class ConnectionDiagnostics {
     }
   }
 
+  private environment(): string {
+    const lines: string[] = [];
+    try {
+      lines.push('env os=' + deviceInfo.osFullName + ' display=' + deviceInfo.displayVersion +
+        ' dist=' + deviceInfo.distributionOSName + ' ' + deviceInfo.distributionOSVersion +
+        ' api=' + deviceInfo.sdkApiVersion + ' first=' + deviceInfo.firstApiVersion +
+        ' rel=' + deviceInfo.osReleaseType);
+    } catch (err) {
+      lines.push('env os=unavailable');
+    }
+    try {
+      lines.push('env model=' + deviceInfo.brand + '/' + deviceInfo.marketName + '/' + deviceInfo.productModel +
+        ' type=' + deviceInfo.deviceType + ' chip=' + deviceInfo.chipType +
+        ' abi=' + deviceInfo.abiList + ' secpatch=' + deviceInfo.securityPatchTag);
+    } catch (err) {
+      lines.push('env model=unavailable');
+    }
+    try {
+      const net = connection.getDefaultNetSync();
+      const cap = connection.getNetCapabilitiesSync(net);
+      const names: string[] = [];
+      const map: string[] = ['cellular', 'wifi', 'bluetooth', 'ethernet', 'vpn'];
+      for (let i = 0; i < cap.bearerTypes.length; i++) {
+        const bearer: number = cap.bearerTypes[i] as number;
+        names.push(bearer >= 0 && bearer < map.length ? map[bearer] : 'bearer' + bearer);
+      }
+      let iface: string = '';
+      try {
+        iface = connection.getConnectionPropertiesSync(net).interfaceName;
+      } catch (inner) {
+        iface = '';
+      }
+      lines.push('env net=' + (names.length > 0 ? names.join('+') : 'none') +
+        ' iface=' + (iface.length > 0 ? iface : 'unknown'));
+    } catch (err) {
+      lines.push('env net=unavailable');
+    }
+    return lines.join('\n');
+  }
+
   async report(): Promise<string> {
-    return this.render(await this.appVersion(), this.deviceLabel());
+    return this.render(await this.appVersion(), this.deviceLabel(), this.environment());
   }
 
   async copy(): Promise<boolean> {

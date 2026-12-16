@@ -34,6 +34,7 @@ mod multistream;
 // SPDX-License-Identifier: GPL-3.0-only
 // Protocol adapted from VallierDev/uu-remote-linux @ 6bf05a6361e58dbeec5846f044d234bed04fcf02.
 mod signal;
+#[cfg(target_env = "ohos")] mod signal_ws;
 #[cfg(target_env="ohos")] mod peer;
 #[cfg(not(target_env="ohos"))] mod peer {
     pub fn call(_:serde_json::Value)->serde_json::Value {serde_json::json!({"closed":true,"weakReleased":true,"hostProtocolOnly":true})}
@@ -315,6 +316,11 @@ fn cstring(s:String)->*mut c_char{CString::new(s).unwrap().into_raw()}
  account.slot=slot;
  account.secondary=slot!=0;
  cstring(session::dispatch(account,v).to_string())
+}
+#[no_mangle] pub unsafe extern "C" fn s5_ws_call(input:*const c_char)->*mut c_char{
+ if input.is_null(){return cstring("{\"ok\":false}".into())}
+ let s=CStr::from_ptr(input).to_bytes();let v=serde_json::from_slice(s).unwrap_or(Value::Null);
+ cstring(session::ws_dispatch(&v).to_string())
 }
 #[no_mangle] pub extern "C" fn s3a_validate_restore(slot:u32,expected:bool)->bool{cores().lock().unwrap().entry(slot).or_default().valid_restored_identity(expected)}
 #[no_mangle] pub extern "C" fn s3a_export(slot:u32,asset:u32)->*mut c_char{let mut all=cores().lock().unwrap();let c=all.entry(slot).or_default();c.expire_qr_at(auth_resume::now_ms());cstring(match asset{0 if c.id.has_local_ids()=>serde_json::to_string(&c.id).unwrap(),1 if c.logged()=>c.export_account(),2=>c.pending_qr_export(),_=>String::new()})}

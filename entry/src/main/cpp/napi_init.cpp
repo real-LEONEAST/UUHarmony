@@ -12,7 +12,7 @@
 #include <memory>
 #include <cstdint>
 extern "C" {
-char* s3a_call(unsigned,const char*); char* s3a_export(unsigned,unsigned); int s3a_import(unsigned,unsigned,const char*);
+char* s3a_call(unsigned,const char*); char* s5_ws_call(const char*); char* s3a_export(unsigned,unsigned); int s3a_import(unsigned,unsigned,const char*);
 void s3a_free(char*); void s3a_clear(unsigned); void s3a_clear_all();
 bool s3a_validate_restore(unsigned,bool expected);
 int s5_unlock_binding(char*,size_t,uint64_t*);
@@ -445,6 +445,48 @@ napi_value Invoke(napi_env env, napi_callback_info info) {
   w.release();
   return promise;
 }
+void ExecuteWs(napi_env, void *data) {
+  auto *w = static_cast<Work *>(data);
+  char *out = s5_ws_call(w->input.c_str());
+  if (out) {
+    w->output = out;
+    s3a_free(out);
+  } else {
+    w->error = -1;
+  }
+  Wipe(w->input);
+}
+napi_value WsInvoke(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  size_t size = 0;
+  if (argc == 0 ||
+      napi_get_value_string_utf8(env, args[0], nullptr, 0, &size) != napi_ok ||
+      size > 1100000) {
+    napi_throw_type_error(env, nullptr, "bounded JSON input required");
+    return nullptr;
+  }
+  auto w = std::make_unique<Work>();
+  w->input.resize(size + 1);
+  napi_get_value_string_utf8(env, args[0], w->input.data(), size + 1, &size);
+  w->input.resize(size);
+  napi_value promise, name;
+  napi_create_promise(env, &w->deferred, &promise);
+  napi_create_string_utf8(env, "S5WsWorker", NAPI_AUTO_LENGTH, &name);
+  if (napi_create_async_work(env, nullptr, name, ExecuteWs, Complete, w.get(),
+                             &w->work) != napi_ok) {
+    napi_throw_error(env, nullptr, "worker_create_failed");
+    return nullptr;
+  }
+  if (napi_queue_async_work(env, w->work) != napi_ok) {
+    napi_delete_async_work(env, w->work);
+    napi_throw_error(env, nullptr, "worker_queue_failed");
+    return nullptr;
+  }
+  w.release();
+  return promise;
+}
 napi_value VaultInvoke(napi_env env,napi_callback_info info){size_t argc=1;napi_value args[1];void* operation=nullptr;napi_get_cb_info(env,info,&argc,args,nullptr,&operation);auto w=std::make_unique<Work>();w->vault=static_cast<int>(reinterpret_cast<intptr_t>(operation));char binding[513]{};{std::lock_guard<std::mutex> lock(gate);if(s5_unlock_binding(binding,sizeof(binding),&w->generation)!=0){if(w->vault==2){napi_value promise,result;napi_create_promise(env,&w->deferred,&promise);napi_create_string_utf8(env,"{\"available\":false,\"enrolled\":false,\"enabled\":false,\"reason\":\"authenticated_owned_peer_required\"}",NAPI_AUTO_LENGTH,&result);napi_resolve_deferred(env,w->deferred,result);return promise;}napi_throw_error(env,nullptr,"authenticated_owned_peer_required");return nullptr;}}size_t length=strnlen(binding,sizeof(binding));if(!length||length==sizeof(binding)){napi_throw_error(env,nullptr,"invalid_native_binding");return nullptr;}w->binding.assign(binding,length);
 if(w->vault==1){size_t size=0;if(argc!=1||napi_get_value_string_utf8(env,args[0],nullptr,0,&size)!=napi_ok||size==0||size>4096){napi_throw_type_error(env,nullptr,"bounded Windows password required");return nullptr;}w->input.resize(size+1);if(napi_get_value_string_utf8(env,args[0],w->input.data(),size+1,&size)!=napi_ok){napi_throw_type_error(env,nullptr,"password_input_failed");return nullptr;}w->input.resize(size);if(w->input.find('\0')!=std::string::npos){napi_throw_type_error(env,nullptr,"invalid_password");return nullptr;}}
 else if(w->vault==3){if(argc!=1||napi_get_value_bool(env,args[0],&w->enabled)!=napi_ok){napi_throw_type_error(env,nullptr,"explicit boolean required");return nullptr;}}
@@ -457,7 +499,7 @@ void Cleanup(void*) {
     for (auto& secret : entry.second.saved) Wipe(secret);
   accounts.clear();
 }
-napi_value Init(napi_env env,napi_value exports){napi_property_descriptor p[]={ {"invoke",nullptr,Invoke,nullptr,nullptr,nullptr,napi_default,nullptr} };napi_define_properties(env,exports,1,p);napi_property_descriptor vault[]={ {"windowsUnlockEnroll",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(1)}, {"windowsUnlockStatus",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(2)}, {"windowsUnlockSetEnabled",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(3)}, {"windowsUnlockDelete",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(4)}, {"windowsUnlockUse",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(5)} };napi_define_properties(env,exports,5,vault);S4VideoExports(env,exports);InitAdvancedAudio(env,exports);napi_add_env_cleanup_hook(env,Cleanup,nullptr);return exports;}
+napi_value Init(napi_env env,napi_value exports){napi_property_descriptor p[]={ {"invoke",nullptr,Invoke,nullptr,nullptr,nullptr,napi_default,nullptr}, {"wsCall",nullptr,WsInvoke,nullptr,nullptr,nullptr,napi_default,nullptr} };napi_define_properties(env,exports,2,p);napi_property_descriptor vault[]={ {"windowsUnlockEnroll",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(1)}, {"windowsUnlockStatus",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(2)}, {"windowsUnlockSetEnabled",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(3)}, {"windowsUnlockDelete",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(4)}, {"windowsUnlockUse",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(5)} };napi_define_properties(env,exports,5,vault);S4VideoExports(env,exports);InitAdvancedAudio(env,exports);napi_add_env_cleanup_hook(env,Cleanup,nullptr);return exports;}
 napi_module module={1,0,nullptr,Init,"s3c",nullptr,{0}};
 }
 extern "C" __attribute__((constructor)) void Register(){napi_module_register(&module);}

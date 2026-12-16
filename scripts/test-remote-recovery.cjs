@@ -30,6 +30,7 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
   const { session, DesktopPage, offerAvcRetry, RemotePreferences, diag } = vm.runInNewContext(code, {
     Date: class extends Date { static now() { return now; } },
     setTimeout: (callback, delay) => setTimeout(callback, delay).unref(), clearTimeout,
+    setInterval: (callback, delay) => setInterval(callback, delay).unref(), clearInterval,
     deviceLockRequest: { cancel() {} },
     micNative: { stop() {} },
     audioStop() {},
@@ -39,8 +40,15 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
     client: { view, activeSlot: () => 0, refreshDevices: async () => true },
     detached: { hasPane: () => false },
     pcHost: { supported: false },
+    util: {
+      Base64Helper: class {
+        encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); }
+        decodeSync(text) { return new Uint8Array(Buffer.from(text, 'base64')); }
+      },
+    },
     webSocket: overrides.webSocket,
     async invokeNative(raw) { return await (overrides.invoke || dispatch)(raw); },
+    async wsCall(raw) { return await (overrides.wsCall || overrides.invoke || dispatch)(raw); },
     async invoke(raw) {
       const command = JSON.parse(raw);
       calls.push(command);

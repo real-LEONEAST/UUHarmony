@@ -16,10 +16,16 @@ import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { client } from './AuthClient';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { invoke as invokeNative, startVideo, stopVideo, hardStopVideo, videoStatus, videoMetrics, videoSlotMetrics, audioStop } from 'libs3c.so';
+import { invoke as invokeNative, wsCall, startVideo, stopVideo, hardStopVideo, videoStatus, videoMetrics, videoSlotMetrics, audioStop } from 'libs3c.so';
 import { MobileDesktopReturn, recoverableDesktopFailure, remoteFailureMessage } from './RemoteConnectionModel';
 import { diag, httpStatusValue } from './ConnectionDiagnostics';
 function invoke(payload:string):Promise<string>{return invokeNative(payload,false,client.activeSlot());}
+interface WsPollFrame { type?: string; text?: string; base64?: string; }
+interface WsPollReply { status?: string; http?: number; code?: number; detail?: string; frames?: WsPollFrame[]; }
+interface WsOkReply { ok?: boolean; }
+interface WsOpenReq { op: string; handle: number; url: string; token: string; }
+interface WsSendReq { op: string; handle: number; kind: string; data: string; }
+interface WsHandleReq { op: string; handle: number; }
 
 interface TabletWireEvent {type:string;points:TabletPoint[];}
 export interface TerminalCommand {action:string;confirmed?:boolean;text?:string;cols?:number;rows?:number;session?:number;sessionToken?:number;cursor?:number;limit?:number;streamEpoch?:number|string;}
@@ -556,6 +562,11 @@ class SessionClient {
   }
   private ws:webSocket.WebSocket|undefined=undefined;
   private wsInstance:number=0; private wsOpenVerified:boolean=false; private wsEngineConfirmed:boolean=false; private wsFirstPacket:boolean=false;
+  private signalUrl:string=''; private signalHeaders:Record<string,string>={};
+  private probeUrl:string=''; private probeToken:string='';
+  private rustSig:boolean=false; private rustHandle:number=0; private rustTimer:number=-1; private rustTickBusy:boolean=false; private rustOpened:boolean=false;
+  private static wsHandleSeq:number=1000;
+  private clearSignalCredentials():void { this.signalUrl=''; this.signalHeaders={}; }
   private wsPhase():string {if(!this.wsOpenVerified){return 'pre_upgrade';}return this.wsEngineConfirmed?'after_engineio':'post_upgrade_waiting_engineio';}
   private static engineConfirmedState(state:string):boolean {return state==='socket_wait'||state==='control_wait'||state==='offer_wait'||state==='ready';}
   private request:http.HttpRequest|undefined=undefined;
@@ -717,10 +728,17 @@ class SessionClient {
     if(r.error){await this.cancel(r.error);return;}
     for(const a of r.actions||[]){if(run!==this.epoch){return;}
       if(a.kind==='connect'&&a.url){await this.connect(a,run);}
-      else if(a.kind==='text'&&this.ws){if(!await this.ws.send(a.text||'')){throw new Error('send_failed');}if((a.text||'').startsWith('42')){hilog.info(0x0303,'UUS5','peer_summary=soac_send_submitted');}}
-      else if(a.kind==='binary'&&this.ws){
-        const bytes=new util.Base64Helper().decodeSync(a.base64||'');
-        const sent=await this.ws.send(bytes.buffer);
+      else if(a.kind==='text'&&(this.ws!==undefined||this.rustSig)){
+        let ok:boolean=false;
+        if(this.rustSig){ok=await this.sendRust('text',a.text||'');}
+        else if(this.ws){ok=await this.ws.send(a.text||'');}
+        if(!ok){throw new Error('send_failed');}
+        if((a.text||'').startsWith('42')){hilog.info(0x0303,'UUS5','peer_summary=soac_send_submitted');}
+      }
+      else if(a.kind==='binary'&&(this.ws!==undefined||this.rustSig)){
+        let sent:boolean=false;
+        if(this.rustSig){sent=await this.sendRust('binary',a.base64||'');}
+        else if(this.ws){const bytes=new util.Base64Helper().decodeSync(a.base64||'');sent=await this.ws.send(bytes.buffer);}
         if(a.cursorCaptureWire!==undefined){
           hilog.info(0x0303,'UUCursor','stage=initial run=%{public}d flag=%{public}d sent=%{public}d',run,a.cursorCaptureWire,sent?1:0);
         }
@@ -762,18 +780,151 @@ class SessionClient {
     return true;
   }
   private async connect(a:Action,run:number):Promise<void>{
+    this.stopRust();
+    this.signalUrl=a.url||'';this.signalHeaders=a.headers||{};
+    this.probeUrl=this.signalUrl;this.probeToken=this.signalHeaders['X-NRD-AUTH']||'';
+    this.rustOpened=false;
     const ws=webSocket.createWebSocket();this.ws=ws;this.closeObserved=false;
     const instance=++this.wsInstance;this.wsOpenVerified=false;this.wsEngineConfirmed=false;this.wsFirstPacket=false;
     const current=():boolean=>run===this.epoch&&instance===this.wsInstance;
+    let fellBack:boolean=false;
+    const toRust=():void=>{
+      if(fellBack||!current()||this.closing){return;}
+      fellBack=true;
+      try{ws.off('open');ws.off('message');ws.off('error');ws.off('close');}catch(_){}
+      try{ws.close().catch(()=>{});}catch(_){}
+      if(this.ws===ws){this.ws=undefined;}
+      this.startRustSignaling(run);
+    };
     diag.addSocket(run,'requested','pre_upgrade',0,0);
-    ws.on('open',(err:BusinessError,value:Object)=>{if(run!==this.epoch){ws.close().catch(()=>{});return;}const code=(value as SocketOpen).status;hilog.info(0x0303,'UUS5','ws_open offline=%{public}d status=%{public}d',this.offline?1:0,code);if(current()){this.wsOpenVerified=code===101;diag.addSocket(run,'upgrade',this.wsPhase(),0,code);}if(code!==101){this.cancel('invalid_upgrade_status');}});
+    ws.on('open',(err:BusinessError,value:Object)=>{if(run!==this.epoch){ws.close().catch(()=>{});return;}const code=(value as SocketOpen).status;hilog.info(0x0303,'UUS5','ws_open offline=%{public}d status=%{public}d',this.offline?1:0,code);if(current()){this.wsOpenVerified=code===101;if(code===101){this.clearSignalCredentials();}diag.addSocket(run,'upgrade',this.wsPhase(),0,code);}if(code!==101){this.cancel('invalid_upgrade_status');}});
     ws.on('message',(err:BusinessError,data:string|ArrayBuffer)=>{if(run!==this.epoch){return;}if(err){this.cancel('ws_message_error');return;}if(current()&&!this.wsFirstPacket){this.wsFirstPacket=true;diag.addSocket(run,'first_packet',this.wsPhase(),0,0);}if(typeof data==='string'){if(data.length>1048576){this.cancel('text_limit');return;}this.enqueue({op:'signal_text',text:data},run);}else{if(data.byteLength>1048576){this.cancel('binary_limit');return;}this.enqueue({op:'signal_binary',base64:new util.Base64Helper().encodeToStringSync(new Uint8Array(data))},run);}});
     ws.on('close',(err:BusinessError,result:webSocket.CloseResult)=>{this.closeObserved=true;if(this.closeWait){this.closeWait();this.closeWait=undefined;}hilog.info(0x0303,'UUS5','ws_closed code=%{public}d',result.code);if(current()){diag.addSocket(run,'closed',this.wsPhase(),result.code,0);}if(run===this.epoch){this.cancel(result.code===1000?'remote_socket_closed':'remote_socket_lost');}});
-    ws.on('error',(err:BusinessError)=>{hilog.warn(0x0303,'UUS5','ws_error code=%{public}d',err.code);if(current()){const detail:Object|undefined=(err as Object as BusinessError<Object>).data;diag.addSocket(run,'failure',this.wsPhase(),err.code,httpStatusValue(detail));}if(run===this.epoch){this.cancel('websocket_transport_error');}});
-    const headers:Record<string,string>=a.headers||{};const options:webSocket.WebSocketRequestOptions={header:headers,skipServerCertVerification:false,pingInterval:20,pongTimeout:10};
+    ws.on('error',(err:BusinessError)=>{
+      hilog.warn(0x0303,'UUS5','ws_error code=%{public}d',err.code);
+      if(!current()){return;}
+      const pre=!this.wsOpenVerified;
+      const detail:Object|undefined=(err as Object as BusinessError<Object>).data;
+      const st=httpStatusValue(detail);
+      diag.addSocket(run,'failure',this.wsPhase(),err.code,st);
+      if(pre){
+        diag.addProbe('live','err',err.code,st,err.message||'');
+      }
+      if(pre&&st===400&&!this.closing){toRust();return;}
+      this.clearSignalCredentials();
+      if(run===this.epoch){this.cancel('websocket_transport_error');}
+    });
+    const headers:Record<string,string>=a.headers||{};
+    // Primary path: ArkTS @ohos.net.webSocket. On a pre_upgrade HTTP 400 failure
+    // on certain OS builds we fall back to the Rust tokio-tungstenite socket.
+    const options:webSocket.WebSocketRequestOptions={header:headers,skipServerCertVerification:false,pingInterval:20,pongTimeout:10};
     let accepted:boolean=false;
-    try{accepted=await ws.connect(a.url||'',options);}catch(_){if(current()){diag.addSocket(run,'connect_reject',this.wsPhase(),0,0);}throw new Error('connect_rejected');}
-    if(!accepted){if(current()){diag.addSocket(run,'connect_false',this.wsPhase(),0,0);}throw new Error('connect_not_created');}
+    try{accepted=await ws.connect(a.url||'',options);}catch(_){if(current()){diag.addSocket(run,'connect_reject',this.wsPhase(),0,0);this.clearSignalCredentials();}throw new Error('connect_rejected');}
+    if(!accepted){if(current()){diag.addSocket(run,'connect_false',this.wsPhase(),0,0);this.clearSignalCredentials();}throw new Error('connect_not_created');}
+  }
+  // Manual "run connection self-check" (设置→诊断与反馈 button). Uses the last
+  // attempted signaling endpoint, runs the 6 read-only probes sequentially, and
+  // records each result into the diagnostic text. Never auto-runs on normal connect.
+  async runSelfCheck():Promise<string>{
+    const url:string=this.probeUrl;const token:string=this.probeToken;
+    if(url.length===0||token.length===0){return 'no_endpoint';}
+    const profiles:string[]=['base','noproxy','tls12','noproxy_tls12'];
+    for(let i=0;i<profiles.length;i++){await this.probeOnce(profiles[i],url,token);}
+    return 'done';
+  }
+  private probeOnce(name:string,url:string,token:string):Promise<void>{
+    return new Promise<void>((resolve:()=>void)=>{
+      const opt:webSocket.WebSocketRequestOptions={header:{'X-NRD-AUTH':token},skipServerCertVerification:false};
+      if(name==='noproxy'||name==='noproxy_tls12'||name==='alloff'){opt.proxy='no-proxy';}
+      if((name==='tls12'||name==='noproxy_tls12')&&webSocket.TlsProtocol!==undefined){opt.minSupportTlsProtocol=webSocket.TlsProtocol.TLS_V_1_2;}
+      const probe:webSocket.WebSocket=webSocket.createWebSocket();
+      let settled:boolean=false;let timer:number=-1;
+      const finish=(result:string,sdk:number,status:number,message:string):void=>{
+        if(settled){return;}settled=true;
+        if(timer>=0){clearTimeout(timer);}
+        try{probe.off('open');probe.off('error');probe.off('close');}catch(_){}
+        diag.addProbe(name,result,sdk,status,message);
+        try{probe.close({code:1000,reason:'selfcheck'}).catch(()=>{});}catch(_){}
+        resolve();
+      };
+      probe.on('open',(err:BusinessError,value:Object)=>{const code=(value as SocketOpen).status;finish(code===101?'open':'status',0,code,'');});
+      probe.on('error',(err:BusinessError)=>{const detail:Object|undefined=(err as Object as BusinessError<Object>).data;finish('err',err.code,httpStatusValue(detail),err.message||'');});
+      timer=setTimeout(()=>{finish('timeout',0,0,'');},4000);
+      probe.connect(url,opt).then((ok:boolean)=>{if(!ok){finish('false',0,0,'');}}).catch(()=>{finish('reject',0,0,'');});
+    });
+  }
+  private startRustSignaling(run:number):void{
+    if(run!==this.epoch||this.closing){this.clearSignalCredentials();return;}
+    this.stopRust();
+    const handle:number=++SessionClient.wsHandleSeq;
+    this.rustSig=true;this.rustHandle=handle;this.rustOpened=false;
+    const token:string=this.signalHeaders['X-NRD-AUTH']||'';
+    const url:string=this.signalUrl;
+    this.clearSignalCredentials();
+    diag.addSocket(run,'fallback_requested',this.wsPhase(),0,0);
+    hilog.info(0x0303,'UUS5','ws_fallback rust handle=%{public}d',handle);
+    const openReq:WsOpenReq={op:'ws_open',handle:handle,url:url,token:token};
+    wsCall(JSON.stringify(openReq)).catch(()=>{});
+    this.rustTimer=setInterval(()=>{void this.rustTick(run);},40);
+  }
+  private async rustTick(run:number):Promise<void>{
+    if(run!==this.epoch||!this.rustSig||this.rustTickBusy||this.closing){return;}
+    this.rustTickBusy=true;
+    try{
+      const pollReq:WsHandleReq={op:'ws_poll',handle:this.rustHandle};
+      const raw:string=await wsCall(JSON.stringify(pollReq));
+      if(run!==this.epoch||!this.rustSig||this.closing){return;}
+      const r=JSON.parse(raw) as WsPollReply;
+      const frames:WsPollFrame[]=r.frames||[];
+      if(!this.rustOpened&&(r.status==='open'||(r.http===101&&frames.length>0))){
+        this.rustOpened=true;this.wsOpenVerified=true;
+        diag.addSocket(run,'fallback_upgrade',this.wsPhase(),0,101);
+      }
+      for(let i=0;i<frames.length;i++){const f:WsPollFrame=frames[i];
+        if(f.type==='text'){
+          if(!this.wsFirstPacket){this.wsFirstPacket=true;diag.addSocket(run,'first_packet',this.wsPhase(),0,0);}
+          if((f.text||'').length>1048576){this.stopRust();await this.cancel('text_limit');return;}
+          this.enqueue({op:'signal_text',text:f.text||''},run);
+        }
+        else if(f.type==='binary'){
+          if(!this.wsFirstPacket){this.wsFirstPacket=true;diag.addSocket(run,'first_packet',this.wsPhase(),0,0);}
+          if((f.base64||'').length>1500000){this.stopRust();await this.cancel('binary_limit');return;}
+          this.enqueue({op:'signal_binary',base64:f.base64||''},run);
+        }
+        else if(f.type==='close'){
+          diag.addSocket(run,'fallback_closed',this.wsPhase(),1000,0);
+          this.stopRust();await this.cancel('remote_socket_closed');return;
+        }
+        else if(f.type==='error'){
+          diag.addSocket(run,'fallback_failure',this.wsPhase(),r.code||0,r.http||0,r.detail||'');
+          this.stopRust();await this.cancel('websocket_transport_error');return;
+        }
+      }
+      if(r.status==='error'){
+        diag.addSocket(run,'fallback_failure',this.wsPhase(),r.code||0,r.http||0,r.detail||'');
+        this.stopRust();await this.cancel('websocket_transport_error');return;
+      }
+      if(r.status==='closed'){
+        diag.addSocket(run,'fallback_closed',this.wsPhase(),1000,0);
+        this.stopRust();await this.cancel('remote_socket_closed');return;
+      }
+    }catch(_){}
+    finally{this.rustTickBusy=false;}
+  }
+  private async sendRust(kind:string,payload:string):Promise<boolean>{
+    try{
+      const sendReq:WsSendReq={op:'ws_send',handle:this.rustHandle,kind:kind,data:payload};
+      const raw:string=await wsCall(JSON.stringify(sendReq));
+      const r=JSON.parse(raw) as WsOkReply;return r.ok===true;
+    }catch(_){return false;}
+  }
+  private stopRust():void{
+    if(this.rustTimer>=0){clearInterval(this.rustTimer);this.rustTimer=-1;}
+    if(this.rustSig){
+      const closeReq:WsHandleReq={op:'ws_close',handle:this.rustHandle};
+      this.rustSig=false;
+      try{wsCall(JSON.stringify(closeReq)).catch(()=>{});}catch(_){}
+    }
   }
   private async closeSocket(ws:webSocket.WebSocket):Promise<void>{
     let waitTimer:number=-1;
@@ -789,6 +940,7 @@ class SessionClient {
   }
   private async closeResources():Promise<void>{
     if(this.timer>=0){clearInterval(this.timer);this.timer=-1;}if(this.request){this.request.destroy();this.request=undefined;}
+    this.stopRust();
     const ws=this.ws;this.ws=undefined;
     // Start transport shutdown now; a stalled WebSocket close must not delay
     // closing the live WebRTC peer (and remote disconnect detection).
@@ -841,11 +993,13 @@ class SessionClient {
     if(!recoverableDesktopFailure(reason)){this.mobileDesktopReturn=undefined;}
     if(this.codecRetrying&&reason!=='codec_fallback'){this.codecRetryCancelled=true;}
     if(this.cleanupTask){return this.cleanupTask;}
-    if(!this.busy&&!this.peer&&!this.ws&&!this.request&&!this.videoTask&&!this.closing&&!this.selected){return Promise.resolve();}
+    if(!this.busy&&!this.peer&&!this.ws&&!this.rustSig&&this.rustTimer<0&&!this.request&&!this.videoTask&&!this.closing&&!this.selected){return Promise.resolve();}
     this.closing=true;center.updateConnection();this.multi?.seal();this.notifyState();const task=Promise.resolve().then(()=>this.performCancel(reason));this.cleanupTask=task;
     const complete=()=>{if(this.cleanupTask===task){this.cleanupTask=undefined;}};task.then(complete,complete);return task;
   }
   private async performCancel(reason:string):Promise<void>{
+    this.clearSignalCredentials();
+    if(this.rustTimer>=0){clearInterval(this.rustTimer);this.rustTimer=-1;}
     const userEnded=reason==='user_cancel'||reason==='user_disconnect';
     const reconnecting=reason==='desktop_reconnect';
     if(this.multi&&!userEnded&&!reconnecting){this.legacyRetryAvailable=true;}
@@ -869,15 +1023,16 @@ class SessionClient {
         }
         const ended=await this.command({op:'session_cancel'});
         const acknowledged=ended.leaveRequest?await this.leaveOwnRoom(ended.leaveRequest):false;
-        if(acknowledged&&!this.closeObserved){
+        if(acknowledged&&!this.closeObserved&&(this.ws!==undefined||this.rustSig)){
           // The owned-room clear is the single authoritative exit. Allow its
           // notification to reach the receiver before closing local transports.
           await new Promise<void>((resolve:()=>void)=>{setTimeout(resolve,300);});
         }
-        if(!acknowledged&&this.ws&&!this.closeObserved){for(const action of ended.actions||[]){if(action.kind==='text'){let sendTimer:number=-1;try{await Promise.race([this.ws.send(action.text||''),new Promise<void>((resolve:()=>void)=>{sendTimer=setTimeout(resolve,300);})]);}catch(_){}finally{if(sendTimer>=0){clearTimeout(sendTimer);}}}}}
+        if(!acknowledged&&!this.closeObserved&&(this.ws!==undefined||this.rustSig)){for(const action of ended.actions||[]){if(action.kind==='text'){let sendTimer:number=-1;try{const sending:Promise<boolean>=this.rustSig?this.sendRust('text',action.text||''):(this.ws?this.ws.send(action.text||''):Promise.resolve(false));await Promise.race([sending,new Promise<void>((resolve:()=>void)=>{sendTimer=setTimeout(resolve,300);})]);}catch(_){}finally{if(sendTimer>=0){clearTimeout(sendTimer);}}}}}
       }catch(_){hilog.warn(0x0303,'UUP0','session_cancel_bridge_failed');}
       try{await this.closeResources();}catch(_){hardStopVideo();hilog.warn(0x0303,'UUP0','cleanup_bridge_failed');}
     }finally{
+      this.stopRust();
       this.busy=false;this.controlOpen=false;this.touchSupport=0;this.controlEcho=false;this.fileChannelOpen=false;this.firstFrame=false;this.cursorTargetOs='';
       const normal=userEnded||reconnecting||reason==='codec_fallback';
       if(!normal){this.lastFailure=reason;if(!portMapping){hilog.error(0x0303,'UUP0','session_failure=%{public}s connection=%{public}s diagnostics=%{public}s',reason,this.lastConnectionSummary,this.diagnostic);}}

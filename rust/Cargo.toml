@@ -28,6 +28,9 @@ bytes = "=1.12.1"
 webrtc = "=0.10.1"
 x509-parser = "=0.15.1"
 tokio = { version = "=1.53.2", features = ["full"] }
+rustls = { version = "=0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-tungstenite = { version = "=0.23.1", features = ["rustls-tls-webpki-roots"] }
+futures-util = "=0.3.34"
 
 [dev-dependencies]
 tokio = { version = "=1.53.2", features = ["io-util", "macros", "net", "rt", "sync", "time"] }

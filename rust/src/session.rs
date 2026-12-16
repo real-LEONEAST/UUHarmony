@@ -122,8 +122,32 @@ fn join_data(status:u64,b:&Value)->Result<Value,&'static str>{
  if d["token"].as_str().is_none_or(|s|s.is_empty()||s.len()>8192) || d["signaling_list"].as_array().is_none_or(|a|a.is_empty()||a.len()>8||a.iter().any(|v|v.as_str().is_none_or(|s|!s.starts_with("wss://")||s.len()>4096))) || !d["report_token"].is_string() || !d["report_url"].is_string(){return Err("invalid_join_response")}
  Ok(d.clone())
 }
+#[cfg(target_env = "ohos")]
+pub fn ws_dispatch(v: &Value) -> Value {
+    ws_op(v).unwrap_or_else(|| json!({"ok": false}))
+}
+#[cfg(not(target_env = "ohos"))]
+pub fn ws_dispatch(_v: &Value) -> Value { json!({"ok": false}) }
+
+#[cfg(target_env = "ohos")]
+fn ws_op(v: &Value) -> Option<Value> {
+    let op = v["op"].as_str().unwrap_or("");
+    if !op.starts_with("ws_") { return None; }
+    let handle = v["handle"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
+    Some(match op {
+        "ws_open" => { let url = v["url"].as_str().unwrap_or(""); let token = v["token"].as_str().unwrap_or(""); crate::signal_ws::open(handle, url, token); json!({"ok": true}) }
+        "ws_send" => { let kind = v["kind"].as_str().unwrap_or("text"); let data = v["data"].as_str().unwrap_or(""); json!({"ok": crate::signal_ws::send(handle, kind, data)}) }
+        "ws_poll" => crate::signal_ws::poll(handle),
+        "ws_close" => { crate::signal_ws::close(handle); json!({"ok": true}) }
+        _ => json!({"ok": false}),
+    })
+}
+#[cfg(not(target_env = "ohos"))]
+fn ws_op(_v: &Value) -> Option<Value> { None }
+
 pub fn dispatch(c:&mut Core,v:Value)->Value{
  let op=v["op"].as_str().unwrap_or("");
+ if let Some(result)=ws_op(&v){return result;}
  if op.starts_with("peer_"){
     match op {
       "peer_start" => {
@@ -342,6 +366,7 @@ pub fn clear_account(slot:u32){
  }
 }
 pub fn cleanup(){
+ #[cfg(target_env = "ohos")] crate::signal_ws::close_all();
  let _=crate::peer::call(json!({"op":"peer_close"}));
  let all=std::mem::take(&mut *labs().lock().unwrap());
  for handle in all.into_values(){handle.lock().unwrap().signal.call(json!({"op":"signal_cancel"}));}
