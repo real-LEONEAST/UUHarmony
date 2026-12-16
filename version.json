@@ -1,7 +1,7 @@
 {
-  "versionCode": 1001017,
-  "versionName": "1.1.17",
-  "notes": "修复：1. 部分 HarmonyOS/鸿蒙 PC 设备远控时，信令 WebSocket 被系统网络栈以 HTTP 400 拒绝导致“连接未完成”；现在在 400 时自动切换到 Rust 信令通道继续连接（设置 → 诊断与反馈 可看到 fallback 记录）；2. 设置新增“运行连接自检”，可手动探测信令连通性。其余同 v1.1.16。",
-  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.1.17/UUHarmony-v1.1.17.hap",
+  "versionCode": 1001018,
+  "versionName": "1.1.18",
+  "notes": "修复：窗口失焦时不再关闭防窥（此前会误恢复远端防窥设置），现在失焦只暂停输入并关闭终端，防窥保持开启；退出会话时才恢复远端防窥。其余同 v1.1.17。",
+  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.1.18/UUHarmony-v1.1.18.hap",
   "store": "https://www.sydxky.cn/detail.php?id=1341"
 }
