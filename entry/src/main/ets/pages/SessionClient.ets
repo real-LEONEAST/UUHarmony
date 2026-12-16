@@ -275,8 +275,8 @@ class SessionClient {
     if(value&&!this.foreground){return;}
     this.windowActive=value;if(value||this.portMappingOptions){return;}deviceLockRequest.cancel();this.releaseInputs();
     if(this.terminalOnly){this.show('窗口失焦：终端输入已暂停，会话仍保留。');return;}
-    if(this.busy&&!this.closing&&this.peer){const run=this.epoch;const restore:Command={op:'peer_restore_privacy'};const event:TerminalCommand={action:'detach_selected'};const close:Command={op:'peer_terminal',event:event};this.chain=this.chain.then(async()=>{if(run!==this.epoch||!this.peer||this.closing){return;}await invoke(JSON.stringify(restore));await invoke(JSON.stringify(close));}).catch(()=>{});}
-    this.show('窗口失焦：已撤销待执行锁屏，并请求恢复防窥与关闭终端。');
+    if(this.busy&&!this.closing&&this.peer){const run=this.epoch;const event:TerminalCommand={action:'detach_selected'};const close:Command={op:'peer_terminal',event:event};this.chain=this.chain.then(async()=>{if(run!==this.epoch||!this.peer||this.closing){return;}await invoke(JSON.stringify(close));}).catch(()=>{});}
+    this.show('窗口失焦：已撤销待执行锁屏并关闭终端，防窥保持开启。');
   }
 
   setForeground(value:boolean,activateWindow:boolean=true):void{this.foreground=value;if(!value||activateWindow){this.setWindowActive(value);}if(!value&&!this.portMappingOptions){try{micNative.stop();}catch(_){}const microphoneEvent:ClipboardEvent={action:'stop'};const microphone:AdvancedCommand={op:'peer_microphone',event:microphoneEvent};this.advancedCommand(microphone);try{audioStop();}catch(_){}if(this.peer){const event:ClipboardEvent={action:'disable'};const command:AdvancedCommand={op:'peer_clipboard',event:event};this.advancedCommand(command);}}}
@@ -1014,6 +1014,7 @@ class SessionClient {
       this.watch=false;this.inputPaused=false;this.displayBlocked=false;this.displayEpoch=0;this.displayText='';this.metricsAt=0;this.pendingViewerFps=0;center.reset();
       this.resetInputObservers();this.epoch++;this.inputGeneration++;this.pendingPointer=undefined;this.inputQueueMs=undefined;this.coalescedPointer=0;this.selected='';
       if(this.peer&&!portMapping){try{const released=await this.peerCommand({op:'peer_release_all'});hilog.info(0x0303,'UUS5','input_release_before_signal=%{public}s',JSON.stringify(released));}catch(_){}}
+      if(this.peer&&!portMapping&&!this.filesOnly&&!this.catalogOnly&&!this.terminalOnly){try{const restored=await this.peerCommand({op:'peer_restore_privacy'});hilog.info(0x0303,'UUS5','privacy_restore_on_cancel=%{public}s',JSON.stringify(restored));}catch(_){}}
       if(this.peer&&!portMapping){try{const ended=await this.peerCommand({op:'peer_end_media'});hilog.info(0x0303,'UUS5','media_end=%{public}s',JSON.stringify(ended));}catch(_){}}
       try{
         if(this.peer&&account&&/^[a-f0-9]{64}$/.test(target)){
