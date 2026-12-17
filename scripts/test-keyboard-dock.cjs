@@ -212,9 +212,26 @@ test('RemotePreferences serializes shortcut writes through its queue', async () 
 
 const pcSource = name => fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pc', name), 'utf8');
 
-test('PC keyboard opens in batch mode and compact mode', () => {
+test('PC keyboard entry resets expansion on each open without losing the local draft', () => {
   const desktop = source('RemoteDesktop.ets');
-  assert.ok(desktop.includes("if(pcHost.supported){this.batchKeyboard=true;this.keyboardCollapsed=true;}"));
+  const method = desktop.slice(desktop.indexOf('  private openKeyboard('), desktop.indexOf('  private closeKeyboard('));
+  const pcHost = { supported: true };
+  const viewer = vm.runInNewContext(stripTypeScriptTypes(`new class { ${method} }`), { pcHost, TrackpadEnd: {} });
+  Object.assign(viewer, { inputAvailable: () => true, safeReset() {}, syncInputGate() {}, keyboardDraft: '待发送' });
+  for (const entry of ['virtual', 'batch', 'virtual', undefined]) {
+    Object.assign(viewer, { keyboard: false, batchKeyboard: false, toolsOpen: true });
+    viewer.openKeyboard(entry);
+    assert.equal(viewer.keyboard, true);
+    assert.equal(viewer.toolsOpen, false);
+    assert.equal(viewer.batchKeyboard, true);
+    assert.equal(viewer.keyboardCollapsed, entry !== 'virtual');
+    assert.equal(viewer.keyboardDraft, '待发送');
+  }
+  pcHost.supported = false;
+  Object.assign(viewer, { keyboardCollapsed: false, batchKeyboard: false });
+  viewer.openKeyboard();
+  assert.equal(viewer.batchKeyboard, false);
+  assert.equal(viewer.keyboardCollapsed, false);
   assert.ok(desktop.includes('initialCollapsed:pcHost.supported&&this.keyboardCollapsed'));
   assert.ok(desktop.includes('this.keyboardCollapsed?480:540'));
 });

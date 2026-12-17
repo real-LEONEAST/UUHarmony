@@ -7,7 +7,7 @@ import { TouchMode } from './MobileTouch';
 import { inputModeLabel } from './RemoteInteractionModel';
 import {
   InputModeGroup, canChangePanelInput, canChoosePanelMode, canTogglePanelMapping,
-  displayedInputGroup, showPanelCameraToggle, supportsPanelMapping, tabletModeHint
+  displayedInputGroup, operationsParent, showPanelCameraToggle, supportsPanelMapping, tabletModeHint
 } from './RemoteInputPanelModel';
 import { PrivacyChoice,privacyWallpaperApi } from './PrivacyWallpapers';
 import { PortMappingPanel } from './PortMapping';
@@ -18,21 +18,27 @@ struct InputPanelChoice {
   @Prop title: string = '';
   @Prop controlId: string = '';
   @Prop selected: boolean = false;
+  @Prop segment: boolean = false;
   @Prop available: boolean = true;
   @Prop hint: string = '';
   onSelect: () => void = () => {};
 
   build() {
-    Button(this.title, { type: ButtonType.Normal })
-      .id(this.controlId)
-      .layoutWeight(1)
-      .height(44)
-      .padding({ left: 6, right: 6 })
-      .borderRadius(12)
-      .fontSize(14)
-      .fontColor(this.selected ? UiColor.primary : UiColor.text)
-      .backgroundColor(this.selected ? UiColor.primarySoft : UiColor.neutralSoft)
-      .border({ width: 1, color: this.selected ? UiColor.primary : UiColor.divider })
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 6 }) {
+        if (!this.segment) {
+          Circle().width(15).height(15).fill(this.selected ? UiColor.primary : Color.Transparent)
+            .stroke(this.selected ? UiColor.primary : UiColor.secondary).strokeWidth(1.5)
+            .accessibilityLevel('no')
+        }
+        Text(this.title).fontSize(14).fontWeight(this.selected ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.selected ? (this.segment ? UiColor.onPrimary : UiColor.primary) : UiColor.text)
+          .layoutWeight(1).textAlign(TextAlign.Center)
+      }.width('100%')
+    }.id(this.controlId).accessibilityText(this.title)
+      .layoutWeight(1).height('auto').constraintSize({ minHeight: 40 })
+      .padding({ left: 8, right: 8, top: 5, bottom: 5 }).borderRadius(9)
+      .backgroundColor(this.segment && this.selected ? UiColor.primary : Color.Transparent)
       .accessibilitySelected(this.selected)
       .accessibilityDescription(this.hint)
       .enabled(this.available)
@@ -173,7 +179,7 @@ export struct RemoteOperationsPanel {
   onResetView:()=>void=()=>{};
   onWatch:()=>void=()=>{};
   onResume:()=>void=()=>{};
-  onKeyboard:()=>void=()=>{};
+  onKeyboard: (entry: 'batch' | 'virtual') => void = () => {};
   onVirtualKeys:()=>void=()=>{};
   onVirtualManage:()=>void=()=>{};
   onVirtualEdit:()=>void=()=>{};
@@ -219,23 +225,37 @@ export struct RemoteOperationsPanel {
   onMute:()=>void=()=>{};
   onDesktop:()=>void=()=>{};
   onWindows:()=>void=()=>{};
-  @Link route:string;
-  private trail:string[]=[];
+  @Link @Watch('routeChanged') route:string;
+  private scrollMounted: boolean = false;
+  private routeChanged(): void {
+    this.unlockPassword = '';
+    this.unlockEditing = false;
+    if (this.scrollMounted && this.route !== 'port_mapping') {
+      this.contentScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    }
+  }
   private privacyRevision:number=0;
   private async loadPrivacyWallpapers():Promise<void>{
     if(this.privacyLoading){return;}const revision=++this.privacyRevision;this.privacyLoading=true;
     try{const reply=await privacyWallpaperApi('list');if(revision===this.privacyRevision&&this.route==='privacy'){this.privacyChoices=reply.choices;this.privacyWallpaperHint=reply.message;}}
     finally{if(revision===this.privacyRevision){this.privacyLoading=false;}}
   }
-  private openPrivacy():void{this.open('privacy');this.privacyChoices=[];this.privacyWallpaperHint='正在读取电脑的隐私壁纸…';this.loadPrivacyWallpapers();}
+  private openPrivacy(): void {
+    this.privacyChoices = [];
+    this.privacyWallpaperHint = '正在读取电脑的隐私壁纸…';
+    this.open('privacy');
+  }
   private async usePrivacyWallpaper(choice:PrivacyChoice):Promise<void>{
     if(this.privacyLoading||!this.securityReady){return;}const revision=++this.privacyRevision;this.privacyLoading=true;
     try{const reply=await privacyWallpaperApi('select',choice);if(revision===this.privacyRevision&&this.route==='privacy'){this.privacyWallpaperHint=reply.message;if(reply.message==='壁纸设置已保存，正在通知电脑更新'){this.privacyChoices=this.privacyChoices.map((item:PrivacyChoice):PrivacyChoice=>({key:item.key,type:item.type,presetId:item.presetId,title:item.title,url:item.url,selected:item.key===choice.key}));this.onPrivacy(2);}}}
     finally{if(revision===this.privacyRevision){this.privacyLoading=false;}}
   }
-  aboutToAppear():void {this.route=this.initialPage;}
-  private open(page:string):void {this.unlockPassword='';this.unlockEditing=false;this.trail.push(this.route);this.route=page;this.contentScroller.scrollTo({xOffset:0,yOffset:0});}
-  private back():void {this.unlockPassword='';this.unlockEditing=false;this.route=this.route==='bitrate'?'display':this.trail.pop()||'ops';}
+  aboutToAppear():void {
+    if (this.initialPage === 'privacy') { this.openPrivacy(); }
+    else { this.route = this.initialPage; }
+  }
+  private open(page:string):void {this.route=page;}
+  private back():void {this.open(operationsParent(this.route));}
   private openApps():void {
     this.pinned=[];this.pinnedHint='可在设备详情的「快速启动」中添加这台电脑的应用。';
     try{
@@ -247,7 +267,7 @@ export struct RemoteOperationsPanel {
   private title():string {
     if(this.route==='bitrate'){return '自定义码率';}
     if(this.route==='key_mapping'){return '按键映射';}
-    return this.route==='port_mapping'?'端口映射':this.route==='privacy'?'防窥模式与壁纸':this.route==='display'?'显示':this.route==='security'?'安全':this.route==='external'?'外设':this.route==='more'?'更多工具':this.route==='shortcuts'?'系统快捷操作':this.route==='power'?'设备控制':this.route==='hardware'?'外接键盘':this.route==='mouse'?'鼠标':this.route==='net'?'网络状态':'操作';
+    return this.route==='port_mapping'?'端口映射':this.route==='privacy'?'防窥模式与壁纸':this.route==='display'?'显示':this.route==='security'?'安全':this.route==='external'?'外设':this.route==='more'?'更多':this.route==='shortcuts'?'系统快捷操作':this.route==='power'?'设备控制':this.route==='hardware'?'外接键盘':this.route==='mouse'?'鼠标':this.route==='net'?'网络状态':'操作';
   }
   private inputControlsAllowed(): boolean {
     return canChangePanelInput(this.ready && this.inputReady, this.watch, this.viewOnly);
@@ -275,7 +295,7 @@ export struct RemoteOperationsPanel {
   private mappingHint(): string {
     if (!this.virtualPlanUsable && !this.virtualKeysOn) { return '当前方案无法启用，请切换方案。'; }
     if (!this.landscape) { return '横屏后可使用映射按键。'; }
-    if (!this.virtualKeysOn && !supportsPanelMapping(this.mode)) { return '请先选择触控板或屏幕触控。'; }
+    if (!this.virtualKeysOn && !supportsPanelMapping(this.mode)) { return '请先选择触控板或直接触控。'; }
     return '';
   }
   private toggleMapping(): void {
@@ -312,41 +332,58 @@ export struct RemoteOperationsPanel {
     Row(){Text(title).fontSize(14).fontColor(UiColor.secondary).layoutWeight(1);Text(hint).fontSize(11).fontColor(UiColor.secondary)}.width('100%').padding(13).borderRadius(12).backgroundColor(UiColor.neutralSoft).accessibilityText(title+'，'+hint)
   }
   @Builder
-  watchButton(resume: boolean, wide: boolean) {
-    Button(resume ? '恢复操作' : '仅观看', { type: ButtonType.Normal })
-      .id(resume ? 'panelResumeInput' : 'panelWatchToggle')
-      .width(wide ? '100%' : 'auto').layoutWeight(wide ? 0 : 1).height(48)
-      .padding({ left: 4, right: 4 }).fontSize(wide ? 14 : 12).borderRadius(12)
-      .backgroundColor(resume ? UiColor.primarySoft : UiColor.neutralSoft)
-      .fontColor(resume ? UiColor.primary : UiColor.text).enabled(this.ready)
-      .onClick(() => this.requestWatchAction(resume))
+  watchButton(resume: boolean) {
+    this.quickAction(resume ? '恢复操作' : '仅观看', resume ? $r('sys.symbol.hand_tap') : $r('sys.symbol.eye'),
+      resume ? 'panelResumeInput' : 'panelWatchToggle', () => this.requestWatchAction(resume))
   }
   @Builder
-  watchControl(wide: boolean) {
-    if (this.watch || this.viewOnly) { this.watchButton(true, wide) }
-    else { this.watchButton(false, wide) }
+  quickAction(title: string, icon: Resource, key: string, callback: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 4 }) {
+        SymbolGlyph(icon).fontSize(20).fontColor([key === 'panelExit' ? UiColor.error :
+          key === 'panelResumeInput' ? UiColor.primary : UiColor.text]).accessibilityLevel('no')
+        Text(title).fontSize(12).textAlign(TextAlign.Center).width('100%')
+          .fontColor(key === 'panelExit' ? UiColor.error : key === 'panelResumeInput' ? UiColor.primary : UiColor.text)
+      }.width('100%')
+    }.id(key).accessibilityText(title).layoutWeight(1).height('auto').constraintSize({ minHeight: 54 })
+      .padding({ top: 6, bottom: 6, left: 2, right: 2 }).borderRadius(12)
+      .backgroundColor(key === 'panelExit' ? UiColor.errorSoft : key === 'panelResumeInput' ? UiColor.primarySoft : UiColor.neutralSoft)
+      .enabled(key === 'panelZoom' || key === 'openBatchInput' ? this.inputControlsAllowed() : key === 'panelExit' || this.ready)
+      .onClick(callback)
+  }
+  @Builder
+  category(title: string, icon: Resource, key: string, page: string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        SymbolGlyph(icon).fontSize(19).fontColor([UiColor.text]).accessibilityLevel('no')
+        Text(title).fontSize(15).fontColor(UiColor.text).layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([UiColor.secondary]).accessibilityLevel('no')
+      }.width('100%')
+    }.id(key).accessibilityText(title).width('100%').height('auto').constraintSize({ minHeight: 44 })
+      .padding({ left: 14, right: 12, top: 6, bottom: 6 }).borderRadius(10)
+      .backgroundColor(Color.Transparent).onClick(() => this.open(page))
   }
   @Builder
   modeRows() {
-    Text('当前操作方式 · ' + inputModeLabel(this.mode)).id('operationsActualMode')
-      .fontSize(12).fontColor(UiColor.secondary).width('100%')
-    Row({ space: 8 }) {
-      InputPanelChoice({ title: '鼠标操作', controlId: 'inputGroupMouse',
-        selected: this.inputGroup() === InputModeGroup.Mouse,
-        onSelect: () => this.browseInputGroup(InputModeGroup.Mouse) })
-      InputPanelChoice({ title: '触控操作', controlId: 'inputGroupTouch',
-        selected: this.inputGroup() === InputModeGroup.Touch,
-        onSelect: () => this.browseInputGroup(InputModeGroup.Touch) })
-    }.width('100%')
-    Row({ space: 8 }) {
-      if (this.inputGroup() === InputModeGroup.Mouse) {
-        this.modeChoice(TouchMode.Trackpad, 'touchModeTrackpad', '')
-        this.modeChoice(TouchMode.VirtualMouse, 'touchModeVirtualMouse', '')
-      } else {
-        this.modeChoice(TouchMode.Direct, 'touchModeDirect', '')
-        this.modeChoice(TouchMode.Tablet, 'touchModeTablet', tabletModeHint(this.touchSupport, this.multiMode))
-      }
-    }.width('100%')
+    Column() {
+      Row({ space: 8 }) {
+        InputPanelChoice({ title: '屏幕触控', controlId: 'inputGroupTouch', segment: true,
+          selected: this.inputGroup() === InputModeGroup.Touch,
+          onSelect: () => this.browseInputGroup(InputModeGroup.Touch) })
+        InputPanelChoice({ title: '鼠标操作', controlId: 'inputGroupMouse', segment: true,
+          selected: this.inputGroup() === InputModeGroup.Mouse,
+          onSelect: () => this.browseInputGroup(InputModeGroup.Mouse) })
+      }.width('100%').padding(3).backgroundColor(UiColor.background).borderRadius(11)
+      Row({ space: 8 }) {
+        if (this.inputGroup() === InputModeGroup.Mouse) {
+          this.modeChoice(TouchMode.Trackpad, 'touchModeTrackpad', '')
+          this.modeChoice(TouchMode.VirtualMouse, 'touchModeVirtualMouse', '')
+        } else {
+          this.modeChoice(TouchMode.Direct, 'touchModeDirect', '')
+          this.modeChoice(TouchMode.Tablet, 'touchModeTablet', tabletModeHint(this.touchSupport, this.multiMode))
+        }
+      }.width('100%')
+    }.width('100%').padding(4).borderRadius(14).backgroundColor(UiColor.neutralSoft)
     if (this.inputGroup() === InputModeGroup.Touch && tabletModeHint(this.touchSupport, this.multiMode).length > 0) {
       Text(tabletModeHint(this.touchSupport, this.multiMode)).id('tabletModeHint')
         .fontSize(12).fontColor(UiColor.secondary).width('100%')
@@ -409,45 +446,30 @@ export struct RemoteOperationsPanel {
   @Builder
   home(){
     Row({ space: 6 }) {
-      Button('断开', { type: ButtonType.Normal }).borderRadius(12).layoutWeight(1).height(48).fontSize(12)
-        .backgroundColor(UiColor.errorSoft).fontColor(UiColor.error).onClick(this.onDisconnect)
-      Button('缩放', { type: ButtonType.Normal }).borderRadius(12).layoutWeight(1).height(48).fontSize(12)
-        .backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).enabled(this.inputControlsAllowed())
-        .onClick(() => { if (this.inputControlsAllowed()) { this.onViewport(); } })
-      Button('声音', { type: ButtonType.Normal }).borderRadius(12).layoutWeight(1).height(48).fontSize(12)
-        .backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).enabled(this.ready).onClick(this.onSound)
-      this.watchControl(false)
+      this.quickAction('退出远控', $r('sys.symbol.power'), 'panelExit', this.onDisconnect)
+      this.quickAction('缩放', $r('sys.symbol.magnifyingglass'), 'panelZoom',
+        () => { if (this.inputControlsAllowed()) { this.onViewport(); } })
+      this.quickAction('声音', $r('sys.symbol.speaker_wave_2'), 'panelSound', this.onSound)
+      if (this.watch || this.viewOnly) { this.watchButton(true) }
+      else { this.watchButton(false) }
+      if (this.desktopControls) {
+        this.quickAction('整段发送', $r('sys.symbol.keyboard'), 'openBatchInput',
+          () => { if (this.inputControlsAllowed()) { this.onKeyboard('batch'); } })
+      }
     }.width('100%')
     this.modeRows()
-    this.keyMappingEntry()
-    if(this.desktopControls){
-      Button('整段发送输入框', { type: ButtonType.Normal }).id('openSoftKeyboard')
-        .width('100%').height(44).fontSize(15).fontColor(UiColor.text).borderRadius(12)
-        .backgroundColor(UiColor.neutralSoft).enabled(this.inputControlsAllowed())
-        .onClick(() => { if (this.inputControlsAllowed()) { this.onKeyboard(); } })
+    if (this.mode === TouchMode.Tablet) {
+      Text('使用外接鼠标前请切回直接触控。').fontSize(12).fontColor(UiColor.secondary).width('100%')
     }
-    if (this.inputGroup() === InputModeGroup.Mouse) {
-      this.pointerParameters()
-    } else if (this.mode === TouchMode.Tablet) {
-      Text('平板触控手势由远端应用处理。使用外接鼠标前请切回屏幕触控。')
-        .fontSize(12).fontColor(UiColor.secondary).width('100%')
+    GridRow({ columns: this.compact ? 2 : 1 }) {
+      GridCol() { this.category('显示', $r('sys.symbol.display'), 'openDisplay', 'display') }
+      GridCol() { this.category('安全', $r('sys.symbol.lock'), 'openSecurity', 'security') }
+      GridCol() { this.category('外设', $r('sys.symbol.keyboard'), 'openExternal', 'external') }
+      GridCol() { this.category('更多', $r('sys.symbol.line_3_horizontal'), 'openMore', 'more') }
+    }.width('100%').backgroundColor(UiColor.neutralSoft).borderRadius(14)
+    if (this.preferenceHint.length > 0) {
+      Text(this.preferenceHint).fontSize(12).fontColor(UiColor.secondary).width('100%')
     }
-    if(this.desktopControls){
-      this.action('文件传输','打开双栏窗口','openFiles',this.ready,this.onFiles)
-      if(this.portMappingAvailable){
-        this.action('端口映射','','openPortMapping',this.ready,()=>this.open('port_mapping'))
-      }
-      this.action('显示','画质与显示器','openDisplay',true,()=>this.open('display'))
-      this.action('键鼠与外设','','openExternal',true,()=>this.open('external'))
-    }
-    if(!this.desktopControls){this.action('显示','画质与方向','openDisplay',true,()=>this.open('display'))}
-    this.action('安全','','openSecurity',true,()=>this.open('security'))
-    this.action('防窥模式',this.privacyCurrent===1?'已关闭':this.privacyCurrent===2?'隐私壁纸':this.privacyCurrent===3?'关闭物理屏幕':'等待电脑状态','openPrivacy',true,()=>this.openPrivacy())
-    if(!this.desktopControls){this.action('外设','','openExternal',true,()=>this.open('external'))}
-    this.action('更多工具','','openMore',true,()=>this.open('more'))
-    this.section('快捷操作')
-    this.action('系统快捷操作','','openShortcuts',true,()=>this.open('shortcuts'))
-    Text(this.preferenceHint).fontSize(11).fontColor(UiColor.secondary).width('100%')
   }
   @Builder
   pointerParameters(){
@@ -533,7 +555,7 @@ export struct RemoteOperationsPanel {
       Button('自定义码率'+(this.quality===6?' ✓  '+this.bitrateMbps+' Mbps':'')+'  ›',{type:ButtonType.Normal})
         .width('100%').height(46).borderRadius(12).fontSize(14).fontColor(this.quality===6?UiColor.primary:UiColor.text)
         .backgroundColor(this.quality===6?UiColor.primarySoft:UiColor.neutralSoft).enabled(this.ready&&!this.multiMode)
-        .onClick(()=>{this.route='bitrate';this.contentScroller.scrollTo({xOffset:0,yOffset:0});})
+        .onClick(()=>{this.route='bitrate';})
       this.action('传输尺寸与请求状态','等比缩放及实际画面','openQuality',this.ready&&!this.multiMode,this.onQuality)
       this.section('本机屏幕方向')
       this.action('跟随系统旋转锁定','进入时先横屏，随后遵守鸿蒙自动旋转开关','orientationSystem',true,()=>this.onOrientation(0))
@@ -548,17 +570,21 @@ export struct RemoteOperationsPanel {
       this.action(this.viewOnly?'结束本地缩放':'本地缩放','只调整此窗口中的画面','viewportToggle',this.ready&&!this.watch,
         ()=>{if(this.ready&&!this.watch){this.onViewport();}})
       this.action('画面复位','','resetViewport',true,this.onResetView)
-      this.action('网络状态','','openNetwork',true,()=>this.open('net'))
     }
     if(this.route==='security'){
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 8 }) {
+          Text('防窥模式').fontSize(15).fontColor(UiColor.text).layoutWeight(1)
+          Text(this.privacyCurrent === 1 ? '已关闭' : this.privacyCurrent === 2 ? '隐私壁纸' :
+            this.privacyCurrent === 3 ? '关闭物理显示器' : '等待电脑状态').fontSize(13).fontColor(UiColor.secondary)
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([UiColor.secondary])
+        }.width('100%')
+      }.id('securityPrivacy').width('100%').height('auto').constraintSize({ minHeight: 48 }).padding(12)
+        .borderRadius(12).backgroundColor(UiColor.neutralSoft).onClick(() => this.openPrivacy())
       this.section('被控电脑')
       Text(this.secureStateText).fontSize(12).fontColor(UiColor.secondary).width('100%')
       this.action('远程结束后锁屏',this.autoLockText,'autoLockToggle',this.securityReady&&this.autoLockSupported,this.onLock)
       this.action('被控端静音',this.hostMuted?'本地选择：开启':'本地选择：关闭','hostMuteToggle',this.ready,this.onMute)
-      this.section('会话权限')
-      this.watchControl(true)
-      this.section('其他能力')
-      this.action('防窥模式与壁纸',this.privacyText,'securityPrivacy',true,()=>this.openPrivacy())
       this.section('自动解锁被控端')
       Text(this.unlockHint).fontSize(12).fontColor(UiColor.secondary).width('100%')
       if(this.unlockEditing){
@@ -584,20 +610,29 @@ export struct RemoteOperationsPanel {
       this.privacyChoice('关闭防窥','恢复电脑屏幕正常显示','privacyOff',1,this.securityReady&&!this.systemActionPending&&(this.privacySupport>0||this.privacyOwned))
       this.privacyChoice('开启隐私壁纸','电脑物理屏幕显示隐私壁纸','privacyPicture',2,this.securityReady&&!this.systemActionPending&&this.privacySupport>0)
       this.privacyChoice('关闭物理屏幕','远程画面继续显示','privacyScreenOff',3,this.securityReady&&!this.systemActionPending&&this.privacySupport===2)
-      this.section('电脑的隐私壁纸')
-      Text(this.privacyWallpaperHint).fontSize(12).fontColor(UiColor.secondary).width('100%')
-      ForEach(this.privacyChoices,(item:PrivacyChoice)=>{
-        Column({space:8}){
-          if(item.url.length){Image(item.url).width('100%').height(120).objectFit(ImageFit.Cover).borderRadius(12)}
-          this.action((item.selected?'已选 · ':'')+item.title,'保存此壁纸后，可确认开启防窥','privacyWallpaper_'+item.key,this.securityReady&&!this.privacyLoading&&this.privacySupport>0,()=>this.usePrivacyWallpaper(item))
-        }.width('100%')
-      },(item:PrivacyChoice)=>item.key)
-      this.action('刷新壁纸列表',this.privacyLoading?'正在读取…':'读取 UU 保存的预设和自定义壁纸','privacyWallpaperRefresh',this.securityReady&&!this.privacyLoading,()=>this.loadPrivacyWallpapers())
+      if (this.privacyCurrent === 2) {
+        this.section('电脑的隐私壁纸')
+        Text(this.privacyWallpaperHint).fontSize(12).fontColor(UiColor.secondary).width('100%')
+          .onAppear(() => { this.loadPrivacyWallpapers(); })
+        ForEach(this.privacyChoices,(item:PrivacyChoice)=>{
+          Column({space:8}){
+            if(item.url.length){Image(item.url).width('100%').height(120).objectFit(ImageFit.Cover).borderRadius(12)}
+            this.action((item.selected?'已选 · ':'')+item.title,'保存此壁纸后，可确认开启防窥','privacyWallpaper_'+item.key,this.securityReady&&!this.privacyLoading&&this.privacySupport>0,()=>this.usePrivacyWallpaper(item))
+          }.width('100%')
+        },(item:PrivacyChoice)=>item.key)
+        this.action('刷新壁纸列表',this.privacyLoading?'正在读取…':'读取 UU 保存的预设和自定义壁纸','privacyWallpaperRefresh',this.securityReady&&!this.privacyLoading,()=>this.loadPrivacyWallpapers())
+      }
     }
     if(this.route==='external'){
-      this.section('键盘与指针')
+      this.action('鼠标','指针速度与虚拟按键','openMouse',true,()=>this.open('mouse'))
       this.action('外接键盘',this.externalKeyboard?'直控已开启':'直控已关闭','openHardware',true,()=>this.open('hardware'))
-      this.action('鼠标','操作说明','openMouse',true,()=>this.open('mouse'))
+      this.keyMappingEntry()
+      if(this.desktopControls){
+        Button('虚拟键盘', { type: ButtonType.Normal }).id('openSoftKeyboard')
+          .width('100%').height(44).fontSize(15).fontColor(UiColor.text).borderRadius(12)
+          .backgroundColor(UiColor.neutralSoft).enabled(this.inputControlsAllowed())
+          .onClick(() => { if (this.inputControlsAllowed()) { this.onKeyboard('virtual'); } })
+      }
       this.section('其他外设')
       InputPanelSwitch({ title: '手柄直控', controlId: 'gamepadToggle', checked: this.gamepadEnabled,
         available: this.inputControlsAllowed(),
@@ -610,16 +645,27 @@ export struct RemoteOperationsPanel {
         onToggle: () => { if (this.inputControlsAllowed()) { this.onExternalKeyboard(); } } })
       Text('Ctrl+Alt+Enter 退出直控。系统保留快捷键仍由鸿蒙处理。').fontSize(13).fontColor(UiColor.secondary).width('100%')
     }
-    if(this.route==='mouse'){Text('外接鼠标可点击、拖动和滚动。触屏模拟鼠标可在「鼠标操作」中选择触控板并调节指针速度。').fontSize(14).fontColor(UiColor.secondary).width('100%')}
+    if(this.route==='mouse'){
+      this.section('触控板与虚拟鼠标')
+      this.pointerParameters()
+      if(this.mode !== TouchMode.VirtualMouse){
+        Text('选择虚拟鼠标后，可调整按键大小、底板不透明度和位置。').fontSize(13).fontColor(UiColor.secondary).width('100%')
+      }
+      this.section('外接鼠标')
+      Text('支持点击、拖动和滚动。').fontSize(14).fontColor(UiColor.secondary).width('100%')
+    }
     if(this.route==='more'){
+      this.action('系统快捷操作','','openShortcuts',true,()=>this.open('shortcuts'))
       this.section('文件与连接')
+      if(this.desktopControls && this.portMappingAvailable){
+        this.action('端口映射','','openPortMapping',this.ready,()=>this.open('port_mapping'))
+      }
       this.action('文件传输','浏览、上传与下载','openFiles',this.ready,this.onFiles)
       this.action('剪贴板','手动发送或接收文字','openClipboard',this.ready,this.onClipboard)
       this.action('网络状态','','openNetwork',true,()=>this.open('net'))
       this.section('设备与会话')
       this.action('保存桌面封面',this.thumbnailHint,'saveDesktopThumbnail',this.ready&&!this.thumbnailPending,this.onThumbnail)
       this.action('设备控制','锁屏与电源','openPower',true,()=>this.open('power'))
-      this.action('远程声音','本机播放','openSound',this.ready,this.onSound)
       if(this.deviceKey.length&&this.deviceKey!=='assistance'){
         this.action('快速启动','已添加的电脑应用','openPinnedApps',this.ready,()=>this.openApps())
       }
@@ -646,7 +692,7 @@ export struct RemoteOperationsPanel {
     if(this.route==='net'){
       Text('连接方式：'+this.connectionMethod).id('connectionMethod').fontSize(13).fontColor(UiColor.text).width('100%')
       Text('传输协议：'+this.transportProtocol).id('transportProtocol').fontSize(13).fontColor(UiColor.text).width('100%')
-      Text(this.network).id('networkStatus').fontSize(13).fontColor(UiColor.secondary).width('100%')
+      Text(this.network).id('operationsNetworkStatus').fontSize(13).fontColor(UiColor.secondary).width('100%')
     }
   }
   build(){
@@ -654,16 +700,23 @@ export struct RemoteOperationsPanel {
       Row({space:8}){
         if(this.route!=='ops'){Button('‹',{type:ButtonType.Normal}).fontColor(UiColor.text).id('operationsBack').width(48).height(48).fontSize(26).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).onClick(()=>this.back())}
         Text(this.route==='apps'?'快速启动':this.title()).fontSize(20).fontWeight(FontWeight.Bold).fontColor(UiColor.text).layoutWeight(1)
+        if (this.route === 'ops') {
+          Text('当前 · ' + inputModeLabel(this.mode)).id('operationsActualMode').fontSize(13).fontColor(UiColor.secondary)
+        }
         Button('×',{type:ButtonType.Normal}).fontColor(UiColor.text).id('closeTools').width(48).height(48).fontSize(24).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).onClick(this.onClose)
       }.width('100%')
       if(this.route==='port_mapping'){
         PortMappingPanel({deviceKey:this.deviceKey,deviceName:this.desktopName,borrowed:true}).layoutWeight(1)
       }else{
         Scroll(this.contentScroller){Column({space:8}){
-          Text(this.statusText).id('operationsInputStatus').fontSize(11).fontColor(UiColor.secondary).width('100%')
+          if (this.statusTone !== 'ready' && (this.statusTone !== 'paused' || !this.inputControlsAllowed())) {
+            Text(this.statusText).id('operationsInputStatus').fontSize(12).fontColor(UiColor.secondary).width('100%')
+          }
           this.contents()
-        }.width('100%').padding({bottom:8})}.id('operationsContent').layoutWeight(1).width('100%').scrollBar(BarState.Off)
+        }.width('100%').padding({bottom:4})}.id('operationsContent').layoutWeight(1).width('100%').scrollBar(BarState.Auto)
+          .onAppear(() => { this.scrollMounted = true; }).onDisAppear(() => { this.scrollMounted = false; })
       }
-    }.id('remoteToolsPanel').width('100%').height('100%').padding(this.compact?14:20).borderRadius(12).backgroundColor(UiColor.surface).onTouch((event:TouchEvent)=>event.stopPropagation())
+    }.id('remoteToolsPanel').width('100%').height('100%').padding(this.compact?10:20).borderRadius(12).backgroundColor(UiColor.remotePanel)
+      .backdropBlur(6).clip(true).onTouch((event:TouchEvent)=>event.stopPropagation())
   }
 }

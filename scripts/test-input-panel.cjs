@@ -20,9 +20,9 @@ const models = ['MobileTouch.ts', 'RemoteInteractionModel.ts', 'RemoteInputPanel
   .map(name => read(name).replace(/^import .*\r?\n/gm, '').replace(/^export /gm, '')).join('\n');
 const actions = between('  private inputControlsAllowed()', '  private wallpaperTitle(');
 const code = stripTypeScriptTypes(`${models}\nclass Panel { ${actions} }\n` +
-  '({ Panel, InputModeGroup, TouchMode, effectiveInputMode, showPanelCameraToggle, tabletModeHint });',
+  '({ Panel, InputModeGroup, TouchMode, effectiveInputMode, showPanelCameraToggle, tabletModeHint, operationsParent });',
   { mode: 'transform' });
-const { Panel, InputModeGroup, TouchMode, effectiveInputMode, showPanelCameraToggle, tabletModeHint } =
+const { Panel, InputModeGroup, TouchMode, effectiveInputMode, showPanelCameraToggle, tabletModeHint, operationsParent } =
   vm.runInNewContext(code);
 
 function fixture(state = {}) {
@@ -136,7 +136,7 @@ test('unready viewer guards input actions and still allows local browsing', () =
 
 test('mapping activation checks orientation, plan and mode, and the switches never select a mode', () => {
   const { panel, events } = fixture({ mode: TouchMode.VirtualMouse });
-  assert.match(panel.mappingHint(), /触控板或屏幕触控/);
+  assert.match(panel.mappingHint(), /触控板或直接触控/);
   panel.toggleMapping();
   panel.mode = TouchMode.Tablet;
   panel.toggleMapping();
@@ -167,9 +167,17 @@ test('mapping activation checks orientation, plan and mode, and the switches nev
 test('operations entry connects both groups, mode actions and the mapping child page', () => {
   const home = between('  home()', '  pointerParameters()');
   assert.match(source, /if\s*\(this.route\s*===\s*'ops'\)\s*\{\s*this.home\(\)/);
-  assert.match(home, /this.watchControl\(false\)/);
+  assert.match(home, /this.watchButton\(true\)[\s\S]+this.watchButton\(false\)/);
   assert.match(home, /this.modeRows\(\)/);
-  assert.match(home, /this.keyMappingEntry\(\)/);
+  assert.deepEqual([...home.matchAll(/this.category\('([^']+)'/g)].map(m => m[1]), ['显示', '安全', '外设', '更多']);
+  assert.doesNotMatch(home, /pointerParameters|keyMappingEntry|openPrivacy|openFiles|openShortcuts|openPortMapping/);
+  assert.match(between("if(this.route==='external'){", "if(this.route==='hardware'){"), /this.keyMappingEntry\(\)/);
+  assert.match(between("if(this.route==='mouse'){", "if(this.route==='more'){"), /this.pointerParameters\(\)/);
+  const more = between("if(this.route==='more'){", "if(this.route==='apps'){");
+  for (const id of ['openFiles', 'openPortMapping', 'openNetwork', 'openShortcuts']) {
+    assert.ok(more.includes(`'${id}'`));
+  }
+  assert.match(between("if(this.route==='security'){", "if(this.route==='privacy'){"), /this.openPrivacy\(\)/);
   const rows = between('  modeRows()', '  modeChoice(');
   assert.equal(rows.match(/Row\(\{ space: 8 \}\)/g)?.length, 2);
   assert.match(rows, /onSelect: \(\) => this.browseInputGroup\(InputModeGroup.Mouse\)/);
@@ -191,10 +199,23 @@ test('operations entry connects both groups, mode actions and the mapping child 
   }
 });
 
-test('mobile has one keyboard action on either rail layout and PC keeps the panel action', () => {
-  assert.equal((source.match(/this.onKeyboard\(\)/g) ?? []).length, 1);
+test('hardware back and panel back use the same menu hierarchy', () => {
+  assert.match(source, /operationsParent\(this.route\)/);
+  assert.match(read('RemoteDesktop.ets'), /operationsParent\(this.operationsPage\)/);
+  for (const [parent, pages] of Object.entries({
+    ops: ['display', 'security', 'external', 'more'], display: ['bitrate'], security: ['privacy'],
+    external: ['mouse', 'hardware', 'key_mapping'], more: ['port_mapping', 'power', 'shortcuts', 'net', 'apps']
+  })) {
+    for (const page of pages) assert.equal(operationsParent(page), parent, page);
+  }
+});
+
+test('PC gets separate batch and virtual keyboard actions while mobile keeps its rail action', () => {
   const home = between('  home()', '  pointerParameters()');
-  assert.match(home, /if\(this.desktopControls\)\{\s*Button\('屏幕键盘'[^\n]+id\('openSoftKeyboard'\)/);
+  assert.match(home, /if \(this.desktopControls\) \{\s*this.quickAction\('整段发送',.*'openBatchInput',[\s\S]+this.onKeyboard\('batch'\)/);
+  assert.match(read('RemoteDesktop.ets'), /onKeyboard:\(entry: [^)]+\) => this.openKeyboard\(entry\)/);
+  const external = between("if(this.route==='external'){", "if(this.route==='hardware'){");
+  assert.match(external, /if\(this.desktopControls\)\{\s*Button\('虚拟键盘'[^\n]+id\('openSoftKeyboard'\)[\s\S]+this.onKeyboard\('virtual'\)/);
   const rail = read('RemoteToolsRail.ets');
   assert.match(rail, /this.horizontal\?FlexDirection.Row:FlexDirection.Column/);
   assert.match(rail, /'键盘','railKeyboard',this.onKeyboard/);

@@ -23,7 +23,7 @@ export function effectiveInputMode(preferred:TouchMode,support:number,multiMode:
 }
 
 export function inputModeLabel(mode: TouchMode): string {
-  return mode === TouchMode.Trackpad ? '触控板' : mode === TouchMode.VirtualMouse ? '虚拟鼠标' : mode === TouchMode.Tablet ? '平板触控' : '屏幕触控';
+  return mode === TouchMode.Trackpad ? '触控板' : mode === TouchMode.VirtualMouse ? '虚拟鼠标' : mode === TouchMode.Tablet ? '平板触控' : '直接触控';
 }
 
 export function usesLocalPointer(mode: TouchMode): boolean {

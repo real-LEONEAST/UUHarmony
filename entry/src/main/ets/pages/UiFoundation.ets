@@ -14,6 +14,7 @@ export class UiFont {
   static readonly action: number = 16;
 }
 export class UiColor {
+  static readonly remotePanel: ResourceColor = $r('app.color.ui_remote_panel');
   static readonly background: ResourceColor = $r('app.color.ui_background');
   static readonly divider: ResourceColor = $r('app.color.ui_divider');
   static readonly surface: ResourceColor = $r('app.color.ui_surface');

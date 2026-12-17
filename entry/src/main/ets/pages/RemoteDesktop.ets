@@ -44,7 +44,7 @@ import { MicrophoneClient, MicrophoneCommand, MicrophoneView } from './Microphon
 import { inputDevice } from '@kit.InputKit';
 import { RemoteKeyboardDock } from './RemoteKeyboardDock';
 import { RemoteOperationsPanel } from './RemoteOperationsPanel';
-import { canChoosePanelMode, canTogglePanelMapping, supportsPanelMapping, tabletModeHint } from './RemoteInputPanelModel';
+import { canChoosePanelMode, canTogglePanelMapping, operationsParent, supportsPanelMapping, tabletModeHint } from './RemoteInputPanelModel';
 import { RemotePreferences } from './RemotePreferences';
 import { pcHost } from '../pc/PcHostService';
 import { classifyProxyPasteText, shouldInterceptPasteShortcut } from './PasteProxyModel';
@@ -444,7 +444,7 @@ struct RemoteDesktop {
     if(this.micActive){this.mic.disable();return;}
     this.syncMicrophone();if(this.micAllowed){this.mic.enable();}
   }
-  onBackPress():boolean {if(this.terminalOpen){this.requestTerminalReturn();return true;}if(this.monitorsOpen){this.openMonitors(false);return true;}if(this.advancedOpen){if(this.advancedInitial===3&&this.fileBrowsing){this.fileBrowsing=false;}else{this.closeAdvanced();}return true;}if(this.centerOpen){this.openCenter(false);return true;}if(this.keyboard){this.closeKeyboard();return true;}if(this.toolsOpen){if(this.operationsPage!=='ops'){this.operationsPage=this.operationsPage==='bitrate'?'display':this.operationsPage==='power'?'more':this.operationsPage==='hardware'||this.operationsPage==='mouse'?'external':'ops';}else{this.toggleTools(false);}return true;}this.requestExit();return true;}
+  onBackPress():boolean {if(this.terminalOpen){this.requestTerminalReturn();return true;}if(this.monitorsOpen){this.openMonitors(false);return true;}if(this.advancedOpen){if(this.advancedInitial===3&&this.fileBrowsing){this.fileBrowsing=false;}else{this.closeAdvanced();}return true;}if(this.centerOpen){this.openCenter(false);return true;}if(this.keyboard){this.closeKeyboard();return true;}if(this.toolsOpen){if(this.operationsPage!=='ops'){this.operationsPage=operationsParent(this.operationsPage);}else{this.toggleTools(false);}return true;}this.requestExit();return true;}
   private updateVideoInsets():void{const value=windowPolicy.videoInsets();this.videoLeft=value.left;this.videoRight=value.right;this.videoTop=value.top;this.videoBottom=value.bottom;}
   private updateInsets():void{this.updateVideoInsets();const insets=windowPolicy.insets();this.safeLeft=insets.left;this.safeRight=insets.right;this.safeTop=insets.top;this.safeBottom=insets.bottom;}
   private clearToolsTimer():void{if(this.toolsTimer>=0){clearTimeout(this.toolsTimer);this.toolsTimer=-1;}}
@@ -496,8 +496,8 @@ struct RemoteDesktop {
   private loadInputPreferences():void {
     this.externalKeyboard=pcHost.supported;
     const context=this.getUIContext().getHostContext();
-    if(context){this.preferences=new RemotePreferences(context);session.setVideoPreferences(this.preferences);this.codecPreference=this.preferences.loadVideoCodec();const value=this.preferences.load();this.externalKeyboard=this.preferences.loadExternalKeyboard(pcHost.supported);this.preferredMode=value.mode;this.mode=effectiveInputMode(this.preferredMode,this.touchSupport,session.multiMode);this.speed=value.speed;this.mouseSize=value.mouseSize;this.mouseOpacity=value.mouseOpacity;this.mousePanelX=value.mouseX;this.mousePanelY=value.mouseY;const dock=this.preferences.loadKeyboardDockOffset();this.keyboardOffsetX=dock.x;this.keyboardOffsetY=dock.y;if(!this.preferences.available){this.preferenceHint='未能读取本机偏好，本次使用屏幕触控。';}}
-    else{this.preferenceHint='本次使用屏幕触控，偏好暂时无法保存。';}
+    if(context){this.preferences=new RemotePreferences(context);session.setVideoPreferences(this.preferences);this.codecPreference=this.preferences.loadVideoCodec();const value=this.preferences.load();this.externalKeyboard=this.preferences.loadExternalKeyboard(pcHost.supported);this.preferredMode=value.mode;this.mode=effectiveInputMode(this.preferredMode,this.touchSupport,session.multiMode);this.speed=value.speed;this.mouseSize=value.mouseSize;this.mouseOpacity=value.mouseOpacity;this.mousePanelX=value.mouseX;this.mousePanelY=value.mouseY;const dock=this.preferences.loadKeyboardDockOffset();this.keyboardOffsetX=dock.x;this.keyboardOffsetY=dock.y;if(!this.preferences.available){this.preferenceHint='未能读取本机偏好，本次使用直接触控。';}}
+    else{this.preferenceHint='本次使用直接触控，偏好暂时无法保存。';}
     this.setTouchMode(this.mode);this.touch.setSpeed(this.speed);this.touch.setViewOnly(false);
   }
   private async saveInputPreferences():Promise<void> {
@@ -557,13 +557,16 @@ struct RemoteDesktop {
     state.keyboard=this.keyboard;state.externalKeyboard=this.externalKeyboard;state.canvasFocused=this.canvasFocused;
     const feedback=interactionFeedback(state);
     const hint=tabletModeHint(this.touchSupport,session.multiMode);
-    if(feedback.tone==='ready'&&this.preferredMode===TouchMode.Tablet&&this.mode===TouchMode.Direct&&hint){return new RemoteInteractionFeedback('屏幕触控 · 可操作',hint,'warning');}
+    if(feedback.tone==='ready'&&this.preferredMode===TouchMode.Tablet&&this.mode===TouchMode.Direct&&hint){return new RemoteInteractionFeedback('直接触控 · 可操作',hint,'warning');}
     return feedback;
   }
-  private openKeyboard():void {
+  private openKeyboard(entry: 'batch' | 'virtual' = 'batch'):void {
     if(!this.inputAvailable()){return;}
     this.safeReset(TrackpadEnd.InputGate);this.toolsOpen=false;this.centerOpen=false;this.advancedOpen=false;this.monitorsOpen=false;this.keyboardDockHeight=0;
-    if(pcHost.supported){this.batchKeyboard=true;this.keyboardCollapsed=true;}
+    if (pcHost.supported) {
+      this.batchKeyboard = true;
+      this.keyboardCollapsed = entry === 'batch';
+    }
     this.keyboard=true;this.syncInputGate();
   }
   private closeKeyboard():void {this.keyboard=false;this.keyboardDockHeight=0;this.imeFocused=false;this.safeReset();this.syncInputGate();}
@@ -1444,7 +1447,7 @@ struct RemoteDesktop {
       micActive:this.micActive,micText:this.micText,onMicrophone:()=>this.toggleMicrophone(),
       onExternalKeyboard:()=>this.toggleExternalKeyboard(),onViewport:()=>this.toggleViewport(),onResetView:()=>{this.safeReset();this.touch.resetView();},
       onWatch:()=>this.beginWatch(),onResume:()=>this.resumeOperation(),
-      onKeyboard:()=>this.openKeyboard(),virtualKeysOn:this.virtualKeysOn,onVirtualKeys:()=>this.toggleVirtualKeys(),onVirtualManage:()=>this.manageVirtualKeys(),onVirtualEdit:()=>this.manageVirtualKeys(true),virtualPlanName:this.displayedVirtualPlan()?.name||'方案未就绪',virtualPlanUsable:!!this.displayedVirtualPlan()?.canActivate,cameraAvailable:!!this.displayedVirtualPlan()?.camera?.enabled,cameraActive:this.cameraMode,onCameraMode:()=>this.toggleCameraMode(),onQuality:()=>this.openCenter(true),onMonitors:()=>this.openMonitors(true,true),onSound:()=>this.openAdvanced(1),
+      onKeyboard:(entry: 'batch' | 'virtual') => this.openKeyboard(entry),virtualKeysOn:this.virtualKeysOn,onVirtualKeys:()=>this.toggleVirtualKeys(),onVirtualManage:()=>this.manageVirtualKeys(),onVirtualEdit:()=>this.manageVirtualKeys(true),virtualPlanName:this.displayedVirtualPlan()?.name||'方案未就绪',virtualPlanUsable:!!this.displayedVirtualPlan()?.canActivate,cameraAvailable:!!this.displayedVirtualPlan()?.camera?.enabled,cameraActive:this.cameraMode,onCameraMode:()=>this.toggleCameraMode(),onQuality:()=>this.openCenter(true),onMonitors:()=>this.openMonitors(true,true),onSound:()=>this.openAdvanced(1),
       onClipboard:()=>this.openAdvanced(2),onFiles:()=>this.openAdvanced(3),onRelease:()=>{this.safeReset();this.getUIContext().getPromptAction().showToast({message:'已请求释放全部输入',duration:1500});},
       onClose:()=>this.toggleTools(false),onDisconnect:()=>this.requestExit()})
   }
@@ -1589,7 +1592,7 @@ struct RemoteDesktop {
           if(this.toolsOpen){this.toolsPanel()}
           if(this.centerOpen){this.controlPanel()}
           if(this.monitorsOpen){this.monitorPanel()}
-          if(this.advancedOpen){AdvancedPanel({client:this.advanced,initialPage:this.advancedInitial,fileBrowsing:this.fileBrowsing,onClose:()=>this.closeAdvanced(),onPrivacy:()=>{this.advancedOpen=false;this.operationsPage='privacy';this.toolsOpen=true;this.syncInputGate();}})}
+          if(this.advancedOpen){AdvancedPanel({client:this.advanced,initialPage:this.advancedInitial,fileBrowsing:this.fileBrowsing,onClose:()=>this.closeAdvanced(),onPrivacy:()=>{this.advancedOpen=false;this.operationsInitial='privacy';this.operationsPage='privacy';this.toolsOpen=true;this.syncInputGate();}})}
         }.id('remoteMenuSheet').width(this.presentation().panelWidth).height(this.presentation().panelHeight).clip(true).borderRadius(18).position({left:this.presentation().panelX,top:this.presentation().panelY})}
           .width('100%').height('100%').backgroundColor(Color.Transparent).onTouch((e:TouchEvent)=>e.stopPropagation())
       }
