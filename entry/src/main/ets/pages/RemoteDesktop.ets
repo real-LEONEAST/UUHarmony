@@ -97,6 +97,7 @@ struct RemoteDesktop {
   @State private centerOpen:boolean=false;
   @State private showConnectionDetails:boolean=false;
   @State private qa:number=5;
+  @State private bitrateMbps:number=0;
   @State private requestedFps:number=0;
   @State private requestedResolution:string='remote';
   @State private requestedLock:boolean=false;
@@ -201,6 +202,15 @@ struct RemoteDesktop {
   @State private preferenceHint:string='操作方式和速度会记在本机，下次连接沿用。';
   @State private codecPreference:number=0;
   private preferences:RemotePreferences|undefined=undefined;
+  private privacyRestoreGeneration:number=-1;
+  private privacyRequestId:number=0;
+  @State private privacyRecall:string='';
+  private privacyReadGeneration:number=-1;
+  private privacyReadAt:number=0;
+  private privacyRemembered:number=0;
+  private privacyRetryAt:number=0;
+  private privacyRetryUsed:boolean=false;
+  private privacySending:boolean=false;
   private preferenceWrite:number=0;
   @State private hasFrame:boolean=false;
   @State private failureText:string='';
@@ -388,7 +398,7 @@ struct RemoteDesktop {
     this.visible=true;this.orientationChoice=windowPolicy.getRemoteOrientation();this.desktopName=session.deviceName||'远程桌面';windowPolicy.applyRemote(true).then(()=>this.updateInsets());if(pcHost.supported){session.setForeground(true,false);}this.advanced.setForeground(true);this.syncAutoClipboard();
     try{this.previousKeyboardAvoid=this.getUIContext().getKeyboardAvoidMode();this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.NONE);}catch(_){}
     this.releaseWindow=windowPolicy.observe((value:WindowSnapshot)=>{this.safeLeft=value.insets.left;this.safeRight=value.insets.right;this.safeTop=value.insets.top;this.safeBottom=value.insets.bottom;this.imeHeight=value.keyboardHeight;this.updateVideoInsets();this.scheduleInitialCanvasFocus();});
-    center.connect((r:SettingRequest)=>session.setting(r));center.observe((v:ControlView)=>{if(v.sessionReset!==this.centerView.sessionReset){this.advanced.disconnect();this.advancedOpen=false;this.qa=5;this.requestedFps=0;this.requestedResolution='remote';this.requestedLock=false;this.requestedMute=false;this.centerOpen=false;this.monitorRequestError='';}this.centerView=snapshotView(v);this.refreshWindowsUnlock();});
+    center.connect((r:SettingRequest)=>session.setting(r));center.observe((v:ControlView)=>{if(v.sessionReset!==this.centerView.sessionReset){this.advanced.disconnect();this.advancedOpen=false;this.qa=5;this.bitrateMbps=0;this.requestedFps=0;this.requestedResolution='remote';this.requestedLock=false;this.requestedMute=false;this.centerOpen=false;this.monitorRequestError='';}this.centerView=snapshotView(v);this.refreshWindowsUnlock();this.restoreRememberedPrivacy();});
     center.capabilities(videoCapabilities());
     this.observeViewerDisplay();
     this.offInputReset=session.observeInputReset(()=>this.clearLocal());
@@ -434,7 +444,7 @@ struct RemoteDesktop {
     if(this.micActive){this.mic.disable();return;}
     this.syncMicrophone();if(this.micAllowed){this.mic.enable();}
   }
-  onBackPress():boolean {if(this.terminalOpen){this.requestTerminalReturn();return true;}if(this.monitorsOpen){this.openMonitors(false);return true;}if(this.advancedOpen){if(this.advancedInitial===3&&this.fileBrowsing){this.fileBrowsing=false;}else{this.closeAdvanced();}return true;}if(this.centerOpen){this.openCenter(false);return true;}if(this.keyboard){this.closeKeyboard();return true;}if(this.toolsOpen){if(this.operationsPage!=='ops'){this.operationsPage=this.operationsPage==='power'?'more':this.operationsPage==='hardware'||this.operationsPage==='mouse'?'external':'ops';}else{this.toggleTools(false);}return true;}this.requestExit();return true;}
+  onBackPress():boolean {if(this.terminalOpen){this.requestTerminalReturn();return true;}if(this.monitorsOpen){this.openMonitors(false);return true;}if(this.advancedOpen){if(this.advancedInitial===3&&this.fileBrowsing){this.fileBrowsing=false;}else{this.closeAdvanced();}return true;}if(this.centerOpen){this.openCenter(false);return true;}if(this.keyboard){this.closeKeyboard();return true;}if(this.toolsOpen){if(this.operationsPage!=='ops'){this.operationsPage=this.operationsPage==='bitrate'?'display':this.operationsPage==='power'?'more':this.operationsPage==='hardware'||this.operationsPage==='mouse'?'external':'ops';}else{this.toggleTools(false);}return true;}this.requestExit();return true;}
   private updateVideoInsets():void{const value=windowPolicy.videoInsets();this.videoLeft=value.left;this.videoRight=value.right;this.videoTop=value.top;this.videoBottom=value.bottom;}
   private updateInsets():void{this.updateVideoInsets();const insets=windowPolicy.insets();this.safeLeft=insets.left;this.safeRight=insets.right;this.safeTop=insets.top;this.safeBottom=insets.bottom;}
   private clearToolsTimer():void{if(this.toolsTimer>=0){clearTimeout(this.toolsTimer);this.toolsTimer=-1;}}
@@ -840,13 +850,68 @@ struct RemoteDesktop {
   private requestPrivacy(mode:number):void{
     if(!this.securityReady()||this.systemActionPending||this.exitPending||this.exitConfirming||(mode===3&&this.centerView.privacySupport!==2)||(mode===2&&this.centerView.privacySupport<1)){return;}
     const key=session.selected;const generation=session.generation;this.systemActionPending=true;this.safeReset();const cancel=()=>{this.systemActionPending=false;};
-    this.showDialog({title:mode===1?'关闭防窥？':mode===2?'开启隐私壁纸？':'关闭电脑物理屏幕？',message:this.desktopName+'\n'+(mode===1?'恢复电脑屏幕正常显示。':'远程画面继续显示，电脑本地屏幕将'+(mode===2?'显示所选隐私壁纸。':'关闭。')+'断开连接时恢复屏幕。'),cancel:cancel,primaryButton:{value:'取消',action:cancel},secondaryButton:{value:'确认',action:async()=>{
-      if(this.securityReady()&&!this.exitPending&&session.selected===key&&session.generation===generation&&session.windowFocused){await center.apply({kind:'privacy',value:mode,confirmed:true},mode===1?'关闭':mode===2?'隐私壁纸':'关闭物理屏幕');}cancel();
+    this.showDialog({title:mode===1?'关闭防窥？':mode===2?'开启隐私壁纸？':'关闭电脑物理屏幕？',message:this.desktopName+'\n'+(mode===1?'恢复电脑屏幕正常显示。':mode===2?'远程画面继续显示，电脑本地屏幕将显示所选隐私壁纸。':'电脑本地屏幕将关闭，断开后由被控端负责恢复。若远程画面中断，请改选“隐私壁纸”。'),cancel:cancel,primaryButton:{value:'取消',action:cancel},secondaryButton:{value:'确认',action:async()=>{
+      if(this.securityReady()&&!this.exitPending&&session.selected===key&&session.generation===generation&&session.windowFocused){
+        await this.applyPrivacy(mode,key,generation,true);
+      }
+      cancel();
     }}});
   }
+  private async applyPrivacy(mode:number,key:string,generation:number,manual:boolean):Promise<void>{
+    const requestId=++this.privacyRequestId;
+    this.privacySending=true;
+    const sent=await center.apply({kind:'privacy',value:mode,confirmed:true},mode===1?'关闭':mode===2?'隐私壁纸':'关闭物理屏幕');
+    if(requestId===this.privacyRequestId){this.privacySending=false;}
+    if(requestId!==this.privacyRequestId||session.selected!==key||session.generation!==generation||session.isClosing){return;}
+    if(!sent){this.privacyRecall=manual?'请求未发送，记忆未更改':'恢复请求未发送';return;}
+    this.privacyRestoreGeneration=generation;
+    if(manual){
+      this.privacyReadGeneration=generation;
+      this.privacyRetryAt=0;
+      this.privacyRecall='正在保存防窥选择';
+      this.preferences?.saveDevicePrivacy(key,mode===1?0:mode).then((saved:boolean)=>{
+        if(requestId!==this.privacyRequestId||session.selected!==key||session.generation!==generation){return;}
+        this.privacyRecall=!saved?'本机保存失败':mode===1?'已清除记忆':mode===3?'已记住关闭物理屏幕':'已记住隐私壁纸';
+      }).catch(()=>{});
+    }else{this.privacyRecall='已请求恢复，等待电脑确认';}
+    if(mode!==3){return;}
+    session.requestVideoTrack().catch(()=>{});
+    setTimeout(()=>{
+      if(this.visible&&!session.isClosing&&session.busy&&requestId===this.privacyRequestId&&session.generation===generation&&session.selected===key&&this.centerView.privacyCurrent===3){
+        session.requestVideoTrack().catch(()=>{});
+      }
+    },3000);
+  }
+  private restoreRememberedPrivacy():void{
+    const key=session.selected;
+    if(!key||key==='assistance'||!this.securityReady()||!session.firstFrame||this.systemActionPending||this.exitPending||this.exitConfirming){return;}
+    const generation=session.generation;
+    if(!this.preferences||session.watch||this.directLockFlow){return;}
+    const now=Date.now();
+    if(this.privacyReadGeneration!==generation){
+      this.privacyReadGeneration=generation;this.privacyReadAt=now;this.privacyRetryAt=0;this.privacyRetryUsed=false;
+      this.privacyRemembered=this.preferences.loadDevicePrivacy(key);
+      this.privacyRecall=this.privacyRemembered===3?'上次选择关闭物理屏幕':this.privacyRemembered===2?'上次选择隐私壁纸':'本机没有防窥记忆';
+    }
+    const mode=this.privacyRemembered;
+    if(mode!==2&&mode!==3){return;}
+    if(this.privacyRestoreGeneration===generation){
+      if(!this.privacyRetryAt||this.privacySending){return;}
+      if(this.centerView.privacyCurrent===mode){this.privacyRetryAt=0;this.privacyRecall='电脑已确认恢复';return;}
+      if(now<this.privacyRetryAt){return;}
+      this.privacyRetryAt=0;
+      if(this.privacyRetryUsed||this.centerView.privacyCurrent!==1||this.centerView.privacyError||this.centerView.privacyErrorCode||this.centerView.privacySupport<1||(mode===3&&this.centerView.privacySupport!==2)){this.privacyRecall='电脑未确认恢复';return;}
+      this.privacyRetryUsed=true;this.privacyRetryAt=now+5000;
+    }else{
+      if(this.centerView.privacyCurrent!==1&&(this.centerView.privacyCurrent!==0||now-this.privacyReadAt<3000)){return;}
+      if(this.centerView.privacySupport<1||(mode===3&&this.centerView.privacySupport!==2)){return;}
+      this.privacyRetryAt=now+5000;
+    }
+    this.privacyRestoreGeneration=generation;
+    this.applyPrivacy(mode,key,generation,false).catch(()=>{});
+  }
   private privacyStatus():string{
-    const row=this.centerView.rows.find((item:ControlRow)=>item.kind==='privacy');
-    const mode=this.centerView.privacyCurrent;return (this.centerView.privacyErrorCode?'防窥切换失败（错误码 '+this.centerView.privacyErrorCode+'）；':this.centerView.privacyError?'防窥切换失败；':'')+(mode===1?'防窥已关闭':mode===2?'隐私壁纸已开启':mode===3?'物理屏幕已关闭':'正在读取防窥状态');
+    const mode=this.centerView.privacyCurrent;return (this.centerView.privacyErrorCode?'防窥切换失败（错误码 '+this.centerView.privacyErrorCode+'）；':this.centerView.privacyError?'防窥切换失败；':'')+(mode===1?'防窥已关闭':mode===2?'隐私壁纸已开启':mode===3?'物理屏幕已关闭':'正在读取防窥状态')+(this.privacyRecall?' · '+this.privacyRecall:'');
   }
   private requestSystemAction(kind:RemoteSystemAction):void {
     if(!this.securityReady()||this.exitPending||this.exitConfirming||this.systemActionPending){return;}
@@ -1228,13 +1293,21 @@ struct RemoteDesktop {
     const accepted=count===1?this.mobile.key(key):this.mobile.repeatKey(key,count);this.syncModifiers();return accepted;
   }
   private openCenter(value:boolean):void {if(value){this.childParent=this.toolsOpen?this.operationsPage:'';}this.safeReset();this.toolsOpen=false;this.centerOpen=value;if(!value){this.restoreTools();}this.syncInputGate();this.armToolsTimer();}
-  private quality(value:number,label:string):void {this.qa=value;center.apply({kind:'quality',value:value},label);}
+  private quality(value:number,label:string):void {
+    this.qa=value;this.bitrateMbps=value===2?2:value===3?8:value===4?20:0;
+    center.apply({kind:'quality',value:value},label);
+  }
+  private customBitrate(mbps:number):void {
+    if(!this.controlEnabled||session.multiMode||!Number.isInteger(mbps)||mbps<1||mbps>500){return;}
+    this.qa=6;this.bitrateMbps=mbps;
+    center.apply({kind:'quality',value:6,customBps:mbps*1000000},'自定义 '+mbps+' Mbps');
+  }
   private fps(value:number):void {this.requestedFps=value;center.apply({kind:'fps',value:value},value+' 帧/秒');}
   private async resolution(value:string):Promise<void> {
     this.requestedResolution=value;
     const screen=activeScreen(this.centerView.display);
     const source=screen?.initial||screen?.currentResolution||{width:this.frameWidth,height:this.frameHeight};
-    if(value==='remote'){this.qa=4;await center.apply({kind:'resolution',value:'remote'},'传输原始尺寸 · '+source.width+'×'+source.height);return;}
+    if(value==='remote'){if(this.qa!==6){this.qa=4;this.bitrateMbps=20;}await center.apply({kind:'resolution',value:'remote'},'传输原始尺寸 · '+source.width+'×'+source.height);return;}
     const size=resolutionSize(source,{width:vp2px(this.viewportW),height:vp2px(this.viewportH)},value);
     center.apply({kind:'resolution',value:value,width:size.width,height:size.height},(value==='fit'?'适应窗口':value)+' · '+size.width+'×'+size.height);
   }
@@ -1307,6 +1380,10 @@ struct RemoteDesktop {
           Button('超清8M',{type:ButtonType.Normal}).fontColor(UiColor.text).id('quality8M').height('auto').constraintSize({minHeight:48}).padding(12).margin({right:8,bottom:8}).fontSize(14).borderRadius(12).fontColor(this.qa===3?UiColor.primary:UiColor.text).backgroundColor(this.qa===3?UiColor.primarySoft:UiColor.neutralSoft).accessibilityText('超清8M'+(this.qa===3?'，已选择':'')).onClick(()=>this.quality(3,'超清8M'))
           Button('高码率20M',{type:ButtonType.Normal}).fontColor(UiColor.text).id('quality20M').height('auto').constraintSize({minHeight:48}).padding(12).margin({right:8,bottom:8}).fontSize(14).borderRadius(12).fontColor(this.qa===4?UiColor.primary:UiColor.text).backgroundColor(this.qa===4?UiColor.primarySoft:UiColor.neutralSoft).accessibilityText('高码率20M'+(this.qa===4?'，已选择':'')).onClick(()=>this.quality(4,'高码率20M'))
         }.enabled(this.controlEnabled)
+        Button('自定义码率'+(this.qa===6?' ✓  '+this.bitrateMbps+' Mbps':'')+'  ›',{type:ButtonType.Normal})
+        .width('100%').height(46).borderRadius(12).fontSize(14).fontColor(this.qa===6?UiColor.primary:UiColor.text)
+        .backgroundColor(this.qa===6?UiColor.primarySoft:UiColor.neutralSoft).enabled(this.controlEnabled&&!session.multiMode)
+        .onClick(()=>{this.childParent='bitrate';this.openCenter(false);})
         Text(this.centerView.actualVideo).fontSize(12).fontColor(UiColor.secondary).width('100%')
         Text('目标帧率').fontSize(15).width('100%')
         Text(this.centerView.fpsStatus).fontSize(12).fontColor(UiColor.secondary).width('100%')
@@ -1355,7 +1432,7 @@ struct RemoteDesktop {
   }
   @Builder
   toolsPanel(){
-    RemoteOperationsPanel({orientationChoice:this.orientationChoice,onOrientation:(value:number)=>{this.safeReset();this.orientationChoice=value;windowPolicy.setRemoteOrientation(value);},actualCodec:session.selectedVideoCodec,codecPreference:this.codecPreference,onCodecPreference:(value:number)=>{this.codecPreference=value;this.preferences?.saveVideoCodec(value);},multiMode:session.multiMode,singleModeAvailable:session.multiMode&&!detached.hasPane(),multiModeAvailable:pcHost.supported&&!session.multiMode&&!session.watch&&session.separateWindowsAvailable&&this.hasFrame,onSingleMode:()=>this.retrySingleWindow(),onMultiMode:()=>this.retrySeparateWindows(),securityReady:this.securityReady(),autoLockSupported:this.centerView.autoLockSupported,autoLockText:this.autoLockStatus(),secureStateText:this.secureStateText(),unlockHint:this.unlockHint(),unlockAvailable:this.unlockAvailable,unlockEnrolled:this.unlockEnrolled,unlockReenrollmentRequired:this.unlockReenrollmentRequired,unlockEnabled:this.unlockEnabled,unlockBusy:this.unlockBusy,unlockTogglePending:this.unlockTogglePending,unlockToggleFailure:this.unlockToggleFailure,onUnlock:(action:string,password:string)=>this.windowsUnlockAction(action,password),actualVideo:this.centerView.actualVideo,fpsStatus:this.centerView.fpsStatus,onTerminal:()=>this.requestTerminal(),privacySupport:this.centerView.privacySupport,privacyOwned:this.centerView.privacyOwned,privacyCurrent:this.centerView.privacyCurrent,privacyText:this.privacyStatus(),onPrivacy:(mode:number)=>this.requestPrivacy(mode),thumbnailPending:this.thumbnailPending,thumbnailHint:this.thumbnailHint,onThumbnail:()=>this.saveDesktopThumbnail(),systemActionPending:this.systemActionPending,systemActionText:this.systemActionText,onSystemAction:(kind:RemoteSystemAction)=>this.requestSystemAction(kind),route:this.operationsPage,quality:this.qa,fps:this.requestedFps,maxFps:this.centerView.maxFps,onQualityChoice:(value:number,label:string)=>this.quality(value,label),onFpsChoice:(value:number)=>this.fps(value),initialPage:this.operationsInitial,locked:this.requestedLock,hostMuted:this.requestedMute,network:this.centerView.network,connectionMethod:this.centerView.connectionMethod,transportProtocol:this.centerView.transportProtocol,
+    RemoteOperationsPanel({orientationChoice:this.orientationChoice,onOrientation:(value:number)=>{this.safeReset();this.orientationChoice=value;windowPolicy.setRemoteOrientation(value);},actualCodec:session.selectedVideoCodec,codecPreference:this.codecPreference,onCodecPreference:(value:number)=>{this.codecPreference=value;this.preferences?.saveVideoCodec(value);},multiMode:session.multiMode,singleModeAvailable:session.multiMode&&!detached.hasPane(),multiModeAvailable:pcHost.supported&&!session.multiMode&&!session.watch&&session.separateWindowsAvailable&&this.hasFrame,onSingleMode:()=>this.retrySingleWindow(),onMultiMode:()=>this.retrySeparateWindows(),securityReady:this.securityReady(),autoLockSupported:this.centerView.autoLockSupported,autoLockText:this.autoLockStatus(),secureStateText:this.secureStateText(),unlockHint:this.unlockHint(),unlockAvailable:this.unlockAvailable,unlockEnrolled:this.unlockEnrolled,unlockReenrollmentRequired:this.unlockReenrollmentRequired,unlockEnabled:this.unlockEnabled,unlockBusy:this.unlockBusy,unlockTogglePending:this.unlockTogglePending,unlockToggleFailure:this.unlockToggleFailure,onUnlock:(action:string,password:string)=>this.windowsUnlockAction(action,password),actualVideo:this.centerView.actualVideo,fpsStatus:this.centerView.fpsStatus,onTerminal:()=>this.requestTerminal(),privacySupport:this.centerView.privacySupport,privacyOwned:this.centerView.privacyOwned,privacyCurrent:this.centerView.privacyCurrent,privacyText:this.privacyStatus(),onPrivacy:(mode:number)=>this.requestPrivacy(mode),thumbnailPending:this.thumbnailPending,thumbnailHint:this.thumbnailHint,onThumbnail:()=>this.saveDesktopThumbnail(),systemActionPending:this.systemActionPending,systemActionText:this.systemActionText,onSystemAction:(kind:RemoteSystemAction)=>this.requestSystemAction(kind),route:this.operationsPage,quality:this.qa,bitrateMbps:this.bitrateMbps,onBitrate:(rate:number)=>this.customBitrate(rate),fps:this.requestedFps,maxFps:this.centerView.maxFps,onQualityChoice:(value:number,label:string)=>this.quality(value,label),onFpsChoice:(value:number)=>this.fps(value),initialPage:this.operationsInitial,locked:this.requestedLock,hostMuted:this.requestedMute,network:this.centerView.network,connectionMethod:this.centerView.connectionMethod,transportProtocol:this.centerView.transportProtocol,
       deviceKey:session.selected,portMappingAvailable:pcHost.supported&&session.separateWindowsAvailable,onPinned:(id:string)=>this.launchPinned(id),
       desktopControls:pcHost.supported,onLock:()=>this.remoteToggle('auto_lock',this.autoLockNext()),onMute:()=>this.remoteToggle('host_mute',!this.requestedMute),onDesktop:()=>this.showDesktop(),onWindows:()=>this.switchWindow(),desktopName:this.desktopName,mode:this.mode,speed:this.speed,externalKeyboard:this.externalKeyboard,
       viewOnly:this.viewOnly,watch:this.watching(),ready:this.controlEnabled&&!this.exitPending&&!this.exitConfirming,inputReady:this.inputAvailable(),landscape:this.viewportW>this.viewportH,statusText:this.inputFeedback().title,statusTone:this.inputFeedback().tone,

@@ -50,7 +50,7 @@ impl SignalCore {
   let mut shape=crate::wire::desktop_shape();
   let Some(client_type)=room["client_type"].as_u64().filter(|v|[2,3].contains(v)) else{return self.fail("local_device_type_unknown")};
   shape.platform=client_type as u32;
-  if self.capture_type==1 && client_type==3 { shape.cursor_capture=room["cursor_capture"].as_bool(); }
+  if self.capture_type==1 && matches!(client_type,2|3) { shape.cursor_capture=room["cursor_capture"].as_bool(); }
   if let Some(a)=room["decoder_envelope"].as_array().filter(|a|a.len()==5){let(Some(w),Some(h),Some(codec))=(a[0].as_u64().filter(|n|(2..=8192).contains(n)),a[1].as_u64().filter(|n|(2..=8192).contains(n)),a[2].as_u64().filter(|n|[1,2].contains(n)))else{return self.fail("primary_decoder_not_ready")};if codec==2&&a[3].as_u64().and_then(|n|u32::try_from(n).ok()).and_then(crate::nal_policy::hevc_fmtp).is_none(){return self.fail("hevc_level_unverified")}let Some(fps)=a[4].as_u64().and_then(|n|u32::try_from(n).ok()).filter(|n|*n>0)else{return self.fail("primary_decoder_not_ready")};shape.decoders=vec![crate::wire::Decoder{fps,codec:codec as u32,width:w as u32,height:h as u32,chroma:1}];
    if self.capture_type==1 && !self.multi_video {
     if let Some(preference)=room["preferred_fps"].as_u64().filter(|f|crate::center::FPS_TIERS.contains(f)) {
@@ -220,7 +220,7 @@ impl Drop for SignalCore{fn drop(&mut self){self.wipe()}}
   for (client,capture,multi,requested,expected) in [
    (3,1,false,Some(false),Some(false)),(3,1,true,Some(false),Some(false)),
    (3,1,false,Some(true),Some(true)),(3,1,true,Some(true),Some(true)),
-   (3,1,false,None,None),(2,1,false,Some(false),None),(3,5,false,Some(true),None),
+   (3,1,false,None,None),(2,1,false,Some(false),Some(false)),(2,1,false,None,None),(3,5,false,Some(true),None),
   ] {
    let room=json!({"client_type":client,"capture_type":capture,"multi_video":multi,
     "cursor_capture":requested,"decoder_envelope":[1920,1080,1,51,60],

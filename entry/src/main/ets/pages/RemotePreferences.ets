@@ -113,6 +113,23 @@ export class RemotePreferences {
     });
     this.tail=next;return next;
   }
+  /** Remember the last privacy mode enabled for one device: 2 picture wallpaper, 3 screen off. */
+  loadDevicePrivacy(deviceKey:string):number {
+    if(!/^[0-9a-f]{64}$/i.test(deviceKey)){return 0;}
+    try{const value=this.getStore().getSync('privacy_'+deviceKey,0);return value===2||value===3?value:0;}catch(_){return 0;}
+  }
+  saveDevicePrivacy(deviceKey:string,value:number):Promise<boolean> {
+    if(!/^[0-9a-f]{64}$/i.test(deviceKey)){return Promise.resolve(false);}
+    const mode=value===2||value===3?value:0;
+    const next=this.tail.then(async()=>{
+      try{
+        const store=this.getStore();
+        if(mode===0){store.deleteSync('privacy_'+deviceKey);}else{store.putSync('privacy_'+deviceKey,mode);}
+        await store.flush();return true;
+      }catch(_){return false;}
+    });
+    this.tail=next;return next;
+  }
   loadExternalKeyboard(defaultValue:boolean):boolean {
     try {const value=this.getStore().getSync('externalKeyboard',defaultValue);return typeof value==='boolean'?value:defaultValue;} catch (_) {return defaultValue;}
   }

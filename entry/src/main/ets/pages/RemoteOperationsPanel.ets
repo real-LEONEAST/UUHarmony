@@ -74,6 +74,31 @@ struct InputPanelSwitch {
   }
 }
 
+@Component
+export struct BitrateSlider {
+  @Prop mbps:number=20;
+  @Prop custom:boolean=false;
+  @State private preview:number=0;
+  onCommit:(rate:number)=>void=()=>{};
+
+  build(){
+    Column({space:4}){
+      Row(){
+        Text('自定义码率'+(this.custom?' ✓':'')).fontSize(14).fontColor(this.custom?UiColor.primary:UiColor.text).layoutWeight(1)
+        Text(!this.preview&&!this.mbps?'自动':(this.preview||this.mbps)+' Mbps').fontSize(15).fontWeight(FontWeight.Medium).fontColor(UiColor.primary)
+      }.width('100%')
+      Slider({value:this.preview||this.mbps||20,min:1,max:500,step:1}).width('100%').id('customBitrate').selectedColor(UiColor.primary)
+        .accessibilityText('自定义码率，单位兆比特每秒')
+        .onChange((value:number,mode:SliderChangeMode)=>{
+          const rate=Math.round(value);
+          if(mode===SliderChangeMode.End||mode===SliderChangeMode.Click){this.preview=0;this.onCommit(rate);}
+          else{this.preview=rate;}
+        })
+      Text((this.preview||this.mbps)>100?'超过 100 Mbps，网络波动时容易卡顿':'1–500 Mbps · 拖动后松手应用，实际码率随画面变化').fontSize(12).fontColor(UiColor.secondary).width('100%')
+    }.width('100%').padding({top:6,bottom:6})
+  }
+}
+
 // Presentation only. The parent owns preferences, input gates and the live Surface.
 @Component
 export struct RemoteOperationsPanel {
@@ -178,6 +203,8 @@ export struct RemoteOperationsPanel {
   onMultiMode:()=>void=()=>{};
   @Prop initialPage:string='ops';
   @Prop quality:number=5;
+  @Prop bitrateMbps:number=20;
+  onBitrate:(rate:number)=>void=()=>{};
   @Prop fps:number=0;
   @Prop fpsStatus:string='';
   @Prop maxFps:number=30;
@@ -208,7 +235,7 @@ export struct RemoteOperationsPanel {
   }
   aboutToAppear():void {this.route=this.initialPage;}
   private open(page:string):void {this.unlockPassword='';this.unlockEditing=false;this.trail.push(this.route);this.route=page;this.contentScroller.scrollTo({xOffset:0,yOffset:0});}
-  private back():void {this.unlockPassword='';this.unlockEditing=false;this.route=this.trail.pop()||'ops';}
+  private back():void {this.unlockPassword='';this.unlockEditing=false;this.route=this.route==='bitrate'?'display':this.trail.pop()||'ops';}
   private openApps():void {
     this.pinned=[];this.pinnedHint='可在设备详情的「快速启动」中添加这台电脑的应用。';
     try{
@@ -218,6 +245,7 @@ export struct RemoteOperationsPanel {
     this.open('apps');
   }
   private title():string {
+    if(this.route==='bitrate'){return '自定义码率';}
     if(this.route==='key_mapping'){return '按键映射';}
     return this.route==='port_mapping'?'端口映射':this.route==='privacy'?'防窥模式与壁纸':this.route==='display'?'显示':this.route==='security'?'安全':this.route==='external'?'外设':this.route==='more'?'更多工具':this.route==='shortcuts'?'系统快捷操作':this.route==='power'?'设备控制':this.route==='hardware'?'外接键盘':this.route==='mouse'?'鼠标':this.route==='net'?'网络状态':'操作';
   }
@@ -464,8 +492,14 @@ export struct RemoteOperationsPanel {
   contents(){
     if(this.route==='ops'){this.home()}
     if(this.route==='key_mapping'){this.keyMapping()}
+    if(this.route==='bitrate'){
+      BitrateSlider({mbps:this.bitrateMbps,custom:this.quality===6,onCommit:(rate:number)=>this.onBitrate(rate)}).enabled(this.ready&&!this.multiMode)
+      Text(this.quality===6?'已选择自定义码率，返回后可切换预设。':this.quality===5?'当前为自动，滑杆起点为 20 Mbps。调整后切换为自定义。':'当前使用预设，调整后切换为自定义。').fontSize(12).fontColor(UiColor.secondary).width('100%')
+    }
     if(this.route==='display'){
       this.section('帧率与画面')
+
+      if(this.multiMode){Text('请切换到单窗口模式调整码率').fontSize(12).fontColor(UiColor.secondary).width('100%')}
       Text('视频编码（下次连接生效） · 当前：'+(this.actualCodec===2?'H.265':this.actualCodec===1?'H.264':'尚未确定')).fontSize(12).fontColor(UiColor.secondary).width('100%')
       Row({space:8}){Button('H.265 优先'+(this.codecPreference===0?' ✓':''),{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).id('codecAuto').layoutWeight(1).height(40).backgroundColor(this.codecPreference===0?UiColor.primarySoft:UiColor.neutralSoft).onClick(()=>this.onCodecPreference(0));Button('H.264'+(this.codecPreference===1?' ✓':''),{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).id('codecH264').layoutWeight(1).height(40).backgroundColor(this.codecPreference===1?UiColor.primarySoft:UiColor.neutralSoft).onClick(()=>this.onCodecPreference(1))}.width('100%')
       if(this.desktopControls){
@@ -493,7 +527,13 @@ export struct RemoteOperationsPanel {
         this.qualityChoice('超清',3,'8 Mbps')
         this.qualityChoice('高码率',4,'20 Mbps')
       }.width('100%')
-      if(!this.multiMode){Text(this.fpsStatus).fontSize(12).fontColor(UiColor.secondary).width('100%')}
+      if(!this.multiMode){
+        Text(this.fpsStatus).fontSize(12).fontColor(UiColor.secondary).width('100%')
+      }
+      Button('自定义码率'+(this.quality===6?' ✓  '+this.bitrateMbps+' Mbps':'')+'  ›',{type:ButtonType.Normal})
+        .width('100%').height(46).borderRadius(12).fontSize(14).fontColor(this.quality===6?UiColor.primary:UiColor.text)
+        .backgroundColor(this.quality===6?UiColor.primarySoft:UiColor.neutralSoft).enabled(this.ready&&!this.multiMode)
+        .onClick(()=>{this.route='bitrate';this.contentScroller.scrollTo({xOffset:0,yOffset:0});})
       this.action('传输尺寸与请求状态','等比缩放及实际画面','openQuality',this.ready&&!this.multiMode,this.onQuality)
       this.section('本机屏幕方向')
       this.action('跟随系统旋转锁定','进入时先横屏，随后遵守鸿蒙自动旋转开关','orientationSystem',true,()=>this.onOrientation(0))

@@ -10,8 +10,32 @@ fn num(d:&[u8],n:u32)->Option<u64>{fields(d).ok()?.into_iter().find_map(|f|match
 fn blob(d:&[u8],n:u32)->Option<&[u8]>{fields(d).ok()?.into_iter().find_map(|f|match f.value{WireValue::Bytes(v)if f.number==n=>Some(v),_=>None})}
 fn rect(d:&[u8])->Option<Value>{let lw=num(d,3).or_else(||num(d,5))?;let lh=num(d,4).or_else(||num(d,6))?;let w=num(d,5).filter(|v|*v>0).unwrap_or(lw);let h=num(d,6).filter(|v|*v>0).unwrap_or(lh);if [lw,lh,w,h].iter().any(|v|*v==0||*v>32768){return None}Some(json!({"width":w,"height":h,"logicalWidth":lw,"logicalHeight":lh,"left":num(d,1).unwrap_or(0)as i64,"top":num(d,2).unwrap_or(0)as i64}))}
 struct Change{scale_seq:Option<u64>,registration_seq:Option<u64>,registration_ack:Option<bool>,id:u64,kind:&'static str,generation:u64,capture_generation:u64,sent:bool,reported:bool,frame:bool,matched:bool,target:Option<(u64,u64)>,began:Instant,error:Option<&'static str>}
-#[derive(Default)]pub struct AdvancedControls{screens:Vec<Value>,current:Option<u64>,capture:Option<u64>,inventory_received:bool,generation:u64,capture_generation:u64,rejected:u64,epoch:u64,sequence:u64,change:Option<Change>,report_error:Option<Value>,capture_config_response:Option<Value>,message_fields:std::collections::BTreeMap<u32,u64>}
+struct PrivacyTransition { mode:u64, old:u64, screens:Vec<u64>, began:Instant }
+#[derive(Default)]pub struct AdvancedControls{privacy_transition:Option<PrivacyTransition>,screens:Vec<Value>,current:Option<u64>,capture:Option<u64>,inventory_received:bool,generation:u64,capture_generation:u64,rejected:u64,epoch:u64,sequence:u64,change:Option<Change>,report_error:Option<Value>,capture_config_response:Option<Value>,message_fields:std::collections::BTreeMap<u32,u64>}
 impl AdvancedControls{
+ pub fn watch_privacy(&mut self,mode:u64,previous:Option<u64>){
+  self.privacy_transition=None;
+  if mode!=3 && previous!=Some(3){return}
+  if let Some(old)=self.active_id(){
+   let screens:Vec<_>=self.screens.iter().filter_map(|s|s["id"].as_u64()).collect();
+   if screens.contains(&old){self.privacy_transition=Some(PrivacyTransition{mode,old,screens,began:Instant::now()});}
+  }
+ }
+ // Follow only a host-confirmed replacement already mapped to the single negotiated track.
+ pub fn follow_privacy(&mut self,mode:Option<u64>)->Option<u64>{
+  let pending=self.privacy_transition.as_ref()?;
+  if pending.began.elapsed()>=Duration::from_secs(10){self.privacy_transition=None;return None}
+  let id=self.current?;
+  if mode!=Some(pending.mode)||self.capture.is_some_and(|c|c!=id)||pending.screens.contains(&id)||
+     self.screens.iter().any(|s|s["id"]==pending.old)||
+     self.screens.iter().filter(|s|!pending.screens.contains(&s["id"].as_u64().unwrap_or(u64::MAX))).count()!=1||
+     self.screens.iter().filter(|s|s["videoTrackIndex"]==0).count()!=1||
+     !self.screens.iter().any(|s|s["id"]==id&&s["videoTrackIndex"]==0){return None}
+  self.privacy_transition=None;
+  self.begin(id,"transport",None);
+  self.mark_sent(true);
+  Some(self.epoch)
+ }
  pub fn observe(&mut self,d:&[u8]){if let Ok(fields)=fields(d){for f in fields{if (3..=28).contains(&f.number){*self.message_fields.entry(f.number).or_default()+=1;}}}if self.parse(d).is_err(){self.rejected+=1;}self.reconcile_report();}
  fn parse(&mut self,d:&[u8])->Result<(),&'static str>{for f in fields(d)?{let WireValue::Bytes(p)=f.value else{continue};match f.number{
   7=>{let mut screens=vec![];let mut ids=std::collections::BTreeSet::new();for f in fields(p)?{if let(1,WireValue::Bytes(s))=(f.number,f.value){if screens.len()>=MAX_SCREENS{return Err("screen_inventory_limit")};let id=num(s,1).unwrap_or(0);if id>i32::MAX as u64||!ids.insert(id){return Err("screen_id_invalid_or_duplicate")};let name=blob(s,10).map(std::str::from_utf8).transpose().map_err(|_|"screen_name_utf8")?.unwrap_or("");if name.len()>512||name.chars().any(char::is_control){return Err("screen_name_limit")};
@@ -35,7 +59,7 @@ impl AdvancedControls{
 
  pub fn accepts_media(&self)->bool{self.change.as_ref().is_none_or(|c|c.kind!="switch"||(c.sent&&c.reported))}
  pub fn input_blocked(&self)->bool{self.change.as_ref().is_some_and(|c|!c.sent||!c.reported||!c.frame)}
- fn begin(&mut self,id:u64,kind:&'static str,target:Option<(u64,u64)>){self.epoch+=1;self.change=Some(Change{scale_seq:None,registration_seq:None,registration_ack:None,id,kind,generation:self.generation,capture_generation:self.capture_generation,sent:false,reported:kind!="switch",frame:false,matched:false,target,began:Instant::now(),error:None});}
+ fn begin(&mut self,id:u64,kind:&'static str,target:Option<(u64,u64)>){if kind!="transport"{self.privacy_transition=None;}self.epoch+=1;self.change=Some(Change{scale_seq:None,registration_seq:None,registration_ack:None,id,kind,generation:self.generation,capture_generation:self.capture_generation,sent:false,reported:kind!="switch",frame:false,matched:false,target,began:Instant::now(),error:None});}
  pub fn begin_resolution(&mut self,id:u64,w:u64,h:u64){self.begin(id,"resolution",Some((w,h)));}
  pub fn begin_stream_scale(&mut self,id:u64,w:u64,h:u64){self.begin(id,"stream_scale",Some((w,h)));}
  pub fn stream_scale_source(&self)->Option<(u32,u32)>{let id=self.active_id()?;let s=self.screens.iter().find(|s|s["id"]==id)?;let size=s.get("currentResolution").filter(|v|v.is_object()).or_else(||s.get("initial").filter(|v|v.is_object()))?;Some((u32::try_from(size["width"].as_u64()?).ok()?,u32::try_from(size["height"].as_u64()?).ok()?))}
@@ -51,6 +75,19 @@ impl AdvancedControls{
  pub fn command(&self,v:&Value)->Value{match v["action"].as_str(){Some("status")=>self.snapshot(),Some("privacy")=>json!({"error":"windows_privacy_protocol_unverified","sent":false,"remoteAck":null}),_=>json!({"error":"invalid_advanced_control_action","sent":false})}}
 }
 #[cfg(test)]mod tests{
+ #[test]fn privacy_replaces_removed_screen_only_after_confirmed_unique_mapping(){
+  let mut a=AdvancedControls::default();inv(&mut a,0,&[(0,1920,1080,0)]);
+  a.begin_resolution(0,1920,1080);a.mark_sent(true);a.observe_frame(true,true);
+  a.watch_privacy(3,Some(1));let before=a.epoch();
+  inv(&mut a,7,&[(7,1920,1080,0),(8,1920,1080,-1)]);assert_eq!(a.follow_privacy(Some(3)),None);
+  inv(&mut a,7,&[(7,1920,1080,-1)]);assert_eq!(a.follow_privacy(Some(3)),None);
+  inv(&mut a,7,&[(7,1920,1080,0)]);assert_eq!(a.follow_privacy(Some(1)),None);
+  assert!(a.follow_privacy(Some(3)).unwrap()>before);assert_eq!(a.active_id(),Some(7));
+  assert!(a.accepts_media()&&a.input_blocked());a.observe_frame(true,true);assert!(!a.input_blocked());
+  assert_eq!(a.follow_privacy(Some(3)),None);
+  a.watch_privacy(1,Some(3));inv(&mut a,0,&[(0,1920,1080,0)]);
+  assert!(a.follow_privacy(Some(1)).is_some());assert_eq!(a.active_id(),Some(0));
+ }
  use super::*;fn screen(id:u64,w:u64,h:u64,t:i64)->Vec<u8>{let mut s=vec![];crate::wire::int(1,id,&mut s);let mut r=vec![];for(f,v)in[(3,w),(4,h),(5,w),(6,h)]{crate::wire::int(f,v,&mut r)}crate::wire::bytes(6,&r,&mut s);crate::wire::bytes(4,&r,&mut s);crate::wire::int(12,t as u64,&mut s);s}
  fn inv(a:&mut AdvancedControls,id:u64,rows:&[(u64,u64,u64,i64)]){let mut p=vec![];for&(id,w,h,t)in rows{crate::wire::bytes(1,&screen(id,w,h,t),&mut p)}crate::wire::int(2,id,&mut p);a.observe(&crate::wire::envelope(1,7,&p));}
  #[test]fn initial_display_guard_uses_only_original_physical_rectangles(){let mut a=AdvancedControls::default();assert!(a.initial_restorations().is_none());inv(&mut a,0,&[(0,2560,1600,0),(7,1920,1080,-1)]);assert!(a.initial_restorations().unwrap().is_empty());a.screens[1]["currentResolution"]["width"]=json!(1280);a.screens[1]["currentResolution"]["height"]=json!(720);let plans=a.initial_restorations().unwrap();assert_eq!(plans.len(),1);assert_eq!(plans[0].0,7);assert_eq!(plans[0].1["width"],1920);a.begin_initial_restoration(0);a.mark_sent(true);assert!(a.input_blocked());a.observe_frame(true,true);assert!(!a.input_blocked());a.screens[0]["initial"]=Value::Null;assert!(a.initial_restorations().is_none());}

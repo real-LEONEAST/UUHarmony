@@ -32,8 +32,20 @@ impl Center {
  pub fn set_initial_fps(&mut self, fps:u64){self.initial_fps=fps;}
  pub fn set_cursor_capture(&mut self, enabled:bool){self.cursor_capture=enabled;}
  // Keep the session's cursor setting when capture is reconfigured. Preserve the display mode.
- fn capture_snapshot(&self,seq:u64,fps:u64,quality:u64,w:u64,h:u64)->Vec<u8>{
-  capture(seq,&[(1,fps_option(fps)),(2,quality),(crate::wire::CURSOR_CAPTURE_FIELD,self.cursor_capture.into()),(4,(-2i64)as u64),(5,u64::MAX),(6,u64::MAX),(7,1),(9,0),(10,1),(11,0),(12,2),(13,self.codec),(14,w),(15,h),(16,0),(17,0),(18,fps)])
+ fn capture_snapshot(&self,seq:u64,fps:u64,quality:(u64,Option<u64>),w:u64,h:u64)->Vec<u8>{
+  let mut fields=vec![(1,fps_option(fps)),(2,quality.0),(crate::wire::CURSOR_CAPTURE_FIELD,self.cursor_capture.into()),(4,(-2i64)as u64),(5,u64::MAX),(6,u64::MAX),(7,1),(9,0),(10,1),(11,0),(12,2),(13,self.codec),(14,w),(15,h),(16,0),(17,0),(18,fps)];
+  if let Some(bps)=quality.1 {fields.push((8,bps));}
+  capture(seq,&fields)
+ }
+ fn stream_quality(&self,pending:bool)->Option<(u64,Option<u64>)>{
+  let reported=||match self.reported["quality"].as_u64()? {
+   q @ 1..=5=>Some((q,None)),
+   6=>Some((6,Some(self.reported["customBps"].as_u64().filter(|n|(1_000_000..=500_000_000).contains(n))?))),
+   _=>None,
+  };
+  let last=self.history.iter().rev().find(|s|s.sent==s.total && (s.ack==Some(true)||pending&&s.ack.is_none()) && s.request["kind"]=="quality")
+   .and_then(|s|Some((s.request["value"].as_u64()?,s.request["customBps"].as_u64())));
+  if pending {last.or_else(reported)} else {reported().or(last)}
  }
  pub fn set_observed_size(&mut self,size:Option<(u32,u32)>){
   self.observed_size=size.filter(|&(w,h)|(2..=8192).contains(&w)&&(2..=8192).contains(&h)&&w%2==0&&h%2==0);
@@ -57,20 +69,14 @@ impl Center {
   let seq = self.next;
   self.next += 1;
   let fps = self.preferred_fps(false);
-  let quality = self.reported["quality"].as_u64().filter(|v| (1..=6).contains(v))
-   .or_else(|| self.history.iter().rev().find(|s| s.sent == s.total && s.ack == Some(true) && s.request["kind"] == "quality")
-    .and_then(|s| s.request["value"].as_u64())).unwrap_or(5);
+  let (quality,bps)=self.stream_quality(false).unwrap_or((5,None));
   let mut fields = vec![
    (1, fps_option(fps)), (2, quality), (crate::wire::CURSOR_CAPTURE_FIELD, self.cursor_capture.into()),
    (4, id as u64), (5, logical_w), (6, logical_h), (7, 1), (9, 0), (10, mode),
    (11, 0), (12, 2), (13, self.codec), (14, w as u64), (15, h as u64),
    (16, pixel_w), (17, pixel_h), (18, fps),
   ];
-  if quality == 6 {
-   if let Some(bps) = self.reported["customBps"].as_u64().filter(|v| *v > 0 && *v <= u32::MAX as u64) {
-    fields.push((8, bps));
-   }
-  }
+  if let Some(rate)=bps {fields.push((8,rate));}
   let packet = capture(seq, &fields);
   if self.history.len() >= 32 { self.history.pop_front(); }
   self.history.push_back(Setting {
@@ -82,11 +88,13 @@ impl Center {
  /// Diagnostic direct switch: require known stream preferences and preserve physical mode.
  pub fn direct_screen_setting(&mut self, id:u32)->Result<(u64,Vec<u8>),&'static str>{
   let fps=self.reported["fps"].as_u64().filter(|v|FPS_TIERS.contains(v)).or_else(||self.history.iter().rev().find(|s|s.sent==s.total&&s.ack==Some(true)&&s.request["kind"]=="fps").and_then(|s|s.request["value"].as_u64())).ok_or("direct_switch_fps_unknown")?;
-  let quality=self.reported["quality"].as_u64().filter(|v|(1..=5).contains(v)).or_else(||self.history.iter().rev().find(|s|s.sent==s.total&&s.ack==Some(true)&&s.request["kind"]=="quality").and_then(|s|s.request["value"].as_u64()).filter(|v|(1..=5).contains(v))).ok_or("direct_switch_quality_unknown")?;
+  let (quality,bps)=self.stream_quality(false).ok_or("direct_switch_quality_unknown")?;
   let (w,h)=self.history.iter().rev().find(|s|matches!(s.request["kind"].as_str(),Some("resolution"|"portrait_stream"))&&s.sent==s.total&&s.ack==Some(true)).and_then(|s|Some((s.request["width"].as_u64()?,s.request["height"].as_u64()?))).unwrap_or((u64::from(self.decoder_width),u64::from(self.decoder_height)));
   let fps=tier_at_most(fps.min(self.fps_limit()));let seq=self.next;self.next+=1;
   // Field 7 is 4:2:0 chroma; field 10 is ChooseType DEFAULT.
-  let packet=capture(seq,&[(1,fps_option(fps)),(2,quality),(crate::wire::CURSOR_CAPTURE_FIELD,self.cursor_capture.into()),(4,u64::from(id)),(5,u64::MAX),(6,u64::MAX),(7,1),(9,0),(10,1),(11,0),(12,2),(13,self.codec),(14,w),(15,h),(16,0),(17,0),(18,fps)]);
+  let mut fields=vec![(1,fps_option(fps)),(2,quality),(crate::wire::CURSOR_CAPTURE_FIELD,self.cursor_capture.into()),(4,u64::from(id)),(5,u64::MAX),(6,u64::MAX),(7,1),(9,0),(10,1),(11,0),(12,2),(13,self.codec),(14,w),(15,h),(16,0),(17,0),(18,fps)];
+  if let Some(rate)=bps {fields.push((8,rate));}
+  let packet=capture(seq,&fields);
   if self.history.len()>=32{self.history.pop_front();}
   self.history.push_back(Setting{seq,request:json!({"kind":"direct_screen_setting","screenId":id,"width":w,"height":h}),sent:0,total:1,ack:None,rpc:true});
   Ok((seq,packet))
@@ -116,19 +124,24 @@ impl Center {
  pub fn prepare(&mut self,e:&Value)->Result<(u64,Vec<Vec<u8>>),&'static str>{self.prepare_for_size(e,None)}
  pub fn prepare_for_size(&mut self,e:&Value,target_decoder_fps:Option<u32>)->Result<(u64,Vec<Vec<u8>>),&'static str>{
   let seq=self.next;let kind=e["kind"].as_str().ok_or("invalid_setting_kind")?;
-  let allowed:&[&str]=match kind {"quality"=>&["kind","value"],"fps"=>&["kind","value","localFpsLimit"],"resolution"=>&["kind","value","width","height","screenId","logicalWidth","logicalHeight"],"lock_now"|"reboot"|"shutdown"=>&["kind","confirmed"],"privacy"=>&["kind","value","confirmed"],"auto_lock"|"host_mute"=>&["kind","enabled","confirmed"],_=>return Err("unsupported_setting")};
+  let allowed:&[&str]=match kind {"quality" if e["value"]==6=>&["kind","value","customBps"],"quality"=>&["kind","value"],"fps"=>&["kind","value","localFpsLimit"],"resolution"=>&["kind","value","width","height","screenId","logicalWidth","logicalHeight"],"lock_now"|"reboot"|"shutdown"=>&["kind","confirmed"],"privacy"=>&["kind","value","confirmed"],"auto_lock"|"host_mute"=>&["kind","enabled","confirmed"],_=>return Err("unsupported_setting")};
   if e.as_object().is_none_or(|o|o.keys().any(|k|!allowed.contains(&k.as_str()))){return Err("unrecognized_setting_field")}
 
   if kind=="resolution" {if let Some(v)=e.get("value"){if !matches!(v.as_str(),Some("remote"|"720p"|"1080p"|"fit")){return Err("invalid_resolution_value")}}for key in ["logicalWidth","logicalHeight"]{if e.get(key).is_some_and(|v|v.as_u64().is_none()){return Err("invalid_resolution_value")}}}
   let fps=self.preferred_fps(true);
-  let quality=self.history.iter().rev().find(|s|s.sent==s.total&&(s.request["kind"]=="quality"||(s.request["kind"]=="resolution"&&s.request["value"]=="remote"))).and_then(|s|if s.request["kind"]=="resolution"{Some(4)}else{s.request["value"].as_u64()}).unwrap_or(5);
+  let mut quality=self.stream_quality(true).unwrap_or((5,None));
+  if quality.0!=6 && self.history.iter().rev().find(|s|s.sent==s.total&&s.ack!=Some(false)&&(s.request["kind"]=="quality"||(s.request["kind"]=="resolution"&&s.request["value"]=="remote"))).is_some_and(|s|s.request["kind"]=="resolution"){quality=(4,None);}
   let scale=self.history.iter().rev()
    .find(|s|matches!(s.request["kind"].as_str(),Some("resolution"|"portrait_stream"))&&s.sent==s.total&&s.ack==Some(true))
    .and_then(|s|Some((s.request["width"].as_u64()?,s.request["height"].as_u64()?)))
    .or_else(||self.observed_size.map(|(w,h)|(u64::from(w),u64::from(h))))
    .unwrap_or((u64::from(self.decoder_width),u64::from(self.decoder_height)));
   let packets=match kind {
-   "quality"=>{let q=e["value"].as_u64().filter(|q|[2,3,4,5].contains(q)).ok_or("invalid_quality")?;vec![self.capture_snapshot(seq,fps,q,scale.0,scale.1)]},
+   "quality"=>{
+    let q=e["value"].as_u64().filter(|q|(2..=6).contains(q)).ok_or("invalid_quality")?;
+    let rate=if q==6 {Some(e["customBps"].as_u64().filter(|n|(1_000_000..=500_000_000).contains(n)).ok_or("invalid_custom_bitrate")?)}else{None};
+    vec![self.capture_snapshot(seq,fps,(q,rate),scale.0,scale.1)]
+   },
    "fps"=>{let f=e["value"].as_u64().filter(|f|FPS_TIERS.contains(f)).ok_or("invalid_fps")?;let local=e["localFpsLimit"].as_u64().filter(|f|*f>0).ok_or("local_capability_required")?;if f>local||f>self.fps_limit(){return Err("fps_capability_limited")}vec![self.capture_snapshot(seq,f,quality,scale.0,scale.1)]},
    "resolution"=>{
     let w=e["width"].as_u64().filter(|v|*v>=2&&*v<=8192&&v%2==0).ok_or("invalid_width")?;
@@ -137,7 +150,7 @@ impl Center {
     let native=e["value"]=="remote";
     let _ = id;
     let fps=tier_at_most(fps.min(u64::from(target_decoder_fps.unwrap_or(u32::MAX))));
-    vec![self.capture_snapshot(seq,fps,if native{4}else{quality},w,h)]
+    vec![self.capture_snapshot(seq,fps,if native&&quality.0!=6{(4,None)}else{quality},w,h)]
    },
    // Fixed upstream system_actions.rs: dedicated actions, never shell/keyboard commands.
    "lock_now"|"reboot"|"shutdown"=>{if e["confirmed"]!=true{return Err("explicit_remote_state_confirmation_required")}vec![action(seq,match kind{"lock_now"=>10,"reboot"=>9,_=>12},None)]},
@@ -202,7 +215,7 @@ mod portrait_stream_tests {
    center.set_decoder_fps(144);
    center.reported=json!({"fps":90,"quality":5});
    let mut packets=vec![center.portrait_stream(7,1280,720).1,center.direct_screen_setting(7).unwrap().1];
-   for event in [json!({"kind":"quality","value":3}),json!({"kind":"fps","value":90,"localFpsLimit":144}),
+   for event in [json!({"kind":"quality","value":6,"customBps":37000000}),json!({"kind":"quality","value":3}),json!({"kind":"fps","value":90,"localFpsLimit":144}),
                  json!({"kind":"resolution","screenId":7,"width":1280,"height":720})] {
     packets.extend(center.prepare(&event).unwrap().1);
    }
@@ -497,6 +510,24 @@ pub fn input_allowed(watch:bool,event:&crate::input::InputEvent)->bool{!watch||m
   let capture=body(body(&packets[0],21).unwrap(),2).unwrap();
   assert_eq!((number(capture,14),number(capture,15)),(Some(1600),Some(2560)));
   assert_eq!(number(capture,4),Some((-2i64) as u64));
+ }
+ #[test]
+ fn custom_bitrate_limits_and_capture_changes(){
+  let mut c=Center::default();
+  for bad in [json!(null),json!(999999),json!(500000001),json!(1.2),json!("20000000")] {
+   assert!(c.prepare(&json!({"kind":"quality","value":6,"customBps":bad})).is_err());
+  }
+  assert!(c.prepare(&json!({"kind":"quality","value":6})).is_err());
+  assert!(c.prepare(&json!({"kind":"quality","value":4,"customBps":20000000})).is_err());
+  for rate in [1_000_000,37_000_000,500_000_000] {
+   for event in [json!({"kind":"quality","value":6,"customBps":rate}),json!({"kind":"fps","value":30,"localFpsLimit":60}),json!({"kind":"resolution","value":"remote","screenId":0,"width":1920,"height":1080})] {
+    let (seq,p)=c.prepare(&event).unwrap();c.sent(seq,1);
+    let fields=body(body(&p[0],21).unwrap(),2).unwrap();
+    assert_eq!((number(fields,2),number(fields,8)),(Some(6),Some(rate)));
+   }
+  }
+  let (_,p)=c.prepare(&json!({"kind":"quality","value":5})).unwrap();
+  assert_eq!(number(body(body(&p[0],21).unwrap(),2).unwrap(),8),None);
  }
  #[test]fn quality_wire_and_limits(){let mut c=Center::default();let(_,p)=c.prepare(&json!({"kind":"quality","value":3})).unwrap();assert_eq!(number(body(body(&p[0],21).unwrap(),2).unwrap(),2),Some(3));assert!(c.prepare(&json!({"kind":"fps","value":144,"localFpsLimit":60})).is_err());c.remote_fps=Some(30);assert!(c.prepare(&json!({"kind":"fps","value":60,"localFpsLimit":60})).is_err());}
  #[test]fn sensitive_confirmation_and_two_step_mute(){let mut c=Center::default();assert!(c.prepare(&json!({"kind":"host_mute","enabled":true})).is_err());let(_,p)=c.prepare(&json!({"kind":"host_mute","enabled":true,"confirmed":true})).unwrap();assert_eq!(p.len(),2);assert_eq!(number(body(&p[0],3).unwrap(),1),Some(14));assert_eq!(number(body(&p[1],3).unwrap(),1),Some(18));}

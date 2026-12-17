@@ -1,6 +1,6 @@
 import { selectableFps } from './FrameRate';
 import { DisplayState, displayStatus, displayErrorText } from './DisplayModel';
-export interface SettingRequest {kind:string;value?:number|string;enabled?:boolean;width?:number;height?:number;confirmed?:boolean;localFpsLimit?:number;}
+export interface SettingRequest {kind:string;value?:number|string;customBps?:number;enabled?:boolean;width?:number;height?:number;confirmed?:boolean;localFpsLimit?:number;}
 export interface SettingReply {seq?:number;sent?:boolean;sentMessages?:number;totalMessages?:number;remoteAck?:boolean|null;error?:string;watch?:boolean;localApplied?:boolean;inputUnreleased?:number;display?:DisplayState;cursorCaptureWire?:number;}
 interface DecoderCaps {available?:boolean;hardware?:boolean;supports720p?:boolean;supports1080p?:boolean;max720Fps?:number|null;max1080Fps?:number|null;}
 export interface DecoderSample {nowMs:number;lastFrameMs:number;decoded:number;rendered:number;received?:number;running:boolean;width?:number;height?:number;renderedEpoch?:number;videoEpoch?:number;renderSlot?:number;generation?:number;codec?:number;queueMs?:number;rtpQueueMs?:number;decoderMs?:number;arrivalToRenderMs?:number;discarded?:number;}
@@ -58,14 +58,20 @@ export class ControlCenter {
     const codec=this.lastVideo?.codec===2?'H.265':this.lastVideo?.codec===1?'H.264':'—';
     this.view.capability=c?`本地显示 ${this.screenRate||'未知'} Hz · ${codec} 当前尺寸解码上限 ${c.localSessionFpsLimit} 帧/秒 · 被控端编码能力 ${metric(c.remoteMaxFps,' 帧/秒')} · 可选上限 ${this.view.maxFps} 帧/秒`:`本地显示 ${this.screenRate||'未知'} Hz · 等待会话解码能力`;
   }
-  async apply(request:SettingRequest,label:string):Promise<void>{
+  // A successful send does not imply that the host has acknowledged the setting.
+  async apply(request:SettingRequest,label:string):Promise<boolean>{
     const row=this.view.rows.find((r:ControlRow)=>r.kind===request.kind);if(row){row.local=label;row.send='正在排队';row.ack='未确认';row.seq=0;}this.show();
     if(request.kind==='fps'){request.localFpsLimit=Math.floor(this.view.maxFps);}
-    if(!this.dispatch){if(row){row.send='未发送：会话不可用';}this.show();return;}
+    if(!this.dispatch){if(row){row.send='未发送：会话不可用';}this.show();return false;}
+    let sent=false;
     try{const reply=JSON.parse(await this.dispatch(request)) as SettingReply;
+      const delivered=reply.sent===true;
+      const error=reply.error;
+      const ack=reply.remoteAck;
+      sent=delivered&&!error&&ack!==false;
       if(request.kind==='watch'){if(reply.localApplied){this.view.watch=!!reply.watch;this.view.watchStatus=`本地${reply.watch?'观看':'操作'}模式；无需远端ACK · 待释放${reply.inputUnreleased||0}`;}else{this.view.watchStatus='观看切换失败：'+(reply.error||'无结果');}}
-      if(row){row.seq=reply.seq||0;row.send=reply.sent?'已发送 '+reply.sentMessages+'/'+reply.totalMessages:reply.error?displayErrorText(reply.error):'未完成发送';row.ack=reply.remoteAck===true?'远端ACK通过':reply.remoteAck===false?'远端拒绝':'未收到远端确认';}
-    }catch(_){if(row){row.send='发送接口失败';}}this.show();
+      if(row){row.seq=reply.seq||0;row.send=delivered?'已发送 '+reply.sentMessages+'/'+reply.totalMessages:error?displayErrorText(error):'未完成发送';row.ack=ack===true?'远端ACK通过':ack===false?'远端拒绝':'未收到远端确认';}
+    }catch(_){if(row){row.send='发送接口失败';}}this.show();return sent;
   }
   multiDisplay(screens:import('./DisplayModel').ScreenRow[],selected:number,observed:boolean,error:string='',width:number=0,height:number=0):void{this.view.display={screens:screens,inventoryReceived:true,inventoryGeneration:1,selectedScreen:selected,switchCommandSupported:true,switchCommandSent:false,displayEpoch:0,displayPending:false,inputBlocked:!observed,videoFrameObserved:observed,resolutionMatched:observed,displayError:error||null,screenBlocker:'',privacy:{supported:false,blocker:''}};this.view.displayText=displayStatus(this.view.display);this.view.actualVideo=observed&&width>0&&height>0?'实际收到 '+width+' × '+height:'等待当前显示器画面';this.show();}
   updateConnection(info?:ConnectionInfo|null):void {
@@ -122,7 +128,7 @@ export class ControlCenter {
     this.updateCapability();
     for(const row of this.view.rows){const record=c.settings.find((s:SettingRecord)=>s.seq===row.seq);if(record){row.send=record.sent?'已发送 '+record.sentMessages+'/'+record.totalMessages:'部分或未发送 '+record.sentMessages+'/'+record.totalMessages;row.ack=record.remoteAck===true?(row.kind==='privacy'?'电脑已确认防窥状态':row.kind==='auto_lock'?'电脑已回报相同设置':'远端ACK通过'):record.remoteAck===false?(row.kind==='auto_lock'?'电脑仍回报不同设置':'远端拒绝'):record.ackSupported?'未收到远端确认':'协议无对应ACK';}
       if(row.kind==='auto_lock'){row.reported=this.view.autoLockKnown?'电脑报告：'+(this.view.remoteAutoLock?'开启':'关闭'):'尚未收到电脑的自动锁屏状态';}
-      const q=c.reported;if(row.kind==='quality'&&q.quality!==undefined){row.reported='远端报告quality='+q.quality;}if(row.kind==='fps'){row.reported=reportedFps===undefined?'无远端状态回报':'被控端设置回报 '+reportedFps+' 帧/秒';}if(row.kind==='resolution'&&q.width&&q.height){row.reported=`远端报告${q.width}×${q.height}；解码${width}×${height}`;}
+      const q=c.reported;if(row.kind==='quality'&&q.quality!==undefined){row.reported=q.quality===6&&q.customBps?'电脑回报自定义上限 '+q.customBps/1000000+' Mbps':'远端报告quality='+q.quality;}if(row.kind==='fps'){row.reported=reportedFps===undefined?'无远端状态回报':'被控端设置回报 '+reportedFps+' 帧/秒';}if(row.kind==='resolution'&&q.width&&q.height){row.reported=`远端报告${q.width}×${q.height}；解码${width}×${height}`;}
     }
     this.show();
   }

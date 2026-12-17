@@ -42,7 +42,7 @@ interface Reply { assistFallback?:boolean; signal?:Status; actions?:Action[]; pe
 interface VideoState {ready?:boolean;codec?:number;running?:boolean;released?:boolean;rendered?:number;decoded?:number;submitted?:number;width?:number;height?:number;error?:number;phase?:string;failureStage?:string|null;systemCode?:number|null;failureKind?:string|null;firstAccessUnit?:boolean;firstSps?:boolean;firstPps?:boolean;firstIdr?:boolean;codecName?:string;hardware?:boolean;reusable?:boolean;}
 interface PortraitFrameStatus {screenId:number;width:number;height:number;seq:number;sent:boolean;ack:boolean|null;error:string|null;renderWidth?:number|null;renderHeight?:number|null;exactOutput?:boolean|null;withinBudget?:boolean|null;aspectCompatible?:boolean|null;}
 interface LegacyCaptureCounters {epoch:number;packets:number;padding:number;payloadBytes:number;completeAus:number;accepted:number;queueRejected:number;noPicture:number;profileRejected:number;timestampRejected:number;oversizeRejected:number;otherNalRejected:number;metadataRejected:number;reassemblyPli:number;}
-interface PeerReply {portMapping?:PortMappingStatus;portMappings?:PortMappingStatus[];stopped?:boolean;connectionInfo?:ConnectionInfo|null;rtpDiagnostics?:RtpDiagnostics;legacyCapture?:LegacyCaptureCounters|null;portraitSettings?:PortraitFrameStatus[];touchSupport?:number;touchQueryExhausted?:boolean;fileChannelOpen?:boolean;controlOpen?:boolean;echoReceived?:boolean;echoSent?:boolean;videoRequested?:boolean;mediaPackets?:number;accessUnits?:number;inputSent?:number;mediaError?:boolean; offer?:string; candidates?:Object[]; error?:string; iceState?:string;dtlsState?:string;connectionState?:string;answered?:boolean;closed?:boolean;weakReleased?:boolean;tracksObserved?:number;dataChannelsOpen?:number; }
+interface PeerReply {portMapping?:PortMappingStatus;portMappings?:PortMappingStatus[];stopped?:boolean;sent?:boolean;connectionInfo?:ConnectionInfo|null;rtpDiagnostics?:RtpDiagnostics;legacyCapture?:LegacyCaptureCounters|null;portraitSettings?:PortraitFrameStatus[];touchSupport?:number;touchQueryExhausted?:boolean;fileChannelOpen?:boolean;controlOpen?:boolean;echoReceived?:boolean;echoSent?:boolean;videoRequested?:boolean;mediaPackets?:number;accessUnits?:number;inputSent?:number;mediaError?:boolean; offer?:string; candidates?:Object[]; error?:string; iceState?:string;dtlsState?:string;connectionState?:string;answered?:boolean;closed?:boolean;weakReleased?:boolean;tracksObserved?:number;dataChannelsOpen?:number; }
 interface EmptyIceConfig {iceServers:string[];}
 interface FileDiagnostic {state?:string;error?:string;sentMessages?:number;correlatedAcks?:number;entries?:Object[];}
 interface Candidate { candidate:string;sdpMid:string;sdpMLineIndex:number; }
@@ -82,14 +82,43 @@ class SessionClient {
   }
   legacyRetryAvailable:boolean=false;private primaryAttached:boolean=true;private multiRequested:boolean=false;private multiLogAt:number=0;private multiOpening:boolean=false;private primaryEverFrame:boolean=false;private legacyEverFrame:boolean=false;private preparedGeneration:number=0;private primarySlot:number=0;private transferredSlot:number=-1;private transferredScreen:number=-1;private primaryScreen:number=-1;private primaryClaiming:boolean=false;
   enableMultiVideo(value:boolean):void {if(!this.busy&&!this.closing&&!this.detailOwner){this.multiRequested=value;}}
+  private privacySwitchUntil:number=0;
+  private privacySwitchScreen:number=-1;
+  private privacySwitchMode:number=0;
+  private privacySwitchInventory:number[]=[];
+  private privacyReplacement(state:MultiSnapshot):number {
+    if(this.privacySwitchUntil<=Date.now()||this.primaryScreen!==this.privacySwitchScreen||
+      !this.primaryAttached||this.multiOpening||this.primaryClaiming||!this.surface||this.closing||
+      !state.inventoryReceived||center.view.privacyCurrent!==this.privacySwitchMode){return -1;}
+    const old=state.streams.find((s)=>s.screenId===this.primaryScreen);
+    if(!old?.open||old.error!=='screen_removed'||state.screens.some((s)=>s.id===this.primaryScreen)){return -1;}
+    const added=state.screens.filter((s)=>!this.privacySwitchInventory.includes(s.id));
+    if(added.length!==1){return -1;}
+    const id=added[0].id;
+    if(id!==state.currentReported||(state.captureReported!=null&&state.captureReported!==id)||
+      this.detachedScreens.has(id)||state.streams.some((s)=>s.screenId===id)){return -1;}
+    return id;
+  }
+  /** Re-request the desktop video track after the host switches its capture source (e.g. privacy screen off). */
+  async requestVideoTrack():Promise<boolean>{
+    if(!this.busy||this.closing||!this.peer||this.filesOnly||this.catalogOnly||this.lockOnly||this.terminalOnly){return false;}
+    try{const r=await this.peerCommand({op:'peer_video_request'});return !!r.sent&&!r.error;}catch(_){return false;}
+  }
   get multiMode():boolean{return this.multi!==undefined;}
   get primaryScreenId():number{return this.primaryScreen;}
   get primarySlotId():number{return this.primarySlot;}
   detachedReleased(screenId:number):void{this.detachedScreens.delete(screenId);if(this.primaryScreen<0){this.primaryAttached=false;}if(this.transferredScreen===screenId){this.transferredScreen=-1;this.transferredSlot=-1;}}
   get primarySurfaceAvailable():boolean{return !!this.surface;}
   private async pollMulti():Promise<void>{
-    const multi=this.multi;if(!multi){return;}await multi.poll();const state=multi.snapshot();
+    const multi=this.multi;if(!multi){return;}await multi.poll();if(this.multi!==multi||this.closing){return;}const state=multi.snapshot();
     if(state.error){this.lastFailure=state.error;this.legacyRetryAvailable=true;return;}
+    const replacement=this.privacyReplacement(state);
+    if(replacement>=0){
+      this.privacySwitchUntil=0;
+      hilog.info(0x0303,'UUS5','privacy_display_change old=%{public}d new=%{public}d',this.primaryScreen,replacement);
+      await this.switchMultiPrimary(replacement);
+      return;
+    }
     if(this.primaryAttached&&this.primaryScreen<0&&state.rendererLimit>0&&state.inventoryReceived&&state.screens.length&&!this.multiOpening&&this.surface){
       if(this.primarySlot<0){this.primarySlot=this.freeRendererSlot();}
       const candidates=state.screens.filter((screen)=>!this.detachedScreens.has(screen.id));const reported=state.currentReported??state.captureReported;const primary=candidates.find((screen)=>screen.id===reported)||candidates.find((screen)=>screen.primary)||candidates[0];
@@ -370,9 +399,22 @@ class SessionClient {
     let reply:string='{"error":"session_changed"}';
     this.chain=this.chain.then(async()=>{
       if(run!==this.epoch||!this.busy||this.closing||!this.detailSettingAllowed(request)||(["lock_now","reboot","shutdown","privacy"].includes(request.kind)&&(!this.foreground||!this.windowActive))){return;}
+      const privacy=request.kind==='privacy';
+      const before=privacy?this.multi?.snapshot():undefined;
+      const previousScreen=this.primaryScreen;
+      const previousMode=center.view.privacyCurrent;
+      if(privacy){this.privacySwitchUntil=0;}
       reply=await invoke(JSON.stringify({op:"peer_setting",event:request}));
       if(run!==this.epoch||this.closing){reply='{"error":"session_changed"}';return;}
       const p=JSON.parse(reply) as SettingReply;
+      if(before?.inventoryReceived&&p.sent&&!p.error&&p.remoteAck!==false&&typeof request.value==='number'&&
+        (request.value===3||previousMode===3)&&previousScreen>=0&&previousScreen===this.primaryScreen&&
+        before.screens.some((s)=>s.id===previousScreen)){
+        this.privacySwitchInventory=before.screens.map((s)=>s.id);
+        this.privacySwitchScreen=previousScreen;
+        this.privacySwitchMode=request.value;
+        this.privacySwitchUntil=Date.now()+10000;
+      }
       if(p.cursorCaptureWire!==undefined){
         hilog.info(0x0303,'UUCursor','stage=setting run=%{public}d kind=%{public}s seq=%{public}d flag=%{public}d sent=%{public}d',
           run,request.kind,p.seq??0,p.cursorCaptureWire,p.sent?1:0);
@@ -1011,10 +1053,11 @@ class SessionClient {
     this.lastConnectionSummary=`stage=${this.connectionPhase} peer=${this.peer} answer=${this.answered} control=${this.controlOpen} localCandidates=${this.localCandidates} remoteCandidates=${this.remoteCandidates}`;
     try{
       if(!portMapping){try{audioStop();}catch(_){}}
+      this.privacySwitchUntil=0;this.privacySwitchInventory=[];
       this.watch=false;this.inputPaused=false;this.displayBlocked=false;this.displayEpoch=0;this.displayText='';this.metricsAt=0;this.pendingViewerFps=0;center.reset();
       this.resetInputObservers();this.epoch++;this.inputGeneration++;this.pendingPointer=undefined;this.inputQueueMs=undefined;this.coalescedPointer=0;this.selected='';
       if(this.peer&&!portMapping){try{const released=await this.peerCommand({op:'peer_release_all'});hilog.info(0x0303,'UUS5','input_release_before_signal=%{public}s',JSON.stringify(released));}catch(_){}}
-      if(this.peer&&!portMapping&&!this.filesOnly&&!this.catalogOnly&&!this.terminalOnly){try{const restored=await this.peerCommand({op:'peer_restore_privacy'});hilog.info(0x0303,'UUS5','privacy_restore_on_cancel=%{public}s',JSON.stringify(restored));}catch(_){}}
+      // Disconnect ends the session. Only an explicit user action changes the privacy preference.
       if(this.peer&&!portMapping){try{const ended=await this.peerCommand({op:'peer_end_media'});hilog.info(0x0303,'UUS5','media_end=%{public}s',JSON.stringify(ended));}catch(_){}}
       try{
         if(this.peer&&account&&/^[a-f0-9]{64}$/.test(target)){

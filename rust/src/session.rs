@@ -82,8 +82,10 @@ fn is_harmony_os(os:&str)->bool {
     os == "harmonyos" || os.starts_with("harmonyos ") || os.starts_with("harmonyos-") || os.starts_with("openharmony")
 }
 fn windows_cursor_capture(dev:&Value,client_type:u32,requested:&Value)->(Option<bool>, &'static str){
-    if client_type!=3 || dev["platform"]!=1 { return (None,"unsupported_platform"); }
-    let enabled=requested==true;
+    if !matches!(client_type,2|3) || dev["platform"]!=1 { return (None,"unsupported_platform"); }
+    // Mobile switches between touch and a local pointer during the same session.
+    // Never bake a second pointer into the Windows video when reconfiguring it.
+    let enabled=client_type==3 && requested==true;
     // Owned PC entries may omit their OS while still accepting desktop capture settings.
     let Some(os)=dev["os"].as_str().map(str::trim).filter(|value|!value.is_empty()) else {
         return (Some(enabled),"os_missing");
@@ -575,7 +577,9 @@ pub fn cleanup(){
     assert_eq!(windows_cursor_capture(&windows,3,&Value::Null),(Some(false),"windows"));
     assert_eq!(windows_cursor_capture(&windows,3,&json!(true)),(Some(true),"windows"));
     assert_eq!(windows_cursor_capture(&windows,3,&json!("true")),(Some(false),"windows"));
-    assert_eq!(windows_cursor_capture(&windows,2,&json!(true)),(None,"unsupported_platform"));
+    assert_eq!(windows_cursor_capture(&windows,2,&json!(true)),(Some(false),"windows"));
+    assert_eq!(windows_cursor_capture(&windows,2,&Value::Null),(Some(false),"windows"));
+    assert_eq!(windows_cursor_capture(&json!({"platform":1}),2,&Value::Null),(Some(false),"os_missing"));
     for device in [
         json!({"platform":1}),
         json!({"platform":1,"os":"   "}),

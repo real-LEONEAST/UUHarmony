@@ -60,8 +60,10 @@ fn refresh_stream_fps(p:&Peer) {
  if fps>0{center.set_decoder_fps(fps);}
  center.set_observed_size(observed.then_some((width,height)));
 }
-fn display_sample(p: &Peer) -> Value {
-    let mut a = p.state.advanced.lock().unwrap();
+ fn display_sample(p: &Peer) -> Value {
+     let privacy=p.state.center.lock().unwrap().privacy_current;
+     let mut a = p.state.advanced.lock().unwrap();
+     if let Some(next)=a.follow_privacy(privacy){unsafe{s5_video_begin_epoch(next)}}
     let epoch = a.epoch();
     let (w, h) = a.target_size().unwrap_or((0, 0));
     let observed = unsafe { s5_video_observed(epoch, 0, 0) };
@@ -573,9 +575,15 @@ async fn setting(p:&mut Peer,e:&Value)->Value{
   })
  }else{None};
  if resolution{p.manual_scale_screens.select(request["screenId"].as_u64().unwrap() as u32);p.portrait_attempts.remove(&(request["screenId"].as_u64().unwrap() as u32));let(_,_) = release_all(p).await;if p.input.held_count()>0||p.touch_active{return error("input_release_incomplete")};let mut a=p.state.advanced.lock().unwrap();a.begin_stream_scale(request["screenId"].as_u64().unwrap(),request["width"].as_u64().unwrap(),request["height"].as_u64().unwrap());a.set_stream_scale_seq(seq);unsafe{s5_video_begin_epoch(a.epoch())};}
+ let watch_display=privacy&&!p.multi_video&&!p.terminal_only;
+ if watch_display{
+  let previous=p.state.center.lock().unwrap().privacy_current;
+  p.state.advanced.lock().unwrap().watch_privacy(request["value"].as_u64().unwrap_or(0),previous);
+ }
  for bytes in packets{let payload=bytes::Bytes::from(bytes);let stream=matches!(e["kind"].as_str(),Some("resolution"|"quality"|"fps"|"privacy"));let ok=if stream{matches!(tokio::time::timeout(Duration::from_secs(2),p.channels[1].send_text_bytes(&payload)).await,Ok(Ok(_)))}else{matches!(tokio::time::timeout(Duration::from_secs(2),p.channels[0].send(&payload)).await,Ok(Ok(_)))};if !ok{break;}sent+=1;p.state.center.lock().unwrap().sent(seq,sent);
   if privacy&&request["value"]==2&&sent==1&&total==2{let until=Instant::now()+Duration::from_secs(3);loop{match p.state.center.lock().unwrap().screensaver_response(seq){Some(true)=>break,Some(false)=>{saver_failed=true;break},None=>{}}if Instant::now()>=until{saver_failed=true;break;}tokio::time::sleep(Duration::from_millis(20)).await;}if saver_failed{break;}}
  }
+ if watch_display&&sent!=total{p.state.advanced.lock().unwrap().watch_privacy(0,None);}
  if resolution{p.state.advanced.lock().unwrap().mark_sent(sent==total);}
  if sent==total&&matches!(e["kind"].as_str(),Some("auto_lock"|"privacy")){let _=query_security(p).await;}
  let mut out=json!({"seq":seq,"localApplied":true,"sentMessages":sent,"totalMessages":total,"sent":sent==total,"remoteAck":null});
@@ -827,7 +835,6 @@ fn call_inner(v:Value, port_mapping:Option<BoundMapping>)->Value{
  Some("peer_touch")=>{if w.peer.as_ref().is_some_and(|p|p.multi_video){return error("multi_touch_not_supported")}let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};match rt.block_on(touch_input(p,&v["event"])) {Ok(())=>json!({"sent":true}),Err(e)=>error(e)}},
  Some("peer_release_all")=>{let Worker{rt,peer}=&mut *w;if let Some(p)=peer.as_mut(){if p.multi_video{p.state.multi.lock().unwrap().invalidate_owner();}let (attempted,sent)=rt.block_on(release_all(p));if p.multi_video&&p.input.held_count()==0&&!p.touch_active{p.state.multi.lock().unwrap().revoke();}release_reply(p,attempted,sent)}else{json!({"inputReleaseAttempted":0,"inputReleaseSent":0,"inputUnreleased":0,"pressedMouse":0,"pressedKeys":0})}},
  Some("peer_setting")=>{if w.peer.as_ref().is_some_and(|p|p.multi_video)&&matches!(v["event"]["kind"].as_str(),Some("quality"|"fps"|"resolution")){return error("multi_stream_setting_not_supported")}let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};rt.block_on(setting(p,&v["event"]))},
- Some("peer_restore_privacy")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};let owned=p.state.center.lock().unwrap().privacy_owned;if owned{rt.block_on(setting(p,&json!({"kind":"privacy","value":1,"confirmed":true})))}else{json!({"required":false})}},
  Some("peer_terminal")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};
   if matches!(v["event"]["action"].as_str(),Some("privacy_enable"|"privacy_status"|"privacy_restore")){return error("terminal_privacy_not_used")}
   if p.channels[4].ready_state()!=RTCDataChannelState::Open||!p.state.echo.load(Ordering::Acquire){return error("terminal_channel_not_ready")}
@@ -838,8 +845,17 @@ fn call_inner(v:Value, port_mapping:Option<BoundMapping>)->Value{
   let sent=if let Some(packet)=packet{matches!(rt.block_on(async{tokio::time::timeout(Duration::from_secs(2),p.channels[4].send(&bytes::Bytes::from(packet))).await}),Ok(Ok(_)))}else{true};
   if !sent{p.state.terminal.lock().unwrap().send_failed(v["event"]["action"].as_str().unwrap_or(""),v["event"]["session"].as_u64().and_then(|n|u32::try_from(n).ok()));}let mut out=p.state.terminal.lock().unwrap().snapshot();out["sent"]=json!(sent);out},
  Some("peer_metrics")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_ref()else{return error("no_active_peer")};rt.block_on(metrics(p))},
- Some("peer_end_media")=>{if w.peer.as_ref().is_some_and(|p|p.terminal_only){let Worker{rt,peer}=&mut *w;return json!({"terminalOnly":true,"privacyChanged":false})}if w.peer.as_ref().is_some_and(|p|p.files_only||p.catalog_only||p.lock_only||p.terminal_only){return json!({"sent":false,"reason":"files_only"})}let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return json!({"sent":false,"reason":"no_active_peer"})};if !p.state.center.lock().unwrap().begin_end_media(){return json!({"sent":false,"alreadyEnded":true,"remoteAck":null,"operation":"prepare_disconnect"})}let terminal_close=p.state.terminal.lock().unwrap().prepare(&json!({"action":"detach_selected"})).ok().flatten();if let Some(packet)=terminal_close{let _=rt.block_on(async{tokio::time::timeout(Duration::from_millis(300),p.channels[4].send(&bytes::Bytes::from(packet))).await});}let privacy_owned=p.state.center.lock().unwrap().privacy_owned;let privacy_restore=if privacy_owned{rt.block_on(setting(p,&json!({"kind":"privacy","value":1,"confirmed":true})))}else{json!({"required":false})};// Pinned viewer rtc::Session::close ends the transport, without an extra quit_capture.
- json!({"sent":false,"prepared":true,"remoteAck":null,"operation":"prepare_disconnect","privacyRestore":privacy_restore})},
+ Some("peer_end_media")=>{
+   if w.peer.as_ref().is_some_and(|p|p.terminal_only){return json!({"terminalOnly":true,"privacyChanged":false})}
+   if w.peer.as_ref().is_some_and(|p|p.files_only||p.catalog_only||p.lock_only){return json!({"sent":false,"reason":"files_only"})}
+   let Worker{rt,peer}=&mut *w;
+   let Some(p)=peer.as_mut()else{return json!({"sent":false,"reason":"no_active_peer"})};
+   if !p.state.center.lock().unwrap().begin_end_media(){return json!({"sent":false,"alreadyEnded":true,"remoteAck":null,"operation":"prepare_disconnect"})}
+   let terminal_close=p.state.terminal.lock().unwrap().prepare(&json!({"action":"detach_selected"})).ok().flatten();
+   if let Some(packet)=terminal_close{let _=rt.block_on(async{tokio::time::timeout(Duration::from_millis(300),p.channels[4].send(&bytes::Bytes::from(packet))).await});}
+   // Leave session cleanup to the host. Mode 1 is an explicit opt-out, not a disconnect command.
+   json!({"sent":false,"prepared":true,"remoteAck":null,"operation":"prepare_disconnect","privacyChanged":false})},
+ Some("peer_video_request")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};if p.channels[0].ready_state()!=RTCDataChannelState::Open{return json!({"sent":false,"reason":"control_channel_closed"})}let sent=rt.block_on(async{tokio::time::timeout(Duration::from_secs(2),p.channels[0].send(&bytes::Bytes::from(crate::wire::request_video_track()))).await});match sent{Ok(Ok(_))=>{p.state.video_requested.store(true,Ordering::Release);json!({"sent":true})}Ok(Err(_))=>json!({"sent":false,"reason":"send_failed"}),Err(_)=>json!({"sent":false,"reason":"send_timeout"})}},
  Some("peer_microphone")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};rt.block_on(microphone(p,&v["event"]))},
  Some("peer_advanced")=>{if w.peer.as_ref().is_some_and(|p|p.multi_video){return error("multi_advanced_not_supported")}let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};display_sample(p);rt.block_on(advanced(p,&v["event"]))},
   Some("peer_clipboard")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};let prepared=p.state.clipboard.lock().unwrap().command(&v["event"]);let(mut out,messages)=match prepared{Ok(r)=>r,Err(e)=>return error(e)};let total=messages.len();let mut sent=0;
