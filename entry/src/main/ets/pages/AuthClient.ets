@@ -1,3 +1,4 @@
+import { PrivacyData, saverImage } from './PrivacyPresets';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -10,6 +11,7 @@ import { LocalDeviceProfile } from './LocalDeviceProfile';
 import { validatedLocalName } from './LocalNameModel';
 import { ClientVersionOverride, emptyClientVersionOverride, loadClientVersionOverride } from './ClientVersionOverride';
 import { diag } from './ConnectionDiagnostics';
+interface SaverReply { code:number; data?:PrivacyData; }
 export interface AuthView { registeredIdentity?:boolean; manualNameStatus?:string; deviceRemovalStatus?:string; nameSyncStatus?:string; deviceMigration?:string; migrationDiagnostic?:string; migrationValidation?:string; migrationReadback?:number; migrationHttp?:number; migrationApi?:number; wallpaperAccountKey?:string; accountIdentity?:string; state: string; clientVersionStatus?:string; message: string; loggedIn: boolean; accountLabel: string; qr: string; devices: DeviceRow[]; devicesUpdatedAtMs: number; devicesRefreshFailed: boolean; devicesIncomplete: number; refreshes: number; httpStatus: number; apiCode: number; pending: boolean; suspended: boolean; canResume: boolean; qrExpiresAtMs: number; qrPersistence: string; qrExportAllowed: boolean; smsSupported: boolean; authMode: string; smsState: string; smsMessage: string; smsRetryAfterSec: number; smsCodeExpiresInSec: number; smsMaskedPhone: string; sameDeviceDeepLinkSupported: boolean; }
 interface WireRequest { id: number; kind: string; url: string; method: string; headers: Record<string, string>; body: string; timeoutMs: number; }
 interface Envelope { view: AuthView; request: WireRequest | null; qrExport?: string; }
@@ -135,6 +137,19 @@ export class AuthClient {
     this.slotChanged(this.slot);
   }
   // Async NAPI workers can run on different threads: serialize auth commands before enqueue.
+  async hostSaverImage(owner:string):Promise<string> {
+    const request=(await this.command({op:'host_saver_detail',owner:owner})).request;
+    if(!request){return '';}
+    const task=http.createHttp();
+    try {
+      const reply=await task.request(request.url,{method:http.RequestMethod.GET,header:request.headers,
+        connectTimeout:4000,readTimeout:5000,expectDataType:http.HttpDataType.STRING,usingCache:false});
+      if(reply.responseCode!==200||typeof reply.result!=='string'||reply.result.length>1048576){return '';}
+      const result=JSON.parse(reply.result) as SaverReply;
+      return result.code===0 && result.data ? saverImage(result.data) : '';
+    } finally {task.destroy();request.headers={};}
+  }
+
   private command(c: Command): Promise<Envelope> {
     const result = this.serial.then(async ():Promise<Envelope> => {
       const envelope=JSON.parse(await invoke(JSON.stringify(c),this.expectRegisteredIdentity,this.slot)) as Envelope;

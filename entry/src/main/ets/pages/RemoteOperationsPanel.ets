@@ -138,6 +138,7 @@ export struct RemoteOperationsPanel {
   private securityChanged():void{if(!this.securityReady){this.unlockPassword='';this.unlockEditing=false;}}
 
   @Prop actualVideo:string='实际收到尺寸未知 · 渲染帧率未知';
+  @Prop harmonyDesktop:boolean=false;
   @Prop privacySupport:number=0;
   @Prop privacyOwned:boolean=false;
   @Prop privacyCurrent:number=0;
@@ -275,7 +276,7 @@ export struct RemoteOperationsPanel {
   private title():string {
     if(this.route==='bitrate'){return '自定义码率';}
     if(this.route==='key_mapping'){return '按键映射';}
-    return this.route==='port_mapping'?'端口映射':this.route==='privacy'?'防窥模式与壁纸':this.route==='display'?'显示':this.route==='security'?'安全':this.route==='external'?'外设':this.route==='more'?'更多':this.route==='shortcuts'?'系统快捷操作':this.route==='power'?'设备控制':this.route==='hardware'?'外接键盘':this.route==='mouse'?'鼠标':this.route==='net'?'网络状态':'操作';
+    return this.route==='port_mapping'?'端口映射':this.route==='privacy'?(this.harmonyDesktop?'隐私屏保':'防窥模式与壁纸'):this.route==='display'?'显示':this.route==='security'?'安全':this.route==='external'?'外设':this.route==='more'?'更多':this.route==='shortcuts'?'系统快捷操作':this.route==='power'?'设备控制':this.route==='hardware'?'外接键盘':this.route==='mouse'?'鼠标':this.route==='net'?'网络状态':'操作';
   }
   private inputControlsAllowed(): boolean {
     return canChangePanelInput(this.ready && this.inputReady, this.watch, this.viewOnly);
@@ -327,7 +328,7 @@ export struct RemoteOperationsPanel {
   @Builder
   action(title:string,description:string,key:string,available:boolean,callback:()=>void){
     Button({type:ButtonType.Normal}){
-      Row({space:10}){Column({space:4}){Text(key==='windowsUnlockEnroll'?(this.unlockReenrollmentRequired?'为当前电脑重新设置密码':this.unlockEnrolled?'更新 Windows 账户密码':'设置 Windows 账户密码'):key==='viewportToggle'?(this.viewOnly?'结束本地缩放':'本地缩放'):key==='windowsUnlockToggle'?(this.unlockTogglePending?'正在更新…':this.unlockEnabled?'关闭自动解锁':'开启自动解锁'):key==='microphoneToggle'?(this.micActive?'关闭麦克风回传':'开启麦克风回传'):title).fontSize(15).fontColor(UiColor.text).width('100%');if(key==='windowsUnlockToggle'||key==='autoLockToggle'||key==='hostMuteToggle'||key==='openHardware'||key==='microphoneToggle'||key==='securityPrivacy'||key==='openPrivacy'||key==='saveDesktopThumbnail'||key==='privacyWallpaperRefresh'||description.length>0){Text(key==='windowsUnlockToggle'?(this.unlockTogglePending?'正在保存设置':this.unlockToggleFailure?(this.unlockToggleFailure==='enable'?'开启':'关闭')+'未完成，当前为'+(this.unlockEnabled?'开启':'关闭'):this.unlockEnabled?'已开启':'已关闭'):key==='autoLockToggle'?this.autoLockText:key==='hostMuteToggle'?(this.hostMuted?'本地选择：开启':'本地选择：关闭'):key==='openHardware'?(this.externalKeyboard?'直控已开启':'直控已关闭'):key==='microphoneToggle'?this.micText:key==='securityPrivacy'?this.privacyText:key==='saveDesktopThumbnail'?this.thumbnailHint:key==='privacyWallpaperRefresh'?(this.privacyLoading?'正在读取…':'读取 UU 保存的预设和自定义壁纸'):key==='openPrivacy'?(this.privacyCurrent===1?'已关闭':this.privacyCurrent===2?'隐私壁纸':this.privacyCurrent===3?'关闭物理屏幕':'等待电脑状态'):description).fontSize(12).fontColor(UiColor.secondary).width('100%')}}.layoutWeight(1);
+      Row({space:10}){Column({space:4}){Text(key==='windowsUnlockEnroll'?(this.unlockReenrollmentRequired?'为当前电脑重新设置密码':this.unlockEnrolled?'更新 Windows 账户密码':'设置 Windows 账户密码'):key==='viewportToggle'?(this.viewOnly?'结束本地缩放':'本地缩放'):key==='windowsUnlockToggle'?(this.unlockTogglePending?'正在更新…':this.unlockEnabled?'关闭自动解锁':'开启自动解锁'):key==='microphoneToggle'?(this.micActive?'关闭麦克风回传':'开启麦克风回传'):title).fontSize(15).fontColor(UiColor.text).width('100%');if(key==='windowsUnlockToggle'||key==='autoLockToggle'||key==='hostMuteToggle'||key==='openHardware'||key==='microphoneToggle'||key==='securityPrivacy'||key==='openPrivacy'||key==='saveDesktopThumbnail'||key==='privacyWallpaperRefresh'||description.length>0){Text(key==='windowsUnlockToggle'?(this.unlockTogglePending?'正在保存设置':this.unlockToggleFailure?(this.unlockToggleFailure==='enable'?'开启':'关闭')+'未完成，当前为'+(this.unlockEnabled?'开启':'关闭'):this.unlockEnabled?'已开启':'已关闭'):key==='autoLockToggle'?this.autoLockText:key==='hostMuteToggle'?(this.hostMuted?'本地选择：开启':'本地选择：关闭'):key==='openHardware'?(this.externalKeyboard?'直控已开启':'直控已关闭'):key==='microphoneToggle'?this.micText:key==='securityPrivacy'?this.privacyText:key==='saveDesktopThumbnail'?this.thumbnailHint:key==='privacyWallpaperRefresh'?(this.privacyLoading?'正在读取…':(this.harmonyDesktop?'读取 UU 的 15 款隐私屏保':'读取 UU 保存的预设和自定义壁纸')):key==='openPrivacy'?(this.privacyCurrent===1?'已关闭':this.privacyCurrent===2?(this.harmonyDesktop?'隐私屏保':'隐私壁纸'):this.privacyCurrent===3?(this.harmonyDesktop?'隐私屏保':'关闭物理屏幕'):'等待电脑状态'):description).fontSize(12).fontColor(UiColor.secondary).width('100%')}}.layoutWeight(1);
         if (key.startsWith('orientation') || key.startsWith('privacyWallpaper_')) {
           SelectionIndicator({ selected: this.actionSelected(key) })
         } else {
@@ -586,8 +587,8 @@ export struct RemoteOperationsPanel {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
           Text('防窥模式').fontSize(15).fontColor(UiColor.text).layoutWeight(1)
-          Text(this.privacyCurrent === 1 ? '已关闭' : this.privacyCurrent === 2 ? '隐私壁纸' :
-            this.privacyCurrent === 3 ? '关闭物理显示器' : '等待电脑状态').fontSize(13).fontColor(UiColor.secondary)
+          Text(this.privacyCurrent === 1 ? '已关闭' : this.privacyCurrent === 2 ? (this.harmonyDesktop?'隐私屏保':'隐私壁纸') :
+            this.privacyCurrent === 3 ? (this.harmonyDesktop ? '隐私屏保' : '关闭物理显示器') : '等待电脑状态').fontSize(13).fontColor(UiColor.secondary)
           SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([UiColor.secondary])
         }.width('100%')
       }.id('securityPrivacy').width('100%').height('auto').constraintSize({ minHeight: 48 }).padding(12)
@@ -619,19 +620,23 @@ export struct RemoteOperationsPanel {
       Text(this.privacyText).id('privacyCurrentState').fontSize(12).fontColor(UiColor.secondary).width('100%')
       this.section('防窥模式')
       this.privacyChoice('关闭防窥','恢复电脑屏幕正常显示','privacyOff',1)
-      this.privacyChoice('开启隐私壁纸','电脑物理屏幕显示隐私壁纸','privacyPicture',2)
-      this.privacyChoice('关闭物理屏幕','远程画面继续显示','privacyScreenOff',3)
-      if (this.privacyCurrent === 2) {
-        this.section('电脑的隐私壁纸')
+      if (this.harmonyDesktop) {
+        this.privacyChoice('开启隐私屏保','默认纯黑，断开后撤下，下次连接自动开启','privacyPicture',2)
+      } else {
+        this.privacyChoice('开启隐私壁纸','电脑物理屏幕显示隐私壁纸','privacyPicture',2)
+        this.privacyChoice('关闭物理屏幕','远程画面继续显示','privacyScreenOff',3)
+      }
+      if (this.harmonyDesktop || this.privacyCurrent === 2) {
+        this.section(this.harmonyDesktop?'隐私屏保预设':'电脑的隐私壁纸')
         Text(this.privacyWallpaperHint).fontSize(12).fontColor(UiColor.secondary).width('100%')
           .onAppear(() => { this.loadPrivacyWallpapers(); })
         ForEach(this.privacyChoices,(item:PrivacyChoice)=>{
           Column({space:8}){
             if(item.url.length){Image(item.url).width('100%').height(120).objectFit(ImageFit.Cover).borderRadius(12)}
-            this.action(item.title,'保存此壁纸后，可确认开启防窥','privacyWallpaper_'+item.key,this.securityReady&&!this.privacyLoading&&this.privacySupport>0,()=>this.usePrivacyWallpaper(item))
+            this.action(item.title,this.harmonyDesktop?'保存此预设后可开启隐私屏保':'保存此壁纸后，可确认开启防窥','privacyWallpaper_'+item.key,this.securityReady&&!this.privacyLoading&&this.privacySupport>0,()=>this.usePrivacyWallpaper(item))
           }.width('100%')
         },(item:PrivacyChoice)=>item.key)
-        this.action('刷新壁纸列表',this.privacyLoading?'正在读取…':'读取 UU 保存的预设和自定义壁纸','privacyWallpaperRefresh',this.securityReady&&!this.privacyLoading,()=>this.loadPrivacyWallpapers())
+        this.action(this.harmonyDesktop?'刷新屏保列表':'刷新壁纸列表',this.privacyLoading?'正在读取…':(this.harmonyDesktop?'读取 UU 的 15 款隐私屏保':'读取 UU 保存的预设和自定义壁纸'),'privacyWallpaperRefresh',this.securityReady&&!this.privacyLoading,()=>this.loadPrivacyWallpapers())
       }
     }
     if(this.route==='external'){

@@ -5,6 +5,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
 import type { HostState } from 'libuuhost.so';
 import { client, AuthClient, AuthView } from '../pages/AuthClient';
+import { pcPrivacy } from './PcPrivacy';
 import { accountMeta } from '../pages/AccountMeta';
 import { session } from '../pages/SessionClient';
 import { pcPlatform,hostBusy,canShare,captureEnded,ShareQuality,shareQualityLabel } from './PcHostModel';
@@ -12,6 +13,9 @@ import { pcPlatform,hostBusy,canShare,captureEnded,ShareQuality,shareQualityLabe
 export interface HostNative {
   initialize:(path:string,width:number,height:number,language:string)=>number;
   adoptLegacyAccount:()=>number;bindSharedAccount:(slot:number)=>number;clearSharedAccount:()=>number;
+  captureGeneration:()=>number;privacyTicket:()=>number;saverRevision:()=>number;
+  privacyResult:(ticket:number,mode:number)=>number;
+  privacyWindow:(mask:number,session:number)=>number;
   getState:()=>HostState;startCapture:(width:number,height:number,id:number,sound?:boolean,primary?:boolean)=>number;
   startHost:()=>number;stopAsync:()=>Promise<number>;requestInput:()=>number;
   configureDisplay:(width:number,height:number,id:number,quality?:number)=>number;stopCaptureAsync:()=>Promise<number>;
@@ -148,6 +152,7 @@ class PcHostService {
     return this.starting||this.cleanupPending||!!this.captureStopWork||(this.busy&&!this.waitingForConnection);
   }
   get busy():boolean{return hostBusy(this.view.phase)||(this.view.keepPrimary===true&&this.captureRequested);}
+
   get blocksOutgoing():boolean{return hostBusy(this.view.phase);}
   observe(fn:(value:ShareView)=>void):()=>void {const id=++this.sequence;this.observers.set(id,fn);fn(this.view);return ()=>{this.observers.delete(id);};}
   private publish():void {
@@ -176,6 +181,7 @@ class PcHostService {
       if(module.adoptLegacyAccount()<0){throw new Error('account_migration');}
       this.native=module;
       this.store=preferences.getPreferencesSync(context,{name:'uu.pc.host'});
+      pcPrivacy.attach(context,module,this.store,(owner:string)=>this.hostClient.hostSaverImage(owner));
       const stored=this.store.getSync('shareQuality',-1);
       const legacyQuality=this.store.getSync('smooth',false)===true?ShareQuality.Smooth:ShareQuality.Original;
       const quality=typeof stored==='number'?stored:-1;
@@ -236,8 +242,10 @@ class PcHostService {
       }else{this.view.message='正在控制其他电脑，暂不接受屏幕共享请求';}
     }
     if(this.view.phase==='sharing'&&state.captureState===0){
+      pcPrivacy.sync(this.shareOwner,screen?.id??-1);
       this.sampleEncoderFps(state.frames);
     }else{
+      pcPrivacy.stop();
       this.resetEncoderSample();
     }
     this.updateQualityOutput();
@@ -352,6 +360,7 @@ class PcHostService {
   }
   private async fail(message:string):Promise<void> {if(!await this.stop()){return;}this.view.phase='error';this.view.message=message;this.publish();}
   async stop():Promise<boolean> {
+    pcPrivacy.stop();
     this.lifecycleEpoch++;
     const module=this.native;
     if(!module){return true;}

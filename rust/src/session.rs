@@ -83,6 +83,7 @@ fn is_harmony_os(os:&str)->bool {
 }
 fn windows_cursor_capture(dev:&Value,client_type:u32,requested:&Value)->(Option<bool>, &'static str){
     if !matches!(client_type,2|3) || dev["platform"]!=1 { return (None,"unsupported_platform"); }
+    if client_type==2 && harmony_host(dev) { return (Some(false),"harmony_mobile"); }
     // Mobile switches between touch and a local pointer during the same session.
     // Never bake a second pointer into the Windows video when reconfiguring it.
     let enabled=client_type==3 && requested==true;
@@ -579,6 +580,7 @@ pub fn cleanup(){
     assert_eq!(windows_cursor_capture(&windows,3,&json!("true")),(Some(false),"windows"));
     assert_eq!(windows_cursor_capture(&windows,2,&json!(true)),(Some(false),"windows"));
     assert_eq!(windows_cursor_capture(&windows,2,&Value::Null),(Some(false),"windows"));
+    assert_eq!(windows_cursor_capture(&json!({"platform":1,"os":"HarmonyOS 6"}),2,&json!(true)),(Some(false),"harmony_mobile"));
     assert_eq!(windows_cursor_capture(&json!({"platform":1}),2,&Value::Null),(Some(false),"os_missing"));
     for device in [
         json!({"platform":1}),

@@ -263,6 +263,9 @@ impl PeerActions {
         if self.started.swap(true, Ordering::Relaxed) { return; }
         let mut state = state().lock().unwrap();
         state.desktop_sessions += 1;
+        #[cfg(target_env = "ohos")]
+        crate::privacy_screen::ohos::connected();
+        #[cfg(not(target_env = "ohos"))]
         crate::privacy_screen::session_started();
         if state.desktop_sessions == 1 && state.settings.keep_mute {
             mute_for_session(&mut state);
@@ -276,6 +279,9 @@ impl PeerActions {
         if !self.started.swap(false, Ordering::Relaxed) { return; }
         let mut state = state().lock().unwrap();
         state.desktop_sessions = state.desktop_sessions.saturating_sub(1);
+        #[cfg(target_env = "ohos")]
+        crate::privacy_screen::ohos::disconnected();
+        #[cfg(not(target_env = "ohos"))]
         crate::privacy_screen::session_ended();
         if state.desktop_sessions > 0 { return; }
         crate::virtual_audio::disable();
@@ -292,7 +298,9 @@ impl PeerActions {
         let current = state().lock().unwrap().settings.clone();
         #[cfg(target_env = "ohos")]
         return payload_with_settings(desktop, crate::system_metrics::Permission::Reject,
-            crate::ohos::input_permission(), crate::file_trans::inbox::advertised_path(), &crate::system_metrics::Settings::default());
+            crate::ohos::input_permission(), crate::file_trans::inbox::advertised_path(), &crate::system_metrics::Settings {
+                private_screen: Some(crate::privacy_screen::current_type()), ..Default::default()
+            });
         payload_with_settings(desktop, desktop, desktop, &home, &crate::system_metrics::Settings {
             sound, keep_mute: current.keep_mute, mute_permanent: current.mute_permanent, auto_lock: current.auto_lock,
             private_screen: crate::privacy_screen::supported().then(crate::privacy_screen::current_type),

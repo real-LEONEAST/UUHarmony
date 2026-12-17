@@ -8,6 +8,8 @@ mod guard;
 mod kde;
 mod mode;
 mod protocol;
+#[cfg(target_env = "ohos")]
+pub(crate) mod ohos;
 mod record;
 mod tool;
 
@@ -22,9 +24,12 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static PICTURE: AtomicBool = AtomicBool::new(false);
 static POINTER: Mutex<Option<[f64; 4]>> = Mutex::new(None);
 
-pub fn supported() -> bool { backend::detect().is_some() }
+pub fn supported() -> bool { cfg!(target_env = "ohos") || backend::detect().is_some() }
 pub fn active() -> bool { ACTIVE.load(Ordering::Relaxed) }
 /// The viewer's privacy_type now in effect.
+#[cfg(target_env = "ohos")]
+pub fn current_type() -> u8 { ohos::current() }
+#[cfg(not(target_env = "ohos"))]
 pub fn current_type() -> u8 {
     if !active() { mode::TYPE_OFF } else if PICTURE.load(Ordering::Relaxed) { Mode::Picture.wire_type() } else { Mode::ScreenOff.wire_type() }
 }
@@ -105,6 +110,7 @@ pub struct Accepted { enable: bool, mode: Option<Mode> }
 /// RPC 7 answer, sent before the switch: the Mac viewer gives up on the RPC after a few seconds
 /// (error 9998 + n in its RPC failure handler) and a switch takes longer. A later failure is
 /// reported as ReportError -7, which the viewer handles by resetting its privacy menu.
+#[cfg(not(target_env = "ohos"))]
 pub fn rpc_accept(rpc: &[crate::protocol::WireField]) -> Option<(Vec<u8>, Option<Accepted>)> {
     let (header, request) = protocol::parse(rpc)?;
     if let Some(e) = refuse(request.enable, request.mode) {
@@ -117,6 +123,16 @@ pub fn rpc_accept(rpc: &[crate::protocol::WireField]) -> Option<(Vec<u8>, Option
 /// Mac 4.43.0 handleForReportError: -7 resets privacy to off; -9 reports an RDP session change,
 /// not privacy success. Success is carried by RpcResponse 3 and SystemMetrics.setting 7.
 pub const REPORT_ERROR: i32 = -7;
+
+#[cfg(target_env = "ohos")]
+pub async fn window_response(rpc: &[crate::protocol::WireField<'_>], desktop: bool) -> Option<Vec<u8>> {
+    let (header, request) = protocol::parse(rpc)?;
+    // A local picture does not switch off the physical display.
+    let error = if !desktop { 101 } else if !request.enable { ohos::request(1).await }
+        else if request.mode == Some(Mode::Picture) { ohos::request(2).await }
+        else { 102 };
+    Some(protocol::response_code(&header, &request, error, current_type()))
+}
 impl Accepted {
     pub fn apply(self) -> Result<(), String> {
         let result = set(self.enable, self.mode);

@@ -1,4 +1,5 @@
 #include <multimedia/player_framework/native_avcapability.h>
+#include <hilog/log.h>
 #include <napi/native_api.h>
 #include <multimodalinput/oh_input_manager.h>
 #include <cstdint>
@@ -13,6 +14,11 @@
 extern "C" {
 int uu_host_init(const char*, uint32_t, uint32_t, const char*);
 int uu_host_login();
+uint32_t uu_media_capture_generation();
+int uu_media_privacy_window(int32_t, uint32_t);
+uint32_t uu_saver_revision();
+uint32_t uu_privacy_ticket();
+int uu_privacy_result(uint32_t, int32_t);
 bool uu_unified_running();
 bool uu_host_logged_in();
 bool uu_host_online();
@@ -165,6 +171,29 @@ napi_value QueueCaptureStop(napi_env env, bool stop_host) {
 }
 napi_value StopAsync(napi_env env, napi_callback_info) { return QueueCaptureStop(env, true); }
 napi_value StopCaptureAsync(napi_env env, napi_callback_info) { return QueueCaptureStop(env, false); }
+napi_value SaverRevision(napi_env env, napi_callback_info) { return Integer(env, uu_saver_revision()); }
+napi_value PrivacyTicket(napi_env env, napi_callback_info) { return Integer(env, uu_privacy_ticket()); }
+napi_value CaptureGeneration(napi_env env, napi_callback_info) { return Integer(env, uu_media_capture_generation()); }
+napi_value PrivacyResult(napi_env env, napi_callback_info info) {
+  size_t count = 2;
+  napi_value args[2];
+  uint32_t ticket;
+  int32_t mode;
+  if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 2 ||
+      napi_get_value_uint32(env, args[0], &ticket) != napi_ok ||
+      napi_get_value_int32(env, args[1], &mode) != napi_ok) return Integer(env, -1);
+  return Integer(env, uu_privacy_result(ticket, mode));
+}
+napi_value PrivacyWindow(napi_env env, napi_callback_info info) {
+  size_t count = 2;
+  napi_value args[2];
+  int32_t mask;
+  uint32_t session;
+  if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 2 ||
+      napi_get_value_int32(env, args[0], &mask) != napi_ok ||
+      napi_get_value_uint32(env, args[1], &session) != napi_ok) return Integer(env, -1);
+  return Integer(env, uu_media_privacy_window(mask, session));
+}
 napi_value StartCapture(napi_env env, napi_callback_info info) {
   napi_value args[5]; size_t count = 5; napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
   int32_t width = 0, height = 0, display_id = 0;
@@ -178,9 +207,13 @@ napi_value StartCapture(napi_env env, napi_callback_info info) {
   const uint64_t size = uu_host_stream_size();
   const int stream_width = size ? static_cast<int>(size >> 32) : width;
   const int stream_height = size ? static_cast<int>(uint32_t(size)) : height;
-  const bool show_cursor = !primary && (uu_host_capture_requests() == 0 || uu_host_wants_embedded_cursor());
-  return Integer(env, uu_media_start_options_for_pc(stream_width, stream_height, sound,
-                                                    uu_host_capture_fps_limit(), show_cursor, primary, width, height));
+  const bool show_cursor = !primary && uu_host_capture_requests() > 0 && uu_host_wants_embedded_cursor();
+  const int result = uu_media_start_options_for_pc(stream_width, stream_height, sound,
+                                                   uu_host_capture_fps_limit(), show_cursor, primary, width, height);
+  OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "UUHarmony",
+               "Capture cursor embedded=%{public}d primary=%{public}d start=%{public}d",
+               int(show_cursor), int(primary), result);
+  return Integer(env, result);
 }
 void OnAuthorized(Input_InjectionStatus) {}
 napi_value RequestInput(napi_env env, napi_callback_info) {
@@ -358,6 +391,11 @@ napi_value Register(napi_env env, napi_value exports) {
     {"setShareQuality", nullptr, SetShareQuality, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"stopCapture", nullptr, StopCapture, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"stopCaptureAsync", nullptr, StopCaptureAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"captureGeneration", nullptr, CaptureGeneration, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"saverRevision", nullptr, SaverRevision, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"privacyTicket", nullptr, PrivacyTicket, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"privacyResult", nullptr, PrivacyResult, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"privacyWindow", nullptr, PrivacyWindow, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"startCapture", nullptr, StartCapture, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"stopAsync", nullptr, StopAsync, nullptr, nullptr, nullptr, napi_default, nullptr},

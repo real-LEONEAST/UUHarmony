@@ -24,5 +24,14 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/audio/S5Audio.cmake")
 s5_add_advanced_audio(s3c)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/pc_host/UnifiedHost.cmake")
+
+# 仅隐藏已确认由模块内部使用的静态库，避免影响后续新增库的导出。
+# 新增库若需跨库调用或通过 dlsym 查找符号，请保留其导出，或在桥接层提供入口。
+get_filename_component(S3C_ARCHIVE "${S3B_RUST}" NAME)
+get_filename_component(HOST_ARCHIVE "${UU_HOST_RUST}" NAME)
+set(COMMON_INTERNAL_ARCHIVES "libopus.a:libunwind.a")
+target_link_options(s3c PRIVATE "-Wl,--exclude-libs,${S3C_ARCHIVE}:libs5_audio_core.a:${COMMON_INTERNAL_ARCHIVES}" -Wl,--gc-sections)
+target_link_options(uuhost PRIVATE "-Wl,--exclude-libs,${HOST_ARCHIVE}:${COMMON_INTERNAL_ARCHIVES}" -Wl,--gc-sections)
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/files/Files.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/microphone/Microphone.cmake")

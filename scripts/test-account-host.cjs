@@ -12,10 +12,10 @@ const source = file => fs.readFileSync(path.join(__dirname,'../entry/src/main/et
 const tick = () => new Promise(resolve=>setImmediate(resolve));
 function setup(store=new Map(), extra={}) {
   const prefs={getSync:(k,f)=>store.has(k)?store.get(k):f,putSync:(k,v)=>store.set(k,v),flush:async()=>{}};
-  const code=['pages/AccountMeta.ets','pages/AuthClient.ets','pc/PcHostModel.ets','pc/PcHostService.ets']
+  const code=['pages/AccountMeta.ets','pages/AuthClient.ets','pc/PcHostModel.ets','pc/PcPrivacy.ets','pc/PcHostService.ets']
     .map(source).join('\n')+'\naccountMeta.attach({}); client.restoreSlots(accountMeta.slotCount()); ({client,accountMeta,pcHost,emptyView})';
   const api=vm.runInNewContext(stripTypeScriptTypes(code),{
-    deviceInfo:{deviceType:'2in1'},preferences:{getPreferencesSync:()=>prefs},ownsLegacyData:()=>false,
+    KeyCode:{},deviceInfo:{deviceType:'2in1'},preferences:{getPreferencesSync:()=>prefs},ownsLegacyData:()=>false,
     hilog:{info(){},warn(){}},session:{busy:false,isClosing:false},setTimeout,clearTimeout,...extra
   });
   const bound=[];

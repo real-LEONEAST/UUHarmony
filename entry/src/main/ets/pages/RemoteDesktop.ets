@@ -853,7 +853,8 @@ struct RemoteDesktop {
   private requestPrivacy(mode:number):void{
     if(!this.securityReady()||this.systemActionPending||this.exitPending||this.exitConfirming||(mode===3&&this.centerView.privacySupport!==2)||(mode===2&&this.centerView.privacySupport<1)){return;}
     const key=session.selected;const generation=session.generation;this.systemActionPending=true;this.safeReset();const cancel=()=>{this.systemActionPending=false;};
-    this.showDialog({title:mode===1?'关闭防窥？':mode===2?'开启隐私壁纸？':'关闭电脑物理屏幕？',message:this.desktopName+'\n'+(mode===1?'恢复电脑屏幕正常显示。':mode===2?'远程画面继续显示，电脑本地屏幕将显示所选隐私壁纸。':'电脑本地屏幕将关闭，断开后由被控端负责恢复。若远程画面中断，请改选“隐私壁纸”。'),cancel:cancel,primaryButton:{value:'取消',action:cancel},secondaryButton:{value:'确认',action:async()=>{
+    const mask=session.harmonyDesktop;
+    this.showDialog({title:mode===1?'关闭防窥？':mask?'开启隐私屏保？':mode===2?'开启隐私壁纸？':'关闭电脑物理屏幕？',message:this.desktopName+'\n'+(mask?(mode===1?'撤下隐私屏保，电脑下次连接也不再自动开启。':'电脑将显示隐私屏保，本机按 Ctrl + Alt + Shift + Esc 退出。断开时撤下，下次连接自动开启。'):mode===1?'恢复电脑屏幕正常显示。':mode===2?'远程画面继续显示，电脑本地屏幕将显示所选隐私壁纸。':'电脑本地屏幕将关闭，断开后由被控端负责恢复。若远程画面中断，请改选“隐私壁纸”。'),cancel:cancel,primaryButton:{value:'取消',action:cancel},secondaryButton:{value:'确认',action:async()=>{
       if(this.securityReady()&&!this.exitPending&&session.selected===key&&session.generation===generation&&session.windowFocused){
         await this.applyPrivacy(mode,key,generation,true);
       }
@@ -863,11 +864,12 @@ struct RemoteDesktop {
   private async applyPrivacy(mode:number,key:string,generation:number,manual:boolean):Promise<void>{
     const requestId=++this.privacyRequestId;
     this.privacySending=true;
-    const sent=await center.apply({kind:'privacy',value:mode,confirmed:true},mode===1?'关闭':mode===2?'隐私壁纸':'关闭物理屏幕');
+    const sent=await center.apply({kind:'privacy',value:mode,confirmed:true},mode===1?'关闭':session.harmonyDesktop?'隐私屏保':mode===2?'隐私壁纸':'关闭物理屏幕');
     if(requestId===this.privacyRequestId){this.privacySending=false;}
     if(requestId!==this.privacyRequestId||session.selected!==key||session.generation!==generation||session.isClosing){return;}
     if(!sent){this.privacyRecall=manual?'请求未发送，记忆未更改':'恢复请求未发送';return;}
     this.privacyRestoreGeneration=generation;
+    if(session.harmonyDesktop){this.privacyRecall='';return;}
     if(manual){
       this.privacyReadGeneration=generation;
       this.privacyRetryAt=0;
@@ -886,6 +888,7 @@ struct RemoteDesktop {
     },3000);
   }
   private restoreRememberedPrivacy():void{
+    if(session.harmonyDesktop){return;}
     const key=session.selected;
     if(!key||key==='assistance'||!this.securityReady()||!session.firstFrame||this.systemActionPending||this.exitPending||this.exitConfirming){return;}
     const generation=session.generation;
@@ -914,7 +917,7 @@ struct RemoteDesktop {
     this.applyPrivacy(mode,key,generation,false).catch(()=>{});
   }
   private privacyStatus():string{
-    const mode=this.centerView.privacyCurrent;return (this.centerView.privacyErrorCode?'防窥切换失败（错误码 '+this.centerView.privacyErrorCode+'）；':this.centerView.privacyError?'防窥切换失败；':'')+(mode===1?'防窥已关闭':mode===2?'隐私壁纸已开启':mode===3?'物理屏幕已关闭':'正在读取防窥状态')+(this.privacyRecall?' · '+this.privacyRecall:'');
+    const mode=this.centerView.privacyCurrent;return (this.centerView.privacyErrorCode?'防窥切换失败（错误码 '+this.centerView.privacyErrorCode+'）；':this.centerView.privacyError?'防窥切换失败；':'')+(mode===1?'防窥已关闭':mode===2?(session.harmonyDesktop?'隐私屏保已开启':'隐私壁纸已开启'):mode===3?(session.harmonyDesktop?'隐私屏保已开启':'物理屏幕已关闭'):'正在读取防窥状态')+(this.privacyRecall?' · '+this.privacyRecall:'');
   }
   private requestSystemAction(kind:RemoteSystemAction):void {
     if(!this.securityReady()||this.exitPending||this.exitConfirming||this.systemActionPending){return;}
@@ -1420,7 +1423,7 @@ struct RemoteDesktop {
   }
   @Builder
   toolsPanel(){
-    RemoteOperationsPanel({orientationChoice:this.orientationChoice,onOrientation:(value:number)=>{this.safeReset();this.orientationChoice=value;windowPolicy.setRemoteOrientation(value);},actualCodec:session.selectedVideoCodec,codecPreference:this.codecPreference,onCodecPreference:(value:number)=>{this.codecPreference=value;this.preferences?.saveVideoCodec(value);},multiMode:session.multiMode,singleModeAvailable:session.multiMode&&!detached.hasPane(),multiModeAvailable:pcHost.supported&&!session.multiMode&&!session.watch&&session.separateWindowsAvailable&&this.hasFrame,onSingleMode:()=>this.retrySingleWindow(),onMultiMode:()=>this.retrySeparateWindows(),securityReady:this.securityReady(),autoLockSupported:this.centerView.autoLockSupported,autoLockText:this.autoLockStatus(),secureStateText:this.secureStateText(),unlockHint:this.unlockHint(),unlockAvailable:this.unlockAvailable,unlockEnrolled:this.unlockEnrolled,unlockReenrollmentRequired:this.unlockReenrollmentRequired,unlockEnabled:this.unlockEnabled,unlockBusy:this.unlockBusy,unlockTogglePending:this.unlockTogglePending,unlockToggleFailure:this.unlockToggleFailure,onUnlock:(action:string,password:string)=>this.windowsUnlockAction(action,password),actualVideo:this.centerView.actualVideo,fpsStatus:this.centerView.fpsStatus,onTerminal:()=>this.requestTerminal(),privacySupport:this.centerView.privacySupport,privacyOwned:this.centerView.privacyOwned,privacyCurrent:this.centerView.privacyCurrent,privacyText:this.privacyStatus(),onPrivacy:(mode:number)=>this.requestPrivacy(mode),thumbnailPending:this.thumbnailPending,thumbnailHint:this.thumbnailHint,onThumbnail:()=>this.saveDesktopThumbnail(),systemActionPending:this.systemActionPending,systemActionText:this.systemActionText,onSystemAction:(kind:RemoteSystemAction)=>this.requestSystemAction(kind),route:this.operationsPage,quality:this.qa,bitrateMbps:this.bitrateMbps,onBitrate:(rate:number)=>this.customBitrate(rate),fps:this.requestedFps,maxFps:this.centerView.maxFps,onQualityChoice:(value:number,label:string)=>this.quality(value,label),onFpsChoice:(value:number)=>this.fps(value),initialPage:this.operationsInitial,locked:this.requestedLock,hostMuted:this.requestedMute,network:this.centerView.network,connectionMethod:this.centerView.connectionMethod,transportProtocol:this.centerView.transportProtocol,
+    RemoteOperationsPanel({orientationChoice:this.orientationChoice,onOrientation:(value:number)=>{this.safeReset();this.orientationChoice=value;windowPolicy.setRemoteOrientation(value);},actualCodec:session.selectedVideoCodec,codecPreference:this.codecPreference,onCodecPreference:(value:number)=>{this.codecPreference=value;this.preferences?.saveVideoCodec(value);},multiMode:session.multiMode,singleModeAvailable:session.multiMode&&!detached.hasPane(),multiModeAvailable:pcHost.supported&&!session.multiMode&&!session.watch&&session.separateWindowsAvailable&&this.hasFrame,onSingleMode:()=>this.retrySingleWindow(),onMultiMode:()=>this.retrySeparateWindows(),securityReady:this.securityReady(),autoLockSupported:this.centerView.autoLockSupported,autoLockText:this.autoLockStatus(),secureStateText:this.secureStateText(),unlockHint:this.unlockHint(),unlockAvailable:this.unlockAvailable,unlockEnrolled:this.unlockEnrolled,unlockReenrollmentRequired:this.unlockReenrollmentRequired,unlockEnabled:this.unlockEnabled,unlockBusy:this.unlockBusy,unlockTogglePending:this.unlockTogglePending,unlockToggleFailure:this.unlockToggleFailure,onUnlock:(action:string,password:string)=>this.windowsUnlockAction(action,password),actualVideo:this.centerView.actualVideo,fpsStatus:this.centerView.fpsStatus,onTerminal:()=>this.requestTerminal(),harmonyDesktop:session.harmonyDesktop,privacySupport:this.centerView.privacySupport,privacyOwned:this.centerView.privacyOwned,privacyCurrent:this.centerView.privacyCurrent,privacyText:this.privacyStatus(),onPrivacy:(mode:number)=>this.requestPrivacy(mode),thumbnailPending:this.thumbnailPending,thumbnailHint:this.thumbnailHint,onThumbnail:()=>this.saveDesktopThumbnail(),systemActionPending:this.systemActionPending,systemActionText:this.systemActionText,onSystemAction:(kind:RemoteSystemAction)=>this.requestSystemAction(kind),route:this.operationsPage,quality:this.qa,bitrateMbps:this.bitrateMbps,onBitrate:(rate:number)=>this.customBitrate(rate),fps:this.requestedFps,maxFps:this.centerView.maxFps,onQualityChoice:(value:number,label:string)=>this.quality(value,label),onFpsChoice:(value:number)=>this.fps(value),initialPage:this.operationsInitial,locked:this.requestedLock,hostMuted:this.requestedMute,network:this.centerView.network,connectionMethod:this.centerView.connectionMethod,transportProtocol:this.centerView.transportProtocol,
       deviceKey:session.selected,portMappingAvailable:pcHost.supported&&session.separateWindowsAvailable,onPinned:(id:string)=>this.launchPinned(id),
       desktopControls:pcHost.supported,onLock:()=>this.remoteToggle('auto_lock',this.autoLockNext()),onMute:()=>this.remoteToggle('host_mute',!this.requestedMute),onDesktop:()=>this.showDesktop(),onWindows:()=>this.switchWindow(),desktopName:this.desktopName,mode:this.mode,speed:this.speed,externalKeyboard:this.externalKeyboard,
       viewOnly:this.viewOnly,watch:this.watching(),ready:this.controlEnabled&&!this.exitPending&&!this.exitConfirming,inputReady:this.inputAvailable(),landscape:this.viewportW>this.viewportH,statusText:this.inputFeedback().title,statusTone:this.inputFeedback().tone,

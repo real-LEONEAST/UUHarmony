@@ -145,7 +145,7 @@ if (command !== 'native') {
   }
   run(node, [path.join(tools, 'ohpm', 'bin', 'pm-cli.js'), 'install', '--all', '--no-save']);
   const hvigor = path.join(tools, 'hvigor', 'bin', 'hvigorw.js');
-  const args = ['-p', 'product=default', '-p', 'buildMode=' + buildMode, '--analyze=normal'];
+  const args = ['-p', 'product=default', '-p', 'buildMode=' + buildMode, '--analyze=normal', '--no-parallel', '--no-daemon'];
   run(node, [hvigor, '--sync', ...args]);
   run(node, [hvigor, 'assembleApp', ...args]);
   const hapDir = path.join(root, 'entry', 'build', 'default', 'outputs', 'default');

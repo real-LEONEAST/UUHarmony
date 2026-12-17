@@ -139,6 +139,8 @@ fn track_session(end_pc: Arc<RTCPeerConnection>, actions: Arc<crate::system_acti
             let starting = actions.clone();
             let _ = tokio::task::spawn_blocking(move || starting.session_started()).await;
             while !matches!(end_pc.connection_state(), State::Closed | State::Failed) && *active.borrow() {
+                #[cfg(target_env = "ohos")]
+                if end_pc.connection_state() == State::Disconnected { break; }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
             let closed = matches!(end_pc.connection_state(), State::Closed | State::Failed);
@@ -1176,6 +1178,19 @@ impl WebRtcSession {
                             let rpc = fields.iter().find_map(|f| match (f.number, &f.value) { (21, WireValue::Bytes(b)) => Some(*b), _ => None });
                             let rpc_fields = rpc.and_then(|r| crate::protocol::decode_wire(r).ok());
                             if let Some(request) = rpc.filter(|_| rpc_fields.as_ref().is_some_and(|r| r.iter().any(|f| f.number == 7))) {
+                                #[cfg(target_env = "ohos")]
+                                {
+                                    let desktop = message_role.is_desktop() && !message_role.stream_ended()
+                                        && message_input_session.as_ref().is_some_and(|s| s.is_current());
+                                    let Some(response) = crate::privacy_screen::window_response(rpc_fields.as_deref().unwrap_or_default(), desktop).await else { return };
+                                    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+                                    let next = || out_sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    let _ = text_out.send(crate::initialization::envelope(next(), ts, 22, &response));
+                                    let _ = reply_chan.send(&bytes::Bytes::from(crate::privacy_screen::state_message(next(), ts))).await;
+                                    return;
+                                }
+                                #[cfg(not(target_env = "ohos"))]
+                                {
                                 let Some((response, accepted)) = rpc_fields.as_deref().and_then(crate::privacy_screen::rpc_accept) else { return };
                                 let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
                                 let _ = text_out.send(crate::initialization::envelope(out_sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed), ts, 22, &response));
@@ -1195,8 +1210,14 @@ impl WebRtcSession {
                                 let _ = reply_chan.send(&bytes::Bytes::from(state)).await;
                                 log::info!("Privacy switch done: failed={failed} type={}", crate::privacy_screen::current_type());
                                 return;
+                                }
                             }
                             if let Some(response) = rpc_fields.as_deref().and_then(crate::privacy_screen::screensaver_response) {
+                                #[cfg(target_env = "ohos")]
+                                if message_role.is_desktop() && !message_role.stream_ended()
+                                    && message_input_session.as_ref().is_some_and(|s| s.is_current()) {
+                                    crate::privacy_screen::ohos::refresh_image();
+                                }
                                 let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
                                 let _ = text_out.send(crate::initialization::envelope(out_sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed), ts, 22, &response));
                                 return;
