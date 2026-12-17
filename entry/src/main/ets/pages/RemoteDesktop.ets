@@ -21,7 +21,7 @@ import { remoteThumbnails } from './RemoteThumbnail';
 import { RemoteSystemAction, systemActionLabel, systemActionResult } from './RemoteSystemAction';
 import { AdvancedClient, AdvancedCommand, ClipboardPushResult } from './AdvancedClient';
 import { AdvancedPanel } from './AdvancedPanel';
-import { FPS_TIERS } from './FrameRate';
+import { DisplayOption, RemoteDisplayControls } from './RemoteDisplayControls';
 import { center, ControlView, ControlRow, SettingRequest, snapshotView } from './ControlCenter';
 import { activeScreen, resolutionSize } from './DisplayModel';
 import { videoCapabilities } from 'libs3c.so';
@@ -1360,14 +1360,10 @@ struct RemoteDesktop {
     this.showDialog({title:'确认影响 Windows 状态',message:'目标电脑：'+this.desktopName+'。'+(value?'开启':'关闭')+label+'。'+(kind==='auto_lock'?'开启后正常断开可能锁住这台电脑，请准备在Windows本机解锁。':'开启会改变被控电脑声音输出，关闭将按上游协议恢复声音。')+'仅在你确认后发送；界面不会把发送结果当成远端实际生效。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'确认发送',action:()=>{if(!this.securityReady()||this.exitPending||session.selected!==key||session.generation!==generation||!session.windowFocused){return;}if(kind==='auto_lock'){this.requestedLock=value;}else{this.requestedMute=value;}center.apply({kind:kind,enabled:value,confirmed:true},value?'开启':'关闭');}}});
   }
   @Builder
-  resolutionChoice(label:string,value:string,key:string,available:boolean){
-    Button((this.requestedResolution===value?'✓ ':'')+label,{type:ButtonType.Normal}).fontColor(UiColor.text).id(key)
-      .height('auto').constraintSize({minHeight:48}).padding(12).margin({right:8,bottom:8}).fontSize(14).borderRadius(12)
-      .fontColor(this.requestedResolution===value?UiColor.primary:UiColor.text)
-      .backgroundColor(this.requestedResolution===value?UiColor.primarySoft:UiColor.neutralSoft)
-      .border({width:this.requestedResolution===value?1:0,color:UiColor.primary}).borderRadius(12)
-      .accessibilityText(label+(this.requestedResolution===value?'，已选择':''))
-      .enabled(this.controlEnabled&&available).onClick(()=>this.resolution(value))
+  resolutionChoice(label:string,value:string,key:string){
+    DisplayOption({ controlId: key, label: label, selected: this.requestedResolution === value,
+      available: this.controlEnabled && (value !== 'remote' || !!activeScreen(this.centerView.display)?.initial),
+      onSelect: () => this.resolution(value) })
   }
   @Builder
   controlPanel(){
@@ -1375,36 +1371,25 @@ struct RemoteDesktop {
       Row({space:8}){Text('画质与连接').fontSize(22).fontWeight(FontWeight.Bold).layoutWeight(1);Button('返回',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).constraintSize({minHeight:48}).id('closeCenter').onClick(()=>this.openCenter(false))}.width('100%')
       Scroll(){Column({space:10}){
         Text(this.centerView.capability).fontSize(11).fontColor(UiColor.secondary).width('100%')
-        Text('画质').fontSize(16).fontWeight(FontWeight.Medium).width('100%')
-        Text('选择目标画质，实际效果取决于连接与电脑能力。').fontSize(13).fontColor(UiColor.secondary).width('100%')
-        Flex({wrap:FlexWrap.Wrap}){
-          Button('自动',{type:ButtonType.Normal}).fontColor(UiColor.text).id('qualityAuto').height('auto').constraintSize({minHeight:48}).padding(12).margin({right:8,bottom:8}).fontSize(14).borderRadius(12).fontColor(this.qa===5?UiColor.primary:UiColor.text).backgroundColor(this.qa===5?UiColor.primarySoft:UiColor.neutralSoft).accessibilityText('自动'+(this.qa===5?'，已选择':'')).onClick(()=>this.quality(5,'自动'))
-          Button('高清2M',{type:ButtonType.Normal}).fontColor(UiColor.text).id('quality2M').height('auto').constraintSize({minHeight:48}).padding(12).margin({right:8,bottom:8}).fontSize(14).borderRadius(12).fontColor(this.qa===2?UiColor.primary:UiColor.text).backgroundColor(this.qa===2?UiColor.primarySoft:UiColor.neutralSoft).accessibilityText('高清2M'+(this.qa===2?'，已选择':'')).onClick(()=>this.quality(2,'高清2M'))
-          Button('超清8M',{type:ButtonType.Normal}).fontColor(UiColor.text).id('quality8M').height('auto').constraintSize({minHeight:48}).padding(12).margin({right:8,bottom:8}).fontSize(14).borderRadius(12).fontColor(this.qa===3?UiColor.primary:UiColor.text).backgroundColor(this.qa===3?UiColor.primarySoft:UiColor.neutralSoft).accessibilityText('超清8M'+(this.qa===3?'，已选择':'')).onClick(()=>this.quality(3,'超清8M'))
-          Button('高码率20M',{type:ButtonType.Normal}).fontColor(UiColor.text).id('quality20M').height('auto').constraintSize({minHeight:48}).padding(12).margin({right:8,bottom:8}).fontSize(14).borderRadius(12).fontColor(this.qa===4?UiColor.primary:UiColor.text).backgroundColor(this.qa===4?UiColor.primarySoft:UiColor.neutralSoft).accessibilityText('高码率20M'+(this.qa===4?'，已选择':'')).onClick(()=>this.quality(4,'高码率20M'))
-        }.enabled(this.controlEnabled)
-        Button('自定义码率'+(this.qa===6?' ✓  '+this.bitrateMbps+' Mbps':'')+'  ›',{type:ButtonType.Normal})
-        .width('100%').height(46).borderRadius(12).fontSize(14).fontColor(this.qa===6?UiColor.primary:UiColor.text)
-        .backgroundColor(this.qa===6?UiColor.primarySoft:UiColor.neutralSoft).enabled(this.controlEnabled&&!session.multiMode)
-        .onClick(()=>{this.childParent='bitrate';this.openCenter(false);})
+        RemoteDisplayControls({ center: true, quality: this.qa, bitrateMbps: this.bitrateMbps,
+          fps: this.requestedFps, maxFps: this.centerView.maxFps, available: this.controlEnabled && !session.multiMode,
+          onQuality: (value: number, label: string) => this.quality(value, label),
+          onFps: (rate: number) => this.fps(rate),
+          onCustom: () => { this.childParent = 'bitrate'; this.openCenter(false); } })
         Text(this.centerView.actualVideo).fontSize(12).fontColor(UiColor.secondary).width('100%')
-        Text('目标帧率').fontSize(15).width('100%')
         Text(this.centerView.fpsStatus).fontSize(12).fontColor(UiColor.secondary).width('100%')
-        Flex({wrap:FlexWrap.Wrap}){
-          ForEach(FPS_TIERS,(rate:number)=>{
-            Button(rate+' 帧',{type:ButtonType.Normal}).id('fps'+rate).height('auto').constraintSize({minHeight:48}).padding(12).margin({right:8,bottom:8}).borderRadius(12).fontColor(this.requestedFps===rate?UiColor.primary:UiColor.text).backgroundColor(this.requestedFps===rate?UiColor.primarySoft:UiColor.neutralSoft).accessibilityText(rate+'帧'+(this.requestedFps===rate?'，已选择':'')).enabled(this.controlEnabled&&!session.multiMode&&this.centerView.maxFps>=rate).onClick(()=>this.fps(rate))
-          },(rate:number)=>String(rate))
-        }
         Text('传输画面尺寸').fontSize(15).width('100%')
         Text(this.centerView.displayText).fontSize(12).fontColor(UiColor.secondary).width('100%')
         Text('按显示器比例请求传输尺寸，不更改电脑屏幕分辨率；实际画面尺寸以送显结果为准。').fontSize(12).fontColor(UiColor.secondary).width('100%')
-        Flex({wrap:FlexWrap.Wrap}){
-          this.resolutionChoice('传输原始尺寸','remote','resolutionRemote',!!activeScreen(this.centerView.display)?.initial)
-          this.resolutionChoice('适应窗口','fit','resolutionFit',true)
-          this.resolutionChoice('720p','720p','resolution720',true)
-          this.resolutionChoice('1080p','1080p','resolution1080',true)
-        }
-        Row(){Text('观看模式 · '+(this.watching()?'开启':'关闭')).layoutWeight(1);Button(this.watching()||this.viewOnly?'恢复操作':'仅观看',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).id('watchToggle').fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).enabled(this.controlEnabled).onClick(()=>{if(this.watching()||this.viewOnly){this.resumeOperation();}else{this.beginWatch();}})}.width('100%')
+        Row({ space: 5 }) {
+          this.resolutionChoice('传输原始尺寸','remote','resolutionRemote')
+          this.resolutionChoice('适应窗口','fit','resolutionFit')
+        }.width('100%')
+        Row({ space: 5 }) {
+          this.resolutionChoice('720p','720p','resolution720')
+          this.resolutionChoice('1080p','1080p','resolution1080')
+        }.width('100%')
+        Row(){Text('观看模式 · '+(this.watching()?'开启':'关闭')).layoutWeight(1);Button(this.watching()||this.viewOnly?'恢复操作':'仅观看',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).id('watchToggle').width(100).padding(4).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).enabled(this.controlEnabled).onClick(()=>{if(this.watching()||this.viewOnly){this.resumeOperation();}else{this.beginWatch();}})}.width('100%')
         Text(this.centerView.watchStatus).fontSize(11).width('100%')
         Row(){Text('断开后自动锁屏 · '+this.autoLockStatus()).layoutWeight(1);Button(this.autoLockNext()?'开启':'关闭',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).id('autoLockToggle').fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).enabled(this.centerView.autoLockSupported).onClick(()=>this.remoteToggle('auto_lock',this.autoLockNext()))}.enabled(this.securityReady())
         Row(){Text('被控端静音（本地选择）').layoutWeight(1);Button(this.requestedMute?'关闭':'开启',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).id('hostMuteToggle').fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).onClick(()=>this.remoteToggle('host_mute',!this.requestedMute))}.enabled(this.controlEnabled)
@@ -1469,12 +1454,14 @@ struct RemoteDesktop {
                   Text(`${screen.native.width} × ${screen.native.height}${screen.native.height>screen.native.width?' · 竖屏':''}${screen.primary?' · 主屏幕':''}`)
                     .fontSize(12).fontColor(UiColor.secondary).width('100%')
                 }.layoutWeight(1)
-                if(this.currentMonitor(screen.id)){
-                  Text('✓ 当前屏幕').fontSize(12).fontColor(UiColor.primary)
-                }else if(this.centerView.display?.requestedScreen===screen.id&&this.centerView.display?.changeKind==='switch'){
-                  if(this.centerView.display?.displayPending){Text('正在切换').fontSize(12).fontColor(UiColor.secondary)}
-                  else if(this.centerView.display?.displayError){Text('重试切换').fontSize(12).fontColor(UiColor.primary)}
-                }
+                Column() {
+                  if(this.currentMonitor(screen.id)){
+                    Text('当前屏幕').fontSize(12).fontColor(UiColor.primary)
+                  }else if(this.centerView.display?.requestedScreen===screen.id&&this.centerView.display?.changeKind==='switch'){
+                    if(this.centerView.display?.displayPending){Text('正在切换').fontSize(12).fontColor(UiColor.secondary)}
+                    else if(this.centerView.display?.displayError){Text('重试切换').fontSize(12).fontColor(UiColor.primary)}
+                  }
+                }.width('30%').alignItems(HorizontalAlign.End)
               }.width('100%')
             }.id('switchScreen'+screen.id).borderRadius(12).width('100%').height('auto').constraintSize({minHeight:56}).padding(12)
               .backgroundColor(this.currentMonitor(screen.id)?UiColor.primarySoft:UiColor.neutralSoft)

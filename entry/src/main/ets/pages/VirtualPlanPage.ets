@@ -219,7 +219,7 @@ struct VirtualPlanPage {
     Text(item.plan.source==='builtin'?'⌨':'▦').fontSize(20).fontColor(UiColor.onPrimary).textAlign(TextAlign.Center).width(42).height(42).backgroundColor(UiColor.primary).borderRadius(10)
     Column({space:2}){Text(item.name).fontSize(15).fontColor(UiColor.text).maxLines(1).width('100%');Text(this.sourceLabel(item.plan.source)+' · '+item.plan.controls.length+' 个按键').fontSize(11).fontColor(UiColor.secondary).width('100%')}.layoutWeight(1)
     Button('⋯').id('virtualMore-'+item.id).width(36).height(36).padding(0).backgroundColor(UiColor.surface).fontColor(UiColor.text).onClick(()=>{this.moreId=this.moreId===item.id?'':item.id;this.inspectId='';})
-    Button(this.selectedId===item.id?'✓':'使用').id('virtualUse-'+item.id).height(36).fontSize(12).padding({left:9,right:9}).enabled(item.plan.canActivate).backgroundColor(this.selectedId===item.id?UiColor.primary:UiColor.primarySoft).fontColor(this.selectedId===item.id?UiColor.onPrimary:UiColor.primary).onClick(()=>this.confirmSelection(item))
+    Button('使用').id('virtualUse-'+item.id).accessibilitySelected(this.selectedId===item.id).height(36).fontSize(12).padding({left:9,right:9}).enabled(item.plan.canActivate).backgroundColor(this.selectedId===item.id?UiColor.primary:UiColor.primarySoft).fontColor(this.selectedId===item.id?UiColor.onPrimary:UiColor.primary).onClick(()=>this.confirmSelection(item))
    }.width('100%').height(62)
    if(this.moreId===item.id){
     Scroll(){Row({space:5}){

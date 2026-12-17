@@ -18,7 +18,7 @@ function between(start, end) {
 
 const models = ['MobileTouch.ts', 'RemoteInteractionModel.ts', 'RemoteInputPanelModel.ts']
   .map(name => read(name).replace(/^import .*\r?\n/gm, '').replace(/^export /gm, '')).join('\n');
-const actions = between('  private inputControlsAllowed()', '  private wallpaperTitle(');
+const actions = between('  private inputControlsAllowed()', '  private actionSelected(');
 const code = stripTypeScriptTypes(`${models}\nclass Panel { ${actions} }\n` +
   '({ Panel, InputModeGroup, TouchMode, effectiveInputMode, showPanelCameraToggle, tabletModeHint, operationsParent });',
   { mode: 'transform' });
@@ -197,6 +197,21 @@ test('operations entry connects both groups, mode actions and the mapping child 
     'operationsEditLandscapeHint', 'virtualCameraToggle']) {
     assert.ok(child.includes(`'${id}'`));
   }
+});
+
+test('display selections keep labels, width and spacing stable across both panels', () => {
+  const desktop = read('RemoteDesktop.ets');
+  const display = read('RemoteDisplayControls.ets');
+  for (const page of [source, desktop]) assert.match(page, /RemoteDisplayControls\(\{/);
+  for (const page of [source, desktop, display, read('VirtualPlanPage.ets')]) {
+    assert.doesNotMatch(page, /[✓✔]|已选 · /);
+  }
+  assert.match(display, /Text\(this.label\)/);
+  assert.match(display, /layoutWeight\(1\)/);
+  assert.match(display, /accessibilitySelected\(this.selected\)/);
+  assert.doesNotMatch(display, /FlexWrap|\.(?:width|height|padding|margin|fontSize|fontWeight|border)\([^\n)]*this.selected/);
+  assert.match(display, /this.available && this.maxFps >= rate/);
+  assert.match(display, /this.quality === 6 \? this.bitrateMbps \+ ' Mbps'/);
 });
 
 test('hardware back and panel back use the same menu hierarchy', () => {

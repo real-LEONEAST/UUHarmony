@@ -1,4 +1,4 @@
-import { FPS_TIERS } from './FrameRate';
+import { DisplayOption, RemoteDisplayControls } from './RemoteDisplayControls';
 import { UiColor } from './UiFoundation';
 import { RemoteSystemAction } from './RemoteSystemAction';
 import { preferences } from '@kit.ArkData';
@@ -14,6 +14,16 @@ import { PortMappingPanel } from './PortMapping';
 import { virtualMousePlateOpacity } from './VirtualMouseControls';
 
 @Component
+struct SelectionIndicator {
+  @Prop selected: boolean = false;
+
+  build() {
+    Circle().width(16).height(16).fill(this.selected ? UiColor.primary : Color.Transparent)
+      .stroke(this.selected ? UiColor.primary : UiColor.secondary).strokeWidth(1.5).accessibilityLevel('no')
+  }
+}
+
+@Component
 struct InputPanelChoice {
   @Prop title: string = '';
   @Prop controlId: string = '';
@@ -27,11 +37,9 @@ struct InputPanelChoice {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 6 }) {
         if (!this.segment) {
-          Circle().width(15).height(15).fill(this.selected ? UiColor.primary : Color.Transparent)
-            .stroke(this.selected ? UiColor.primary : UiColor.secondary).strokeWidth(1.5)
-            .accessibilityLevel('no')
+          SelectionIndicator({ selected: this.selected })
         }
-        Text(this.title).fontSize(14).fontWeight(this.selected ? FontWeight.Medium : FontWeight.Regular)
+        Text(this.title).fontSize(14).fontWeight(FontWeight.Medium)
           .fontColor(this.selected ? (this.segment ? UiColor.onPrimary : UiColor.primary) : UiColor.text)
           .layoutWeight(1).textAlign(TextAlign.Center)
       }.width('100%')
@@ -90,7 +98,7 @@ export struct BitrateSlider {
   build(){
     Column({space:4}){
       Row(){
-        Text('自定义码率'+(this.custom?' ✓':'')).fontSize(14).fontColor(this.custom?UiColor.primary:UiColor.text).layoutWeight(1)
+        Text('自定义码率').fontSize(14).fontColor(this.custom?UiColor.primary:UiColor.text).layoutWeight(1)
         Text(!this.preview&&!this.mbps?'自动':(this.preview||this.mbps)+' Mbps').fontSize(15).fontWeight(FontWeight.Medium).fontColor(UiColor.primary)
       }.width('100%')
       Slider({value:this.preview||this.mbps||20,min:1,max:500,step:1}).width('100%').id('customBitrate').selectedColor(UiColor.primary)
@@ -306,25 +314,41 @@ export struct RemoteOperationsPanel {
       this.onCameraMode();
     }
   }
-  private wallpaperTitle(key:string,fallback:string):string{const item=this.privacyChoices.find((entry:PrivacyChoice)=>'privacyWallpaper_'+entry.key===key);return item?(item.selected?'已选 · ':'')+item.title:fallback;}
+  private actionSelected(key: string): boolean {
+    if (key.startsWith('privacyWallpaper_')) {
+      return this.privacyChoices.some((item: PrivacyChoice) => item.selected && key === 'privacyWallpaper_' + item.key);
+    }
+    const directions: string[] = ['orientationSystem', 'orientationPortrait', 'orientationLandscape',
+      'orientationReversePortrait', 'orientationReverseLandscape'];
+    return key === directions[this.orientationChoice];
+  }
   @Builder
   section(title:string){Text(title).fontSize(13).fontColor(UiColor.secondary).width('100%').margin({top:10,bottom:3})}
   @Builder
   action(title:string,description:string,key:string,available:boolean,callback:()=>void){
     Button({type:ButtonType.Normal}){
-      Row({space:10}){Column({space:4}){Text(key.startsWith('privacyWallpaper_')?this.wallpaperTitle(key,title):key==='windowsUnlockEnroll'?(this.unlockReenrollmentRequired?'为当前电脑重新设置密码':this.unlockEnrolled?'更新 Windows 账户密码':'设置 Windows 账户密码'):key==='viewportToggle'?(this.viewOnly?'结束本地缩放':'本地缩放'):key==='windowsUnlockToggle'?(this.unlockTogglePending?'正在更新…':this.unlockEnabled?'关闭自动解锁':'开启自动解锁'):key==='microphoneToggle'?(this.micActive?'关闭麦克风回传':'开启麦克风回传'):title).fontSize(15).fontColor(UiColor.text).width('100%');if(key==='windowsUnlockToggle'||key==='autoLockToggle'||key==='hostMuteToggle'||key==='openHardware'||key==='microphoneToggle'||key==='securityPrivacy'||key==='openPrivacy'||key==='saveDesktopThumbnail'||key==='privacyWallpaperRefresh'||description.length>0){Text(key==='windowsUnlockToggle'?(this.unlockTogglePending?'正在保存设置':this.unlockToggleFailure?(this.unlockToggleFailure==='enable'?'开启':'关闭')+'未完成，当前为'+(this.unlockEnabled?'开启':'关闭'):this.unlockEnabled?'已开启':'已关闭'):key==='autoLockToggle'?this.autoLockText:key==='hostMuteToggle'?(this.hostMuted?'本地选择：开启':'本地选择：关闭'):key==='openHardware'?(this.externalKeyboard?'直控已开启':'直控已关闭'):key==='microphoneToggle'?this.micText:key==='securityPrivacy'?this.privacyText:key==='saveDesktopThumbnail'?this.thumbnailHint:key==='privacyWallpaperRefresh'?(this.privacyLoading?'正在读取…':'读取 UU 保存的预设和自定义壁纸'):key==='openPrivacy'?(this.privacyCurrent===1?'已关闭':this.privacyCurrent===2?'隐私壁纸':this.privacyCurrent===3?'关闭物理屏幕':'等待电脑状态'):description).fontSize(12).fontColor(UiColor.secondary).width('100%')}}.layoutWeight(1);if((key==='orientationSystem'&&this.orientationChoice===0)||(key==='orientationPortrait'&&this.orientationChoice===1)||(key==='orientationLandscape'&&this.orientationChoice===2)||(key==='orientationReversePortrait'&&this.orientationChoice===3)||(key==='orientationReverseLandscape'&&this.orientationChoice===4)){Text('✓').fontSize(15).fontColor(UiColor.primary)}else{SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([UiColor.secondary])}}.width('100%')
-    }.id(key).width('100%').height('auto').constraintSize({minHeight:50}).padding(12).borderRadius(12).backgroundColor(UiColor.neutralSoft).enabled(key.startsWith('privacyWallpaper_')?this.securityReady&&!this.privacyLoading&&this.privacySupport>0:key==='privacyWallpaperRefresh'?this.securityReady&&!this.privacyLoading:key==='saveDesktopThumbnail'?this.ready&&!this.thumbnailPending:key==='windowsUnlockEnroll'?this.securityReady&&this.unlockAvailable&&!this.unlockBusy:key==='windowsUnlockDelete'||key==='windowsUnlockToggle'?this.securityReady&&!this.unlockBusy:key==='autoLockToggle'?this.securityReady&&this.autoLockSupported:key==='hostMuteToggle'?this.ready:key==='microphoneToggle'?this.micActive||(this.ready&&!this.watch):key==='viewportToggle'?this.ready&&!this.watch:key==='openMonitors'||key==='openFiles'||key==='openClipboard'||key==='openSound'?this.ready:key==='openQuality'?this.ready&&!this.multiMode:key==='lockNow'||key==='rebootNow'||key==='shutdownNow'?this.securityReady&&!this.systemActionPending:key==='openTerminal'?this.ready:key==='shortcutDesktop'||key==='shortcutWindows'?this.inputControlsAllowed():available).onClick(callback)
+      Row({space:10}){Column({space:4}){Text(key==='windowsUnlockEnroll'?(this.unlockReenrollmentRequired?'为当前电脑重新设置密码':this.unlockEnrolled?'更新 Windows 账户密码':'设置 Windows 账户密码'):key==='viewportToggle'?(this.viewOnly?'结束本地缩放':'本地缩放'):key==='windowsUnlockToggle'?(this.unlockTogglePending?'正在更新…':this.unlockEnabled?'关闭自动解锁':'开启自动解锁'):key==='microphoneToggle'?(this.micActive?'关闭麦克风回传':'开启麦克风回传'):title).fontSize(15).fontColor(UiColor.text).width('100%');if(key==='windowsUnlockToggle'||key==='autoLockToggle'||key==='hostMuteToggle'||key==='openHardware'||key==='microphoneToggle'||key==='securityPrivacy'||key==='openPrivacy'||key==='saveDesktopThumbnail'||key==='privacyWallpaperRefresh'||description.length>0){Text(key==='windowsUnlockToggle'?(this.unlockTogglePending?'正在保存设置':this.unlockToggleFailure?(this.unlockToggleFailure==='enable'?'开启':'关闭')+'未完成，当前为'+(this.unlockEnabled?'开启':'关闭'):this.unlockEnabled?'已开启':'已关闭'):key==='autoLockToggle'?this.autoLockText:key==='hostMuteToggle'?(this.hostMuted?'本地选择：开启':'本地选择：关闭'):key==='openHardware'?(this.externalKeyboard?'直控已开启':'直控已关闭'):key==='microphoneToggle'?this.micText:key==='securityPrivacy'?this.privacyText:key==='saveDesktopThumbnail'?this.thumbnailHint:key==='privacyWallpaperRefresh'?(this.privacyLoading?'正在读取…':'读取 UU 保存的预设和自定义壁纸'):key==='openPrivacy'?(this.privacyCurrent===1?'已关闭':this.privacyCurrent===2?'隐私壁纸':this.privacyCurrent===3?'关闭物理屏幕':'等待电脑状态'):description).fontSize(12).fontColor(UiColor.secondary).width('100%')}}.layoutWeight(1);
+        if (key.startsWith('orientation') || key.startsWith('privacyWallpaper_')) {
+          SelectionIndicator({ selected: this.actionSelected(key) })
+        } else {
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([UiColor.secondary])
+        }
+      }.width('100%')
+    }.id(key).width('100%').height('auto').constraintSize({minHeight:50}).padding(12).borderRadius(12)
+      .backgroundColor(this.actionSelected(key) ? UiColor.primarySoft : UiColor.neutralSoft)
+      .accessibilitySelected(this.actionSelected(key))
+      .enabled(key.startsWith('privacyWallpaper_')?this.securityReady&&!this.privacyLoading&&this.privacySupport>0:key==='privacyWallpaperRefresh'?this.securityReady&&!this.privacyLoading:key==='saveDesktopThumbnail'?this.ready&&!this.thumbnailPending:key==='windowsUnlockEnroll'?this.securityReady&&this.unlockAvailable&&!this.unlockBusy:key==='windowsUnlockDelete'||key==='windowsUnlockToggle'?this.securityReady&&!this.unlockBusy:key==='autoLockToggle'?this.securityReady&&this.autoLockSupported:key==='hostMuteToggle'?this.ready:key==='microphoneToggle'?this.micActive||(this.ready&&!this.watch):key==='viewportToggle'?this.ready&&!this.watch:key==='openMonitors'||key==='openFiles'||key==='openClipboard'||key==='openSound'?this.ready:key==='openQuality'?this.ready&&!this.multiMode:key==='lockNow'||key==='rebootNow'||key==='shutdownNow'?this.securityReady&&!this.systemActionPending:key==='openTerminal'?this.ready:key==='shortcutDesktop'||key==='shortcutWindows'?this.inputControlsAllowed():available).onClick(callback)
   }
   @Builder
-  privacyChoice(title:string,description:string,key:string,mode:number,available:boolean){
+  privacyChoice(title:string,description:string,key:string,mode:number){
     Button({type:ButtonType.Normal}){
       Row({space:10}){
         Column({space:4}){Text(title).fontSize(15).fontColor(this.privacyCurrent===mode?UiColor.primary:UiColor.text).width('100%');Text(description).fontSize(12).fontColor(UiColor.secondary).width('100%')}.layoutWeight(1)
-        Text(this.privacyCurrent===mode?'✓':'').fontSize(20).fontColor(UiColor.primary).width(24)
+        SelectionIndicator({ selected: this.privacyCurrent === mode })
       }.width('100%')
     }.id(key).width('100%').height('auto').constraintSize({minHeight:50}).padding(12).borderRadius(12)
-      .backgroundColor(!available?UiColor.neutralSoft:this.privacyCurrent===mode?UiColor.primarySoft:UiColor.neutralSoft).border({width:this.privacyCurrent===mode?1:0,color:UiColor.primary})
-      .accessibilityText(title+(this.privacyCurrent===mode?'，已选择':''))
+      .backgroundColor(this.privacyCurrent === mode ? UiColor.primarySoft : UiColor.neutralSoft)
+      .accessibilityText(title).accessibilitySelected(this.privacyCurrent === mode)
       .enabled(this.securityReady&&!this.systemActionPending&&(mode===1?(this.privacySupport>0||this.privacyOwned):mode===2?this.privacySupport>0:this.privacySupport===2)).onClick(()=>this.onPrivacy(mode))
   }
   @Builder
@@ -507,10 +531,6 @@ export struct RemoteOperationsPanel {
       .enabled(this.inputControlsAllowed()).onClick(()=>{if(this.inputControlsAllowed()){this.onMousePosition(dx,dy);}})
   }
   @Builder
-  qualityChoice(label:string,value:number,bitrate:string){
-    Button({type:ButtonType.Normal}){Column({space:3}){Text(label+(this.quality===value?' ✓':'')).fontSize(13).fontColor(UiColor.text);if(bitrate.length>0){Text(bitrate).fontSize(9).fontColor(UiColor.secondary)}}}.id('qualityChoice'+value).layoutWeight(1).height(52).borderRadius(12).backgroundColor(this.quality===value?UiColor.primarySoft:UiColor.neutralSoft).enabled(this.ready&&!this.multiMode).onClick(()=>this.onQualityChoice(value,label))
-  }
-  @Builder
   contents(){
     if(this.route==='ops'){this.home()}
     if(this.route==='key_mapping'){this.keyMapping()}
@@ -519,11 +539,14 @@ export struct RemoteOperationsPanel {
       Text(this.quality===6?'已选择自定义码率，返回后可切换预设。':this.quality===5?'当前为自动，滑杆起点为 20 Mbps。调整后切换为自定义。':'当前使用预设，调整后切换为自定义。').fontSize(12).fontColor(UiColor.secondary).width('100%')
     }
     if(this.route==='display'){
-      this.section('帧率与画面')
-
       if(this.multiMode){Text('请切换到单窗口模式调整码率').fontSize(12).fontColor(UiColor.secondary).width('100%')}
       Text('视频编码（下次连接生效） · 当前：'+(this.actualCodec===2?'H.265':this.actualCodec===1?'H.264':'尚未确定')).fontSize(12).fontColor(UiColor.secondary).width('100%')
-      Row({space:8}){Button('H.265 优先'+(this.codecPreference===0?' ✓':''),{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).id('codecAuto').layoutWeight(1).height(40).backgroundColor(this.codecPreference===0?UiColor.primarySoft:UiColor.neutralSoft).onClick(()=>this.onCodecPreference(0));Button('H.264'+(this.codecPreference===1?' ✓':''),{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).id('codecH264').layoutWeight(1).height(40).backgroundColor(this.codecPreference===1?UiColor.primarySoft:UiColor.neutralSoft).onClick(()=>this.onCodecPreference(1))}.width('100%')
+      Row({ space: 5 }) {
+        DisplayOption({ controlId: 'codecAuto', label: 'H.265 优先', selected: this.codecPreference === 0,
+          onSelect: () => this.onCodecPreference(0) })
+        DisplayOption({ controlId: 'codecH264', label: 'H.264', selected: this.codecPreference === 1,
+          onSelect: () => this.onCodecPreference(1) })
+      }.width('100%')
       if(this.desktopControls){
         Text(this.multiMode?'独立窗口模式 · 可把显示器拖出为独立窗口。码率、帧率和传输尺寸在单窗口模式调整。':
           '单窗口模式 · 在同一窗口切换显示器，可调整码率、帧率和传输尺寸。')
@@ -538,24 +561,12 @@ export struct RemoteOperationsPanel {
         }
       }
       Text(this.actualVideo).id('actualVideoSummary').fontSize(12).fontColor(UiColor.secondary).width('100%')
-      Flex({wrap:FlexWrap.Wrap}){
-        ForEach(FPS_TIERS,(rate:number)=>{
-          Button(rate+' 帧'+(this.fps===rate?' ✓':''),{type:ButtonType.Normal}).fontColor(UiColor.text).id('fps'+rate).height(48).margin({right:6,bottom:6}).borderRadius(12).backgroundColor(this.fps===rate?UiColor.primarySoft:UiColor.neutralSoft).enabled(this.ready&&!this.multiMode&&this.maxFps>=rate).onClick(()=>this.onFpsChoice(rate))
-        },(rate:number)=>String(rate))
-      }.width('100%')
-      Row({space:5}){
-        this.qualityChoice('自动',5,'')
-        this.qualityChoice('高清',2,'2 Mbps')
-        this.qualityChoice('超清',3,'8 Mbps')
-        this.qualityChoice('高码率',4,'20 Mbps')
-      }.width('100%')
+      RemoteDisplayControls({ quality: this.quality, bitrateMbps: this.bitrateMbps, fps: this.fps,
+        maxFps: this.maxFps, available: this.ready && !this.multiMode,
+        onFps: this.onFpsChoice, onQuality: this.onQualityChoice, onCustom: () => this.open('bitrate') })
       if(!this.multiMode){
         Text(this.fpsStatus).fontSize(12).fontColor(UiColor.secondary).width('100%')
       }
-      Button('自定义码率'+(this.quality===6?' ✓  '+this.bitrateMbps+' Mbps':'')+'  ›',{type:ButtonType.Normal})
-        .width('100%').height(46).borderRadius(12).fontSize(14).fontColor(this.quality===6?UiColor.primary:UiColor.text)
-        .backgroundColor(this.quality===6?UiColor.primarySoft:UiColor.neutralSoft).enabled(this.ready&&!this.multiMode)
-        .onClick(()=>{this.route='bitrate';})
       this.action('传输尺寸与请求状态','等比缩放及实际画面','openQuality',this.ready&&!this.multiMode,this.onQuality)
       this.section('本机屏幕方向')
       this.action('跟随系统旋转锁定','进入时先横屏，随后遵守鸿蒙自动旋转开关','orientationSystem',true,()=>this.onOrientation(0))
@@ -607,9 +618,9 @@ export struct RemoteOperationsPanel {
     if(this.route==='privacy'){
       Text(this.privacyText).id('privacyCurrentState').fontSize(12).fontColor(UiColor.secondary).width('100%')
       this.section('防窥模式')
-      this.privacyChoice('关闭防窥','恢复电脑屏幕正常显示','privacyOff',1,this.securityReady&&!this.systemActionPending&&(this.privacySupport>0||this.privacyOwned))
-      this.privacyChoice('开启隐私壁纸','电脑物理屏幕显示隐私壁纸','privacyPicture',2,this.securityReady&&!this.systemActionPending&&this.privacySupport>0)
-      this.privacyChoice('关闭物理屏幕','远程画面继续显示','privacyScreenOff',3,this.securityReady&&!this.systemActionPending&&this.privacySupport===2)
+      this.privacyChoice('关闭防窥','恢复电脑屏幕正常显示','privacyOff',1)
+      this.privacyChoice('开启隐私壁纸','电脑物理屏幕显示隐私壁纸','privacyPicture',2)
+      this.privacyChoice('关闭物理屏幕','远程画面继续显示','privacyScreenOff',3)
       if (this.privacyCurrent === 2) {
         this.section('电脑的隐私壁纸')
         Text(this.privacyWallpaperHint).fontSize(12).fontColor(UiColor.secondary).width('100%')
@@ -617,7 +628,7 @@ export struct RemoteOperationsPanel {
         ForEach(this.privacyChoices,(item:PrivacyChoice)=>{
           Column({space:8}){
             if(item.url.length){Image(item.url).width('100%').height(120).objectFit(ImageFit.Cover).borderRadius(12)}
-            this.action((item.selected?'已选 · ':'')+item.title,'保存此壁纸后，可确认开启防窥','privacyWallpaper_'+item.key,this.securityReady&&!this.privacyLoading&&this.privacySupport>0,()=>this.usePrivacyWallpaper(item))
+            this.action(item.title,'保存此壁纸后，可确认开启防窥','privacyWallpaper_'+item.key,this.securityReady&&!this.privacyLoading&&this.privacySupport>0,()=>this.usePrivacyWallpaper(item))
           }.width('100%')
         },(item:PrivacyChoice)=>item.key)
         this.action('刷新壁纸列表',this.privacyLoading?'正在读取…':'读取 UU 保存的预设和自定义壁纸','privacyWallpaperRefresh',this.securityReady&&!this.privacyLoading,()=>this.loadPrivacyWallpapers())

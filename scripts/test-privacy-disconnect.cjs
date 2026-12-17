@@ -96,8 +96,10 @@ const change = value => session.setting({ kind: 'privacy', value, confirmed: tru
   assert.match(panel,/if\(this.route==='bitrate'\)\{\s*BitrateSlider\(/);
   const display=panel.slice(panel.indexOf("if(this.route==='display'){"),panel.indexOf("if(this.route==='security'){"));
   assert.doesNotMatch(display,/BitrateSlider\(/);
-  assert.equal(display.match(/this.qualityChoice\(/g).length,4);
-  assert.ok(display.indexOf("this.route='bitrate'")>display.lastIndexOf('this.qualityChoice('));
+  const controls=read('entry/src/main/ets/pages/RemoteDisplayControls.ets');
+  assert.match(display,/RemoteDisplayControls\([\s\S]+onCustom: \(\) => this.open\('bitrate'\)/);
+  assert.equal(controls.match(/this.qualityChoice\(/g).length,4);
+  assert.ok(controls.indexOf(".id('openCustomBitrate')")>controls.lastIndexOf('this.qualityChoice('));
   for(const [preset,rate] of [[2,2],[3,8],[4,20],[5,0]]){
     ui.customBitrate(37);assert.equal(ui.qa,6);assert.equal(ui.bitrateMbps,37);
     ui.quality(preset,'test');assert.equal(ui.qa,preset);assert.equal(ui.bitrateMbps,rate);

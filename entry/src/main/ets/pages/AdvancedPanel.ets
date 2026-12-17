@@ -33,9 +33,12 @@ export struct AdvancedPanel {
       ForEach(this.view.controls.screens,(screen:ScreenRow)=>{
         Column({space:10}){
           Text(screen.name||('显示器 '+(screen.id+1))).fontSize(17).fontColor(UiColor.text).fontWeight(FontWeight.Medium).width('100%')
-          Text(`${screen.native.width}×${screen.native.height} · ${screen.native.height>screen.native.width?'竖屏':'横屏'}${screen.primary?' · 主屏幕':''}${this.view.controls?.selectedScreen===screen.id?' · 当前选择':''}`).fontSize(13).fontColor(UiColor.secondary).width('100%')
+          Text(`${screen.native.width}×${screen.native.height} · ${screen.native.height>screen.native.width?'竖屏':'横屏'}${screen.primary?' · 主屏幕':''}`).fontSize(13).fontColor(UiColor.secondary).width('100%')
           Button(this.view.controls?.requestedScreen===screen.id&&!!this.view.controls?.displayError?'重试该屏幕':'显示此屏幕')
-            .id('switchScreen'+screen.id).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).constraintSize({minHeight:48}).width('100%')
+            .id('switchScreen'+screen.id).constraintSize({minHeight:48}).width('100%')
+            .backgroundColor(this.view.controls?.selectedScreen===screen.id?UiColor.primary:UiColor.neutralSoft)
+            .fontColor(this.view.controls?.selectedScreen===screen.id?UiColor.onPrimary:UiColor.text)
+            .accessibilitySelected(this.view.controls?.selectedScreen===screen.id)
             .enabled(!!this.view.controls?.switchCommandSupported&&!this.view.screenBusy&&!this.view.controls?.displayPending)
             .onClick(()=>this.client.switchScreen(screen.id))
         }.padding(14).width('100%').borderRadius(14).backgroundColor(UiColor.neutralSoft)
@@ -47,10 +50,16 @@ export struct AdvancedPanel {
   @Builder
   audioTools(){
     Text('本地远程音频').fontSize(18).fontColor(UiColor.text).width('100%')
-    Flex({wrap:FlexWrap.Wrap}){
-      Button(this.view.audioEnabled?'停止播放':'启用播放',{type:ButtonType.Normal}).borderRadius(12).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).constraintSize({minHeight:48}).id('audioEnable').onClick(()=>this.client.configureAudio(!this.view.audioEnabled,this.view.audioMuted,this.volume))
-      Button(this.view.audioMuted?'取消本地静音':'本地静音',{type:ButtonType.Normal}).borderRadius(12).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).constraintSize({minHeight:48}).id('audioMute').onClick(()=>this.client.configureAudio(this.view.audioEnabled,!this.view.audioMuted,this.volume))
-    }
+    Row({ space: 8 }) {
+      Button(this.view.audioEnabled ? '停止播放' : '启用播放', { type: ButtonType.Normal })
+        .id('audioEnable').layoutWeight(1).height('auto').constraintSize({ minHeight: 48 }).padding(6)
+        .fontSize(14).borderRadius(12).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft)
+        .onClick(() => this.client.configureAudio(!this.view.audioEnabled, this.view.audioMuted, this.volume))
+      Button(this.view.audioMuted ? '取消本地静音' : '本地静音', { type: ButtonType.Normal })
+        .id('audioMute').layoutWeight(1).height('auto').constraintSize({ minHeight: 48 }).padding(6)
+        .fontSize(14).borderRadius(12).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft)
+        .onClick(() => this.client.configureAudio(this.view.audioEnabled, !this.view.audioMuted, this.volume))
+    }.width('100%')
     Text(`本地音量 ${Math.round(this.volume*100)}%`).fontSize(13).fontColor(UiColor.text).width('100%')
     Slider({value:this.volume,min:0,max:1,step:0.05}).selectedColor(UiColor.primary).trackColor(UiColor.neutralSoft).blockColor(UiColor.text).onChange((value:number,mode:SliderChangeMode)=>{this.volume=value;if(mode===SliderChangeMode.End||mode===SliderChangeMode.Click){this.client.configureAudio(this.view.audioEnabled,this.view.audioMuted,value);}})
     Text(this.view.audioText).id('audioStatus').fontSize(12).fontColor(UiColor.text).width('100%')
