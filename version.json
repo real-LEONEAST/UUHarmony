@@ -1,7 +1,7 @@
 {
-  "versionCode": 1001018,
-  "versionName": "1.1.18",
-  "notes": "修复：窗口失焦时不再关闭防窥（此前会误恢复远端防窥设置），现在失焦只暂停输入并关闭终端，防窥保持开启；退出会话时才恢复远端防窥。其余同 v1.1.17。",
-  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.1.18/UUHarmony-v1.1.18.hap",
+  "versionCode": 1002000,
+  "versionName": "1.2.0",
+  "notes": "重构远控菜单，统一深浅色与选中样式。PC 新增整段发送快捷入口，虚拟键盘可从外设打开。支持自定义码率，修复重连后防窥设置丢失和调节码率后手机出现双指针的问题。",
+  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.2.0/UUHarmony-v1.2.0.hap",
   "store": "https://www.sydxky.cn/detail.php?id=1341"
 }
