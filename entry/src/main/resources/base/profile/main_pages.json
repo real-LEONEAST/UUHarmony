@@ -11,6 +11,7 @@
     "pages/FileTransfer",
     "pages/PcFileWindow",
     "pages/PcKeyboardWindow",
+    "pages/PcPrivacyMask",
     "pages/TransferHistory",
     "pages/AppPicker",
     "pages/DetachedView",

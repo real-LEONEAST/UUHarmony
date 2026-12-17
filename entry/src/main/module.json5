@@ -35,6 +35,15 @@
         ]
       },
       {
+        "name": "PrivacyAbility",
+        "srcEntry": "./ets/viewability/PrivacyAbility.ets",
+        "launchType": "multiton",
+        "exported": false,
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:uu_icon_foreground",
+        "startWindowBackground": "$color:start_window_background"
+      },
+      {
         "name": "DetachedViewAbility",
         "srcEntry": "./ets/viewability/DetachedViewAbility.ets",
         "launchType": "multiton",
@@ -47,6 +56,9 @@
       }
     ],
     "requestPermissions": [
+      {
+        "name": "ohos.permission.WINDOW_TOPMOST"
+      },
       {
         "name": "ohos.permission.INTERNET"
       },

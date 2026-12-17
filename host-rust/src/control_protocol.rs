@@ -185,7 +185,7 @@ pub fn encode_echo_response_with_clipboard(seq: u64, timestamp: u64, request_seq
     // Privacy screen (Mac UURemote name maps): 3 ff_system_metrics = FF_SYSTEM_METRICS_SETTING_PRIVATE_SCREEN
     // (3, after AUTO_LOCK 2; the viewer then reads SettingMetric 4/7), 4 ff_private_screen =
     // FF_PRIVATE_SCREEN_ENHANCED_PRIVACY (2): screen off besides the picture mode.
-    if crate::privacy_screen::supported() { flags[5] = 3; flags.extend([32, 2]); }
+    if crate::privacy_screen::supported() { flags[5] = 3; flags.extend([32, if cfg!(target_env = "ohos") { 1 } else { 2 }]); }
     if clipboard { flags.extend_from_slice(&[64, 3]); }
     action.push(34);
     action.push(flags.len() as u8);

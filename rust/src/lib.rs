@@ -144,6 +144,12 @@ impl Core {
    "manual_name_refresh"=>{self.suspended=false;self.validate_pending_alias_owner();if self.local_kind()!=Some("pc")||!self.logged()||self.pending.is_some(){return self.error("manual_name_unavailable");}self.state="refreshing".into();self.message="正在获取真实设备列表".into();let request=self.sync_device_name();self.name_sync_attempted=true;request},
    "manual_name"=>self.manual_name_request(&v),
    "remove_device"=>self.prepare_device_removal(&v),
+   "host_saver_detail"=>{
+    let owner=self.wallpaper_account_key();
+    if !self.logged() || self.local_kind()!=Some("pc") || owner.is_empty() || v["owner"].as_str()!=Some(owner.as_str()) || self.id.device_id.is_empty(){return self.reply(None)}
+    let detail=privacy_wallpaper::request(self,&json!({"device_id":self.id.device_id}),&json!({"action":"list"}));
+    self.reply(Some(detail["request"].clone()))
+   },
    "account_label_request"=>self.label_request(&v),
    "account_label_response"=>self.label_response(&v),
    "sms_begin"=>self.sms_begin(),

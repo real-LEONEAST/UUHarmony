@@ -17,8 +17,12 @@ pub fn parse(rpc: &[crate::protocol::WireField]) -> Option<(Vec<u8>, Request)> {
 
 /// RpcResponse with the request's header, error_code 1 on failure, and the type now in effect.
 pub fn response(header: &[u8], request: &Request, failed: bool, current: u8) -> Vec<u8> {
+    response_code(header, request, u64::from(failed), current)
+}
+
+pub fn response_code(header: &[u8], request: &Request, error: u64, current: u8) -> Vec<u8> {
     let mut payload = Vec::new();
-    if failed { payload.extend([8, 1]); }
+    if error != 0 { payload.push(8); varint(error, &mut payload); }
     if request.requested != 0 { payload.push(16); varint(request.requested, &mut payload); }
     payload.extend([24, current]);
     let mut out = vec![10];

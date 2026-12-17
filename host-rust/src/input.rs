@@ -81,7 +81,7 @@ fn finger_held(finger: Finger, now: std::time::Instant) -> Option<(i32,i32)> {
 /// Viewer platform from the connect header `controller_platform` (website enum: 1 windows, 2 android,
 /// 3 ios, 4 macos, 5 tv).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Controller { #[default] Other, Windows, Mac, Mobile }
+pub enum Controller { #[default] Other, Windows, Mac, Mobile, Harmony }
 impl Controller {
     pub fn from_platform(platform: Option<&serde_json::Value>) -> Self {
         let Some(v) = platform else { return Self::Other };
@@ -90,6 +90,9 @@ impl Controller {
             Some(1) => Self::Windows,
             Some(4) => Self::Mac,
             Some(2 | 3) => Self::Mobile,
+            // Observed on a Harmony phone. It draws its own pointer, but
+            // preserve its existing mouse input path (no gesture translation).
+            Some(9) => Self::Harmony,
             _ if text.as_deref().is_some_and(|s| matches!(s, "win" | "win32" | "windows")) => Self::Windows,
             _ if text.is_some_and(|s| s.contains("mac") || s.contains("darwin")) => Self::Mac,
             _ => Self::Other,
@@ -100,7 +103,7 @@ impl Controller {
     /// cursors (the "ghost cursor" report). Only desktop-class viewers that do not draw one
     /// keep the embedded cursor as the default.
     pub fn default_embedded_cursor(self) -> bool {
-        !matches!(self, Self::Windows | Self::Mobile)
+        !matches!(self, Self::Windows | Self::Mobile | Self::Harmony)
     }
 }
 /// Mac viewer with 「使用 macOS 快捷键」 off sends Cmd as VK_LWIN (verified: Cmd 0x5B, Option 0xA4,
@@ -1204,6 +1207,11 @@ mod touch_tests {
         assert!(!Controller::Mobile.default_embedded_cursor());
         assert!(Controller::Mac.default_embedded_cursor());
         assert!(Controller::Other.default_embedded_cursor());
+        for platform in [json!(9), json!("9")] {
+            let viewer = Controller::from_platform(Some(&platform));
+            assert_eq!(viewer, Controller::Harmony);
+            assert!(!viewer.default_embedded_cursor());
+        }
     }
     #[test]
     fn a_press_scrolls_past_the_slop_and_selects_when_held() {

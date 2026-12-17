@@ -60,6 +60,7 @@ class SessionClient {
   // True only when the peer reported a macOS target; Windows and others stay false.
   get macTarget():boolean{return this.cursorTargetOs==='mac';}
   private decoderPreference():number{return this.decoderOverride===1||this.deviceCodecOverride===1||this.isHarmonyTarget()?1:this.videoCodecPreference;}
+  get harmonyDesktop():boolean{return this.isHarmonyTarget();}
   private isHarmonyTarget():boolean{return !!this.selected&&this.harmonyTargetKey===this.selected;}
   get windowsTarget():boolean {
     return client.view.loggedIn&&!this.isHarmonyTarget()&&client.view.devices.some((device)=>

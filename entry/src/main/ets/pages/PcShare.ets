@@ -13,9 +13,7 @@ import { DeviceRow, deviceName } from './DeviceListModel';
 import { validatedLocalName } from './LocalNameModel';
 import { PcReceivedFiles } from './PcReceivedFiles';
 import { PcDeviceCover } from './PcDeviceCover';
-import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 
-const SCREEN_RECORDING_PERMISSION = 'ohos.permission.CUSTOM_SCREEN_RECORDING';
 
 @Entry
 @Component
@@ -28,15 +26,10 @@ struct PcShare {
   @State private nameSaving:boolean=false;
   @State private nameDraft:string='';
   @State private nameMessage:string='';
-  @State private recordingStatus: string = '录屏授权：尚未检查';
-  @State private recordingSettingsOpen: boolean = false;
-  @State private recordingSettingsMessage: string = '';
   private nameEpoch:number=0;
   private nameAccount:string='';
   private nameDeviceKey:string='';
   @StorageLink('uuWindowWidth') private windowWidth:number=0;
-  @StorageLink('uuRecordingPermissionRevision') @Watch('refreshRecordingAuthorization')
-  private recordingPermissionRevision: number = 0;
   @StorageLink('uuSafeTop') private safeTop:number=12;
   @StorageLink('uuSafeBottom') private safeBottom:number=12;
   private offAuth:()=>void=()=>{};
@@ -44,7 +37,6 @@ struct PcShare {
   aboutToAppear():void {
     windowPolicy.applyRemote(false);
     if(!pcHost.supported){this.navigate('devices');return;}
-    this.refreshRecordingAuthorization();
     const host=pcHost.hostClient;
     this.offAuth=host.monitor((value:AuthView)=>{
       this.auth=value;
@@ -55,41 +47,6 @@ struct PcShare {
   }
   aboutToDisappear():void {this.nameEpoch++;this.offAuth();this.offShare();this.revealCode=false;}
 
-  onPageShow(): void {
-    this.refreshRecordingAuthorization();
-  }
-
-  private refreshRecordingAuthorization(): void {
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-    try {
-      if (!context) {
-        this.recordingStatus = '录屏授权：无法读取';
-        return;
-      }
-      const granted = abilityAccessCtrl.createAtManager().checkAccessTokenSync(
-        context.applicationInfo.accessTokenId, SCREEN_RECORDING_PERMISSION
-      ) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
-      this.recordingStatus = granted ? '录屏授权：已授予' : '录屏授权：未授予';
-    } catch (_) {
-      this.recordingStatus = '录屏授权：无法读取';
-    }
-  }
-
-  private async openRecordingSettings(): Promise<void> {
-    if (this.recordingSettingsOpen) { return; }
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-    if (!context) { return; }
-    this.recordingSettingsOpen = true;
-    this.recordingSettingsMessage = '';
-    try {
-      await abilityAccessCtrl.createAtManager().openPermissionOnSetting(context, SCREEN_RECORDING_PERMISSION);
-    } catch (_) {
-      this.recordingSettingsMessage = '无法打开录屏授权设置，请在系统设置中检查 UUHarmony 的权限。';
-    } finally {
-      this.recordingSettingsOpen = false;
-      this.refreshRecordingAuthorization();
-    }
-  }
   private currentDevice():DeviceRow|undefined {const rows=this.auth.devices.filter((row:DeviceRow)=>row.current);return rows.length===1?rows[0]:undefined;}
   private beginNameEdit():void {const row=this.currentDevice();const account=this.auth.wallpaperAccountKey||'';if(!row||!account){this.nameMessage='暂时无法获取本机名称，请刷新后重试。';return;}this.nameEpoch++;this.nameAccount=account;this.nameDeviceKey=row.key;this.nameDraft=deviceName(row);this.nameMessage='';this.editingName=true;}
   private cancelNameEdit():void {if(this.nameSaving){return;}this.nameEpoch++;this.editingName=false;this.nameDraft='';this.nameMessage='';}
@@ -206,14 +163,7 @@ struct PcShare {
   }
   @Builder permissions() {
     Column({space:8}) {
-      Text(this.recordingStatus).id('pcRecordingPermissionState').fontSize(UiFont.body).width('100%')
-      Row() {
-        UiSecondaryButton({label:'录屏授权',available:!this.recordingSettingsOpen,onAction:()=>{this.openRecordingSettings();}})
-          .id('pcRecordingPermissionSettings')
-      }.width('100%').constraintSize({maxWidth:240})
-      if (this.recordingSettingsMessage) {
-        Text(this.recordingSettingsMessage).fontSize(UiFont.caption).fontColor(UiColor.error).width('100%')
-      }
+      Text('共享时请按系统提示选择屏幕并授权录屏。').fontSize(UiFont.body).width('100%')
       Text(inputPermissionLabel(this.share.inputState)).id('pcInputState').fontSize(UiFont.body).fontColor(UiColor.text).width('100%')
       if(this.share.inputState!==2){
         Text(this.share.inputState===1?'请在鸿蒙系统弹窗中确认授权。':'若 Windows 提示「未开启被控功能」，请在这里允许键鼠控制，再从 Windows 连接。')

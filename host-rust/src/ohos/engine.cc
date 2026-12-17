@@ -75,6 +75,10 @@ std::mutex ui_mutex;
 std::mutex input_mutex;
 OH_AVCodec* encoder = nullptr;
 OH_AVScreenCapture* capture = nullptr;
+bool capture_show_cursor = false; // Protected by api_mutex, like capture.
+// Owned by this capture only. Never carry a window ID into a new session.
+std::atomic<uint32_t> capture_generation{1};
+std::atomic<int32_t> privacy_window{0};  // Also read by the remote keyboard injector.
 OHNativeWindow* surface = nullptr;
 struct VideoProfile {
   int width;
@@ -220,6 +224,8 @@ void StopEncoder() {
 }
 void StopMedia() {
   media_stopping.store(true, std::memory_order_release);
+  capture_generation.fetch_add(1);
+  privacy_window = 0;
   accept_input.store(false);
   if (capture) { OH_AVScreenCapture_StopScreenCapture(capture); OH_AVScreenCapture_Release(capture); capture = nullptr; }
   uu_host_audio_prepare(false);
@@ -415,20 +421,9 @@ extern "C" int uu_media_start_options_for_pc(int width, int height, bool sound, 
   if (code == 0 && sound) code = OH_AVScreenCapture_SetDataCallback(capture, OnCaptureData, nullptr);
   if (code == 0) code = OH_AVScreenCapture_SetMicrophoneEnabled(capture, false);
   if (code == 0) code = OH_AVScreenCapture_Init(capture, config);
-  if (code == 0 && !primary) {
-    // PcShare supplies the display ID. The system still enforces recording consent.
-    int picker_code = -1;
-    auto* strategy = OH_AVScreenCapture_CreateCaptureStrategy();
-    if (strategy) {
-      picker_code = OH_AVScreenCapture_StrategyForPickerPopUp(strategy, false);
-      if (picker_code == 0) picker_code = OH_AVScreenCapture_SetCaptureStrategy(capture, strategy);
-      OH_AVScreenCapture_ReleaseCaptureStrategy(strategy);
-    }
-    if (picker_code != 0) {
-      OH_LOG_Print(LOG_APP, LOG_WARN, 0xFF00, "UUHarmony", "Capture picker strategy unavailable: %{public}d", picker_code);
-    }
-  }
-  if (code == 0) code = OH_AVScreenCapture_ShowCursor(capture, show_cursor);
+  // Keep the system screen picker in public builds.
+  capture_show_cursor = show_cursor;
+  if (code == 0) code = OH_AVScreenCapture_ShowCursor(capture, capture_show_cursor);
   capture_profile = initial;
   capture_fps_limit.store(initial.fps_limit);
   if (code == 0) code = OH_AVScreenCapture_StartScreenCaptureWithSurface(capture, surface);
@@ -442,6 +437,35 @@ extern "C" int uu_media_start(int width,int height){return uu_media_start_option
 extern "C" void uu_media_stop() { std::lock_guard<std::mutex> lock(api_mutex); StopMedia(); }
 extern "C" int uu_media_state() { return media_error.load() ? -2 : capture_state.load(); }
 extern "C" uint64_t uu_media_frame_count() { return frame_count.load(); }
+extern "C" uint32_t uu_media_capture_generation() {
+  const auto session = capture_generation.load();
+  return !media_stopping.load() && uu_media_state() == OH_SCREEN_CAPTURE_STATE_STARTED ? session : 0;
+}
+
+extern "C" int uu_media_privacy_window(int32_t id, uint32_t session) {
+  std::lock_guard<std::mutex> lock(api_mutex);
+  // Creation and destruction are asynchronous. Ignore stale cleanup, reject stale opens.
+  if (!session || session != capture_generation.load()) return id ? -1 : 0;
+  if (!id && !privacy_window) return 0;
+  if (!capture || id < 0 || (id && (privacy_window.load() || !uu_media_capture_generation()))) return -1;
+  auto* filter = OH_AVScreenCapture_CreateContentFilter();
+  if (!filter) return -2;
+  // The exit hint is part of the mask. An empty filter clears the exclusion.
+  int code = id ? OH_AVScreenCapture_ContentFilter_AddWindowContent(filter, &id, 1) : 0;
+  if (!code) code = OH_AVScreenCapture_ExcludeContent(capture, filter);
+  OH_AVScreenCapture_ReleaseContentFilter(filter);
+  if (!code) {
+    privacy_window = id;
+    // Keep the same cursor policy when replacing or clearing the window filter.
+    // A runtime cursor update may be unsupported. The exclusion is still live.
+    const int cursor_code = OH_AVScreenCapture_ShowCursor(capture, capture_show_cursor);
+    OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "UUHarmony",
+                 "Privacy cursor embedded=%{public}d result=%{public}d", int(capture_show_cursor), cursor_code);
+  }
+  OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "UUHarmony", "Privacy filter id=%{public}d result=%{public}d", id, code);
+  return code;
+}
+
 extern "C" uint64_t uu_media_output_size() { return encoded_size.load(); }
 extern "C" uint32_t uu_media_capture_fps_limit() {
   return uu_media_state() == OH_SCREEN_CAPTURE_STATE_STARTED ? capture_fps_limit.load() : 0;
@@ -638,6 +662,11 @@ extern "C" int x11_key_symbol(unsigned long symbol, int down) {
   const int key = KeyCode(symbol); if (key < 0) return -1;
   std::lock_guard<std::mutex> lock(input_mutex);
   if (!down && !held_keys.count(key)) return 0;
+  // Reserve Ctrl+Alt+Shift+Esc for local recovery. Ordinary remote Esc is unchanged.
+  if (down && key == KEYCODE_ESCAPE && privacy_window.load() &&
+      (held_keys.count(KEYCODE_CTRL_LEFT) || held_keys.count(KEYCODE_CTRL_RIGHT)) &&
+      (held_keys.count(KEYCODE_ALT_LEFT) || held_keys.count(KEYCODE_ALT_RIGHT)) &&
+      (held_keys.count(KEYCODE_SHIFT_LEFT) || held_keys.count(KEYCODE_SHIFT_RIGHT))) return 0;
   int code = SendKey(key, down != 0);
   if (code == 0) { if (down) held_keys.insert(key); else held_keys.erase(key); }
   return code;
