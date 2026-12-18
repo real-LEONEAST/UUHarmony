@@ -1,11 +1,11 @@
 import { UiColor } from './UiFoundation';
 import { RemoteImeClient } from './RemoteImeClient';
 import { inputMethod } from '@kit.IMEKit';
-import { ComputerKey, COMPUTER_ROWS, FUNCTION_ROWS, MODIFIER_KEYS, NUMBER_ROWS } from './RemoteKeyboardKeys';
+import { ComputerKey, FULL_ROWS, CONTROL_ROWS, COMPUTER_ROWS, FUNCTION_ROWS, MODIFIER_KEYS, NUMBER_ROWS } from './RemoteKeyboardKeys';
 import { validCommittedText } from './MobileInput';
 import { MOBILE_TEXT_DOCK_HEIGHT } from './RemotePresentationModel';
 import { DEFAULT_KEYBOARD_SHORTCUTS, KeyboardShortcut, MODIFIER_CHOICES, ModifierChoice,
-  formatShortcutLabel, paginateShortcuts, parseCustomShortcuts, serializeCustomShortcuts,
+  formatShortcutLabel, shortcutRows, shortcutWidth, parseCustomShortcuts, serializeCustomShortcuts,
   shortcutKeyLabelByCode } from './KeyboardShortcutModel';
 import { DraftSwipeBackspaceSession, LiveSwipeAction, LiveSwipeBackspaceTracker,
   SwipeStepResult } from './SwipeBackspaceModel';
@@ -24,7 +24,7 @@ const BACKSPACE_REPEAT_INTERVAL:number=70;
 const BACKSPACE_LIVE_REPEAT_INTERVAL:number=140;
 // Live mode waits a little longer before the first repeat to avoid stray deletes.
 const BACKSPACE_LIVE_FIRST_DELAY:number=400;
-const SHORTCUTS_PER_PAGE:number=4;
+
 
 @Component
 export struct RemoteKeyboardDock {
@@ -40,6 +40,12 @@ export struct RemoteKeyboardDock {
   @Prop detachedWindow:boolean=false;
   @Prop pcMode:boolean=false;
   @Prop initialCollapsed:boolean=false;
+  @Prop fullLayout:boolean=false;
+  onFullLayout:(full:boolean)=>void=()=>{};
+  @Prop dockWidth:number=0;
+  @Prop draftHistory:string[]=[];
+  onClearHistory:()=>void=()=>{};
+  @State private fullNumbers:boolean=true;
   @Prop initialDraft:string='';
   onModifier:(key:number)=>void=()=>{};
   onKey:(key:number,label:string)=>void=()=>{};
@@ -76,6 +82,7 @@ export struct RemoteKeyboardDock {
   @State private collapsed:boolean=false;
   @State private customShortcuts:KeyboardShortcut[]=[];
   @State private shortcutEditorOpen:boolean=false;
+  @State private shortcutSpace:number=280;
   @State private shortcutPage:number=0;
   @State private editorModifiers:number[]=[];
   @State private editorKeyCode:number=65;
@@ -224,6 +231,18 @@ export struct RemoteKeyboardDock {
     if(!this.editingDraft()||!this.available){return;}
     this.draftComposing=!!preview?.value;
     if(!this.draftComposing){this.setDraft(text);}
+  }
+  private historyMenu():MenuElement[] {
+    const entries:MenuElement[]=this.draftHistory.map((text:string):MenuElement=>{
+      return {value:text.replace(/\s+/g,' ').slice(0,36),action:()=>{
+        if(!this.available||this.draftComposing||!this.editingDraft()){return;}
+        this.setDraft(text);
+        this.refocusDraft();
+      }};
+    });
+    if(!entries.length){entries.push({value:'暂无发送记录',enabled:false,action:()=>{}});}
+    else{entries.push({value:'清空本次记录',action:()=>this.onClearHistory()});}
+    return entries;
   }
   private sendDraft():void {
     if(!this.editingDraft()||!this.available||this.draftComposing||!validCommittedText(this.draft)){return;}
@@ -414,6 +433,8 @@ export struct RemoteKeyboardDock {
   private choose(page:number):void {
     if(page===0){this.activate();return;}
     this.cancelFocus();this.clearBackspace();
+    if(this.editingDraft()&&!this.nativeOnly){this.stopDraftEditing();}
+    if(page!==2){this.shortcutEditorOpen=false;}
     this.page=page;
     this.onLayoutChange(this.collapsed,this.page,this.shortcutEditorOpen);
     if(this.editingDraft()){
@@ -550,7 +571,7 @@ export struct RemoteKeyboardDock {
   keyRow(keys:ComputerKey[],height:number){
     Row({space:KEY_ROW_GAP}){
       ForEach(keys,(key:ComputerKey)=>{Row(){this.keyCap(key,height,key.code>=37&&key.code<=40)}.layoutWeight(key.weight)},
-        (key:ComputerKey)=>key.code.toString())
+        (key:ComputerKey,index:number)=>key.code.toString()+'_'+index)
     }.width('100%')
   }
   @Builder
@@ -638,12 +659,12 @@ export struct RemoteKeyboardDock {
       Text(item.label).fontSize(11).fontColor(UiColor.text).maxLines(1)
         .textOverflow({overflow:TextOverflow.Ellipsis}).textAlign(TextAlign.Center).width('100%')
     }.focusOnTouch(false).id('shortcut_'+item.id)
-      .layoutWeight(1).height(34).padding({left:6,right:6})
+      .width(shortcutWidth(item.label,this.shortcutSpace)).height(34).padding({left:4,right:4})
       .backgroundColor(UiColor.neutralSoft).border({width:1,color:UiColor.divider,radius:8}).borderRadius(8)
       .enabled(this.available&&!this.composing)
       .onClick(()=>this.sendShortcut(item))
   }
-  private shortcutPages():KeyboardShortcut[][] {return paginateShortcuts(this.allShortcuts(),SHORTCUTS_PER_PAGE);}
+  private shortcutPages():KeyboardShortcut[][] {return shortcutRows(this.allShortcuts(),this.shortcutSpace);}
   private shortcutPageCount():number {return this.shortcutPages().length;}
   private clampShortcutPage():void {
     const last=Math.max(0,this.shortcutPageCount()-1);
@@ -683,11 +704,15 @@ export struct RemoteKeyboardDock {
       Column({space:3}){
         Swiper(this.shortcutSwiper){
           ForEach(this.shortcutPages(),(page:KeyboardShortcut[],index:number)=>{
-            Row({space:6}){
+            Row({space:4}){
               ForEach(page,(item:KeyboardShortcut)=>{this.shortcutChip(item)},(item:KeyboardShortcut)=>item.id)
             }.width('100%').height(34)
-          },(_page:KeyboardShortcut[],index:number)=>'shortcutPage'+index)
+          },(_page:KeyboardShortcut[],index:number)=>'shortcutPage'+index+'_'+this.shortcutSpace+'_'+_page.map((item:KeyboardShortcut)=>item.id).join('|'))
         }.id('shortcutPages').width('100%').height(34).clip(true).indicator(false).loop(false).duration(200)
+          .onAreaChange((_old:Area,area:Area)=>{
+            const width=Math.floor(Number(area.width));
+            if(width>0&&width!==this.shortcutSpace){this.shortcutSpace=width;this.clampShortcutPage();}
+          })
           .index(this.shortcutPage).onChange((index:number)=>{this.shortcutPage=index;})
           .onAxisEvent((event:AxisEvent)=>this.shortcutAxis(event))
         if(this.shortcutPageCount()>1){this.shortcutDots()}
@@ -696,7 +721,7 @@ export struct RemoteKeyboardDock {
         .width(34).height(34).padding(0).fontSize(20).fontColor(UiColor.primary)
         .backgroundColor(UiColor.primarySoft).borderRadius(8)
         .accessibilityText(this.shortcutEditorOpen?'收起自定义快捷键':'添加自定义快捷键')
-        .onClick(()=>this.setEditorOpen(!this.shortcutEditorOpen))
+        .onClick(()=>{if(this.page===1){this.choose(2);}this.setEditorOpen(!this.shortcutEditorOpen);})
     }.width('100%').alignItems(VerticalAlign.Top)
   }
   @Builder
@@ -743,7 +768,7 @@ export struct RemoteKeyboardDock {
         Row({space:8}){
           this.computerPageButton('字符键',0)
           this.computerPageButton('功能与方向',1)
-        }.width('100%').height(24).justifyContent(FlexAlign.Center)
+        }.width('100%').height(28).justifyContent(FlexAlign.Center)
       }
       if(this.customShortcuts.length>0){
         Flex({wrap:FlexWrap.Wrap}){
@@ -761,50 +786,116 @@ export struct RemoteKeyboardDock {
       }
     }.width('100%')
   }
+  private inlineTabs():boolean {return !this.pcMode&&this.dockWidth>=490;}
+  @Builder
+  keyboardTabs(){
+    this.tab('快捷键',2)
+    this.tab('电脑键盘',1)
+  }
+  @Builder
+  layoutButton(){
+    Button(this.fullLayout?'切换精简键盘':'切换全键盘',{type:ButtonType.Normal})
+      .id('switchComputerLayout').focusOnTouch(false).height(28).padding({left:8,right:8}).fontSize(12)
+      .backgroundColor(UiColor.primarySoft).fontColor(UiColor.primary).borderRadius(8)
+      .onClick(()=>{this.clearBackspace();this.onFullLayout(!this.fullLayout);})
+  }
+  @Builder
+  keyboardMenu(){
+    Button('⌨',{type:ButtonType.Normal}).width(34).height(40).fontSize(18).padding(0).borderRadius(8)
+      .backgroundColor(UiColor.neutralSoft).fontColor(UiColor.primary).focusOnTouch(false)
+      .accessibilityText('切换键盘').bindMenu([
+        {value:'输入法',action:()=>this.choose(0)},
+        {value:'快捷键',action:()=>this.choose(2)},
+        {value:'电脑键盘',action:()=>this.choose(1)}
+      ],{placement:Placement.TopRight})
+  }
+  private fullHeight():number {
+    return Math.max(26,Math.min(32,Math.floor((this.maxHeight-(this.pcMode?(this.showDragHandle()?166:130):100))/6)));
+  }
+  @Builder
+  sideTab(label:string,numbers:boolean){
+    Button(label,{type:ButtonType.Normal}).layoutWeight(1).height(this.fullHeight()).fontSize(11).padding(0)
+      .focusOnTouch(false).borderRadius(6).backgroundColor(this.fullNumbers===numbers?UiColor.primary:UiColor.neutralSoft)
+      .fontColor(this.fullNumbers===numbers?UiColor.onPrimary:UiColor.text).onClick(()=>{this.fullNumbers=numbers;})
+  }
+  @Builder
+  fullKeyboard(){
+    Scroll(){
+      Scroll(){
+        Row({space:8}){
+          Column(){this.matrix(FULL_ROWS,this.fullHeight())}.layoutWeight(15)
+          Column({space:KEY_ROW_GAP}){
+            Row({space:2}){this.sideTab('控制键',false);this.sideTab('数字键',true)}.width('100%')
+            if(this.fullNumbers){this.matrix(NUMBER_ROWS,this.fullHeight())}
+            else{this.matrix(CONTROL_ROWS,this.fullHeight())}
+          }.layoutWeight(4)
+        }.width(Math.max(640,this.dockWidth-22))
+      }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
+    }.width('100%').constraintSize({maxHeight:Math.max(36,this.maxHeight-(this.pcMode?(this.showDragHandle()?146:110):72))})
+  }
   build(){
     Column({space:this.compactTextBar()?0:this.page===1?6:8}){
       if(this.showDragHandle()){this.dragHandle()}
-      Row({space:4}){
-        if(this.compactTextBar()||this.nativeOnly){
-          Button(this.batchMode?'整段发送 ⇄':'实时输入 ⇄',{type:ButtonType.Normal}).id('keyboardInputMode')
-            .focusOnTouch(false).width(64).height(40).padding(0).fontSize(12)
-            .fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).borderRadius(8)
-            .accessibilityText(this.batchMode?'整段发送，轻点切换到实时输入':'实时输入，轻点切换到整段发送')
-            .onClick(()=>this.toggleInputMode())
+      if(!this.pcMode&&!this.collapsed&&this.page===1&&this.fullLayout){
+        Row({space:5}){
+          Column(){this.shortcutBar()}.layoutWeight(1)
+          this.layoutButton()
+          this.tab('输入法',0)
+          this.closeButton()
+        }.width('100%')
+      }else{
+        Row({space:4}){
+          if(this.compactTextBar()||this.nativeOnly){
+            Button(this.batchMode?'整段发送 ⇄':'实时输入 ⇄',{type:ButtonType.Normal}).id('keyboardInputMode')
+              .focusOnTouch(false).width(86).height(40).padding(0).fontSize(12)
+              .fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).borderRadius(8)
+              .accessibilityText(this.batchMode?'整段发送，轻点切换到实时输入':'实时输入，轻点切换到整段发送')
+              .onClick(()=>this.toggleInputMode())
+          }
+          if(this.editingDraft()){
+            if(!this.pcMode){
+              Button({type:ButtonType.Normal}){
+                Image($r('app.media.keyboard_history')).width(20).height(20).fillColor(UiColor.secondary)
+              }.id('draftHistory').width(30).height(40).padding(0).borderRadius(8).focusOnTouch(false)
+                .backgroundColor(UiColor.neutralSoft).accessibilityText('本次发送记录，选择后填入输入框')
+                .enabled(this.available&&!this.draftComposing).bindMenu(this.historyMenu(),{placement:Placement.TopLeft})
+            }
+            TextArea({text:this.draft,placeholder:this.available?'输入文字':'输入已暂停',controller:this.draftEditor})
+              .id('remoteDraftText').layoutWeight(1).constraintSize({minWidth:24}).height(40)
+              .padding({left:8,right:8,top:9,bottom:9})
+              .fontSize(14).fontColor(UiColor.text).placeholderColor(UiColor.secondary).backgroundColor(UiColor.neutralSoft)
+              .borderRadius(8).maxLength(4096).enterKeyType(EnterKeyType.NEW_LINE)
+              .enabled(this.available)
+              .onChange((text:string,preview?:PreviewText)=>this.updateDraft(text,preview))
+            this.backspaceButton()
+            Button('发送',{type:ButtonType.Normal}).id('sendRemoteDraft').focusOnTouch(false)
+              .width(42).height(40).padding(0).fontSize(13).fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary)
+              .borderRadius(8).enabled(this.available&&!this.draftComposing&&validCommittedText(this.draft))
+              .onClick(()=>this.sendDraft())
+          }else{
+            Text(!this.compactTextBar()?'输入法':this.composing?this.previewText:this.nativeInput?'外接键盘模式 · 点此使用手机输入法':this.imeStatus)
+              .id('remoteText').focusable(true).focusOnTouch(true).layoutWeight(1).constraintSize({minWidth:48}).height(this.compactTextBar()?40:34)
+              .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontSize(this.compactTextBar()?14:13)
+              .textAlign(this.compactTextBar()?TextAlign.Start:TextAlign.Center)
+              .fontColor(this.composing?UiColor.text:UiColor.secondary)
+              .backgroundColor(this.compactTextBar()?UiColor.neutralSoft:Color.Transparent).borderRadius(8).padding({left:8,right:8})
+              .onClick(()=>this.activate()).onFocus(()=>{this.focused=true;this.onFocusChange(true);this.attachIme();}).onBlur(()=>this.editorBlur())
+              .onKeyPreIme((event:KeyEvent)=>this.physical(event))
+            this.backspaceButton()
+          }
+          if(!this.collapsed&&this.inlineTabs()){this.keyboardTabs()}
+          if(this.pcMode&&!this.detachedWindow&&!this.collapsed){this.popoutButton()}
+          if(this.detachedWindow){this.dockBackButton()}
+          if(this.pcMode){this.collapseButton()}else if(!this.inlineTabs()){this.keyboardMenu()}
+          this.closeButton()
+        }.width('100%')
+        if(!this.collapsed&&this.pcMode){
+          Row({space:4}){this.keyboardTabs();Blank();if(this.page===1){this.layoutButton()}}.width('100%').height(28)
         }
-        if(this.editingDraft()){
-          TextArea({text:this.draft,placeholder:this.available?'输入文字':'输入已暂停',controller:this.draftEditor})
-            .id('remoteDraftText').layoutWeight(1).constraintSize({minWidth:160}).height(40)
-            .padding({left:8,right:8,top:9,bottom:9})
-            .fontSize(14).fontColor(UiColor.text).placeholderColor(UiColor.secondary).backgroundColor(UiColor.neutralSoft)
-            .borderRadius(8).maxLength(4096).enterKeyType(EnterKeyType.NEW_LINE)
-            .enabled(this.available)
-            .onChange((text:string,preview?:PreviewText)=>this.updateDraft(text,preview))
-          this.backspaceButton()
-          Button('发送',{type:ButtonType.Normal}).id('sendRemoteDraft').focusOnTouch(false)
-            .width(42).height(40).padding(0).fontSize(13).fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary)
-            .borderRadius(8).enabled(this.available&&!this.draftComposing&&validCommittedText(this.draft))
-            .onClick(()=>this.sendDraft())
-        }else{
-          Text(!this.compactTextBar()?'输入法':this.composing?this.previewText:this.nativeInput?'外接键盘模式 · 点此使用手机输入法':this.imeStatus)
-            .id('remoteText').focusable(true).focusOnTouch(true).layoutWeight(1).constraintSize({minWidth:160}).height(this.compactTextBar()?40:34)
-            .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontSize(this.compactTextBar()?14:13)
-            .textAlign(this.compactTextBar()?TextAlign.Start:TextAlign.Center)
-            .fontColor(this.composing?UiColor.text:UiColor.secondary)
-            .backgroundColor(this.compactTextBar()?UiColor.neutralSoft:Color.Transparent).borderRadius(8).padding({left:8,right:8})
-            .onClick(()=>this.activate()).onFocus(()=>{this.focused=true;this.onFocusChange(true);this.attachIme();}).onBlur(()=>this.editorBlur())
-            .onKeyPreIme((event:KeyEvent)=>this.physical(event))
-          this.backspaceButton()
-        }
-        if(this.pcMode&&!this.detachedWindow&&!this.collapsed){this.popoutButton()}
-        if(this.detachedWindow){this.dockBackButton()}
-        this.collapseButton()
-        this.closeButton()
-      }.width('100%')
-      if(!this.collapsed){
-        Row({space:4}){this.tab('快捷键',2);this.tab('电脑键盘',1);Blank()}.width('100%').height(28)
       }
-      if(!this.collapsed&&this.page===1){
+      if(!this.collapsed&&this.page===1&&this.fullLayout){
+        this.fullKeyboard()
+      }else if(!this.collapsed&&this.page===1){
         this.modifierBar()
         if(this.numberPad){
           this.keyboardGrid(NUMBER_ROWS)
@@ -815,7 +906,7 @@ export struct RemoteKeyboardDock {
           }.id('computerKeyboardPages').width('100%').height(this.computerGridHeight()).clip(true)
             .indicator(false).loop(false).duration(220).index(this.computerPage).onChange((index:number)=>{this.computerPage=index;})
         }
-        Row({space:8}){this.computerPageButton('字符键',0);this.computerPageButton('功能与方向',1)}
+        Row({space:8}){this.computerPageButton('字符键',0);this.computerPageButton('功能与方向',1);if(!this.pcMode){this.layoutButton()}}
           .width('100%').height(24).justifyContent(FlexAlign.Center)
       }else if(!this.collapsed&&this.page===2){
         Scroll(){Column({space:8}){
@@ -833,7 +924,7 @@ export struct RemoteKeyboardDock {
           .width('100%').scrollBar(BarState.Auto)
       }
     }.id('remoteKeyboardDock').padding(this.compactTextBar()?5:10).width('100%')
-      .height(this.collapsed?'auto':this.compactTextBar()?MOBILE_TEXT_DOCK_HEIGHT:'auto')
+      .height(this.compactTextBar()&&!this.collapsed&&!this.pcMode?MOBILE_TEXT_DOCK_HEIGHT:'auto')
       .constraintSize({maxHeight:this.maxHeight})
       .backgroundColor(UiColor.surface).foregroundColor(UiColor.text).borderRadius(12).border({width:1,color:UiColor.divider}).clip(true)
       .onTouch((e:TouchEvent)=>e.stopPropagation())

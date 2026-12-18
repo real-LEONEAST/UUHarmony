@@ -50,3 +50,25 @@ export const NUMBER_ROWS:ComputerKey[][]=[
   [new ComputerKey('1',97),new ComputerKey('2',98),new ComputerKey('3',99),new ComputerKey('Enter',13)],
   [new ComputerKey('0',96,2),new ComputerKey('.',110),new ComputerKey('Del',46)]
 ];
+
+// Six desktop rows. Reuse the original VK definitions and modifier dispatch.
+export const FULL_ROWS:ComputerKey[][]=[
+  [new ComputerKey('Esc',27,1.5),...FUNCTION_ROWS[1].slice(0,3),...FUNCTION_ROWS[2].slice(0,3),
+    ...FUNCTION_ROWS[3].slice(0,3),...FUNCTION_ROWS[4].slice(0,3)],
+  [new ComputerKey('`',192),...COMPUTER_ROWS[1],new ComputerKey('-',189),new ComputerKey('=',187),
+    new ComputerKey('⌫',8,2,'','退格')],
+  [new ComputerKey('Tab',9,1.5),...COMPUTER_ROWS[2],new ComputerKey('[',219),new ComputerKey(']',221),
+    new ComputerKey('\\',220,1.5)],
+  [new ComputerKey('Caps',20,1.8),...COMPUTER_ROWS[3].slice(0,9),new ComputerKey(';',186),
+    new ComputerKey("'",222),new ComputerKey('Enter',13,2.2)],
+  [new ComputerKey('Shift',160,2.3,'Shift'),...COMPUTER_ROWS[4].slice(0,7),new ComputerKey(',',188),
+    new ComputerKey('.',190),new ComputerKey('/',191),new ComputerKey('Shift',160,2.7,'Shift')],
+  [new ComputerKey('Ctrl',162,1.4,'Ctrl'),new ComputerKey('Win',91,1.3,'Win'),new ComputerKey('Alt',164,1.3,'Alt'),
+    new ComputerKey('Space',32,5.6,'','空格'),new ComputerKey('Alt',164,1.3,'Alt'),
+    new ComputerKey('Win',91,1.3,'Win'),new ComputerKey('菜单',93,1.4),new ComputerKey('Ctrl',162,1.4,'Ctrl')]
+];
+
+export const CONTROL_ROWS:ComputerKey[][]=[
+  FUNCTION_ROWS[0].slice(3),FUNCTION_ROWS[1].slice(3),FUNCTION_ROWS[2].slice(3),
+  [new ComputerKey('↑',38,1,'','向上')],FUNCTION_ROWS[4].slice(3)
+];

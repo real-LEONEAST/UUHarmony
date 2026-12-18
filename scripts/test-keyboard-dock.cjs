@@ -233,7 +233,7 @@ test('PC keyboard entry resets expansion on each open without losing the local d
   assert.equal(viewer.batchKeyboard, false);
   assert.equal(viewer.keyboardCollapsed, false);
   assert.ok(desktop.includes('initialCollapsed:pcHost.supported&&this.keyboardCollapsed'));
-  assert.ok(desktop.includes('this.keyboardCollapsed?480:540'));
+  assert.ok(desktop.includes('this.keyboardCollapsed?480:this.fullPc?840:540'));
 });
 
 test('the detached keyboard window is titled and defaults compact', () => {
@@ -257,22 +257,22 @@ test('dock has one input mode button, a dock-back control and the renamed title'
   assert.ok(dock.includes('this.onDraftChange(text)'));
 });
 
-test('mobile page 0 keeps the shortcut tabs visible and page switches never grab the IME', () => {
+test('mobile page 0 keeps keyboard access on one row and page switches never grab the IME', () => {
   const model = source('RemotePresentationModel.ts');
-  assert.ok(model.includes('MOBILE_TEXT_DOCK_HEIGHT:number=78'));
+  assert.ok(model.includes('MOBILE_TEXT_DOCK_HEIGHT:number=52'));
   const dock = source('RemoteKeyboardDock.ets');
   const choose = dock.slice(dock.indexOf('  private choose('), dock.indexOf('  private pressKey('));
   assert.ok(choose.includes('this.page=page'));
   assert.ok(choose.includes('this.stopIme()'));
   assert.equal(choose.includes('focusReceiver'), false);
   assert.ok(choose.includes('if(page===0){this.activate();return;}'));
-  assert.ok(dock.includes(".height(this.collapsed?'auto':this.compactTextBar()?MOBILE_TEXT_DOCK_HEIGHT:'auto')"));
+  assert.ok(dock.includes(".height(this.compactTextBar()&&!this.collapsed&&!this.pcMode?MOBILE_TEXT_DOCK_HEIGHT:'auto')"));
   assert.ok(dock.includes("this.tab('快捷键',2)"));
 });
 
 test('the input field is the only weighted element in the dock top row', () => {
   const dock = source('RemoteKeyboardDock.ets');
-  assert.ok(dock.includes(".id('remoteDraftText').layoutWeight(1).constraintSize({minWidth:160})"));
+  assert.ok(dock.includes(".id('remoteDraftText').layoutWeight(1).constraintSize({minWidth:24})"));
   assert.ok(dock.includes('.id(\'keyboardTab\'+index).width(72)'));
   assert.equal(dock.includes("this.tab('快捷键',2).layoutWeight"), false);
   assert.equal((dock.match(/this\.tab\('快捷键',2\)/g) || []).length, 1);
@@ -354,4 +354,124 @@ test('the clipboard panel keeps the compliant PasteButton', () => {
   assert.ok(line.includes('text:PasteDescription.PASTE'));
   assert.ok(line.includes('pushLocalClipboardNow()'));
   assert.ok(line.includes('paste_button_denied'));
+});
+
+test('compact shortcut rows fit the available width without dropping custom keys', () => {
+  const { shortcutRows, shortcutWidth } = vm.runInNewContext(stripTypeScriptTypes(
+    modelCode + '\n({shortcutRows, shortcutWidth})'));
+  const keys = [...DEFAULT_KEYBOARD_SHORTCUTS, new KeyboardShortcut('custom', 'Ctrl+Alt+Shift+K', [162,164,160], 75, true)];
+  assert.equal(shortcutRows(DEFAULT_KEYBOARD_SHORTCUTS, 480).length, 1);
+  assert.equal(shortcutRows(keys, 650).length, 1);
+  for (const width of [90, 280, 480, 650]) {
+    const rows = shortcutRows(keys, width);
+    assert.deepEqual(Array.from(rows.flat()), keys);
+    for (const row of rows) {
+      assert.ok(row.reduce((sum,key) => sum + shortcutWidth(key.label,width) + 4, -4) <= width);
+    }
+  }
+});
+
+test('keyboard avoids a recent click or aligns the bottom without modifying zoom and pan', () => {
+  const { keyboardPan } = vm.runInNewContext(stripTypeScriptTypes(
+    arkCode('RemotePresentationModel.ts') + '\n({keyboardPan})'));
+  const view = Object.freeze({scale:1.5,x:35,y:10});
+  assert.deepEqual({...keyboardPan(500,400,200,view,-1)}, {scale:1.5,x:35,y:-350});
+  assert.deepEqual({...keyboardPan(500,400,200,view,0.3)}, view);
+  assert.equal(keyboardPan(500,400,200,view,0.7).y, -202);
+  assert.equal(keyboardPan(800,200,600,{scale:1,x:0,y:0},-1).y, 0);
+});
+
+test('full keyboard includes desktop keys, both modifiers and interchangeable side panels', () => {
+  const { FULL_ROWS, CONTROL_ROWS, NUMBER_ROWS } = vm.runInNewContext(stripTypeScriptTypes(
+    arkCode('RemoteKeyboardKeys.ts') + '\n({FULL_ROWS,CONTROL_ROWS,NUMBER_ROWS})'));
+  assert.equal(FULL_ROWS.length,6);
+  const codes=FULL_ROWS.flat().map(key=>key.code);
+  for(const code of [8,9,13,20,27,32,93, ...Array.from({length:12},(_,i)=>112+i),
+    ...Array.from({length:26},(_,i)=>65+i), ...Array.from({length:10},(_,i)=>48+i)]) {
+    assert.ok(codes.includes(code), 'missing VK '+code);
+  }
+  for(const code of [160,162,164,91]) assert.equal(codes.filter(c=>c===code).length,2);
+  for(const code of [37,38,39,40,45,46]) assert.ok(CONTROL_ROWS.flat().some(k=>k.code===code));
+  for(let code=96;code<=105;code++) assert.ok(NUMBER_ROWS.flat().some(k=>k.code===code));
+  const dock=source('RemoteKeyboardDock.ets');
+  assert.ok(!dock.includes("this.tab('全键盘',3)"));
+  assert.ok(!dock.includes("value:'全键盘'"));
+  assert.ok(dock.includes("this.page===1&&this.fullLayout"));
+  assert.ok(dock.includes("this.onFullLayout(!this.fullLayout)"));
+  assert.ok(dock.includes("if(this.pcMode){this.collapseButton()}"));
+  assert.ok(dock.includes("key.code.toString()+'_'+index"));
+});
+
+test('batch history is deduplicated, most recent first, bounded and never auto-sends', () => {
+  const {rememberDraft}=vm.runInNewContext(stripTypeScriptTypes(modelCode+'\n({rememberDraft})'));
+  let rows=[];
+  for(let i=0;i<12;i++) rows=rememberDraft(rows,String(i));
+  assert.deepEqual(Array.from(rememberDraft(rows,'5')),['5','11','10','9','8','7','6','4','3','2']);
+  const dock=source('RemoteKeyboardDock.ets');
+  const actions=dock.slice(dock.indexOf('  private historyMenu('),dock.indexOf('  private sendDraft('));
+  assert.ok(actions.includes('this.setDraft(text)'));
+  assert.ok(actions.includes('this.onClearHistory()'));
+  assert.ok(!actions.includes('onSendDraft'));
+});
+
+test('toolbar defaults to always visible, remembers the selected delay and ignores invalid values', async () => {
+  const storage=createStore();
+  const api=load(storage);
+  const prefs=new api.RemotePreferences({});
+  assert.equal(prefs.loadRailDelay(),0);
+  for(const seconds of [5,10,30,0]){
+    assert.equal(await prefs.saveRailDelay(seconds),true);
+    assert.equal(new api.RemotePreferences({}).loadRailDelay(),seconds);
+  }
+  storage.putSync('railDelaySeconds',-1);
+  assert.equal(prefs.loadRailDelay(),0);
+});
+
+test('keyboard layout defaults and saved choices are independent for portrait, landscape and PC',async()=>{
+  const state=createStore();
+  const api=load(state);
+  const initial=new api.RemotePreferences({});
+  const choices=prefs=>[prefs.loadFullKeyboard(false,false),prefs.loadFullKeyboard(false,true),
+    prefs.loadFullKeyboard(true,false),prefs.loadFullKeyboard(true,true)];
+  assert.deepEqual(choices(initial),[false,true,true,true]);
+  await initial.saveFullKeyboard(false,true,false);
+  assert.deepEqual(choices(new api.RemotePreferences({})),[false,false,true,true]);
+  await initial.saveFullKeyboard(false,false,true);
+  assert.deepEqual(choices(new api.RemotePreferences({})),[true,false,true,true]);
+  await initial.saveFullKeyboard(true,true,false);
+  assert.deepEqual(choices(new api.RemotePreferences({})),[true,false,false,false]);
+});
+
+test('rotating an open keyboard switches profiles without overwriting other choices',()=>{
+  const desktop=source('RemoteDesktop.ets');
+  const methods=desktop.slice(desktop.indexOf('  private fullKeyboardLayout('),desktop.indexOf('  private keyboardHeight('));
+  const pcHost={supported:false};
+  const Page=vm.runInNewContext(stripTypeScriptTypes('class Page { '+methods+' } Page'),{pcHost});
+  const page=Object.assign(new Page(),{viewportW:800,viewportH:360,fullPc:true,fullLandscape:true,fullPortrait:false});
+  assert.equal(page.fullKeyboardLayout(),true);
+  page.viewportH=1000;
+  assert.equal(page.fullKeyboardLayout(),false);
+  page.setFullKeyboard(true);
+  page.viewportH=360;
+  page.setFullKeyboard(false);
+  page.viewportH=1000;
+  assert.equal(page.fullKeyboardLayout(),true);
+  page.viewportH=360;
+  assert.equal(page.fullKeyboardLayout(),false);
+  pcHost.supported=true;
+  assert.equal(page.fullKeyboardLayout(),true);
+});
+
+test('rail button remembers each orientation and rejects invalid positions',async()=>{
+  const storage=createStore();
+  const api=load(storage);
+  const prefs=new api.RemotePreferences({});
+  same(prefs.loadRailPosition(true),[]);
+  assert.equal(await prefs.saveRailPosition(true,1,0.8),true);
+  assert.equal(await prefs.saveRailPosition(false,0.2,0),true);
+  const restored=new api.RemotePreferences({});
+  same(restored.loadRailPosition(true),[1,0.8]);
+  same(restored.loadRailPosition(false),[0.2,0]);
+  storage.putSync('railPortraitXY',[0.5,1.2]);
+  same(restored.loadRailPosition(false),[]);
 });

@@ -9,6 +9,8 @@ struct PcKeyboardWindow {
   @State @Watch('batchChanged') private batch:boolean=false;
   @State private available:boolean=false;
   @State private desktopTitle:string='整段发送输入框';
+  @State private fullLayout:boolean=true;
+  @State private dockWidth:number=464;
   @State private collapsed:boolean=true;
   @State private draft:string='';
   @State private contentHeight:number=0;
@@ -26,6 +28,7 @@ struct PcKeyboardWindow {
     this.batch=this.bridge.batchMode();
     this.available=this.bridge.available();
     this.collapsed=this.bridge.collapsed();
+    this.fullLayout=this.bridge.fullLayout();
     this.draft=this.bridge.draftText();
     this.desktopTitle=this.bridge.desktopName()||'整段发送输入框';
     this.timer=setInterval(()=>this.poll(),300);
@@ -49,7 +52,7 @@ struct PcKeyboardWindow {
     if(title!==this.desktopTitle){this.desktopTitle=title;}
   }
   private syncSize():void {
-    pcKeyboardWindows.resizeHeight(this.contentHeight,this.collapsed,this.shortcutEditorOpen,this.layoutPage===1);
+    pcKeyboardWindows.resizeHeight(this.contentHeight,this.collapsed,this.shortcutEditorOpen,this.layoutPage===1,this.fullLayout);
   }
   private layoutChanged(collapsed:boolean,page:number,editorOpen:boolean):void {
     this.collapsed=collapsed;
@@ -73,9 +76,12 @@ struct PcKeyboardWindow {
     Column({space:0}){
       Column({space:0}){
         RemoteKeyboardDock({composing:this.composing,batchMode:this.batch,available:this.available,
-          resetToken:0,nativeOnly:true,detachedWindow:true,pcMode:false,modifiers:'',hint:'',
+          resetToken:0,nativeOnly:true,detachedWindow:true,pcMode:true,modifiers:'',hint:'',
           initialCollapsed:this.collapsed,initialDraft:this.draft,
-          maxHeight:320,imeVisible:false,
+          maxHeight:this.fullLayout?400:320,imeVisible:false,dockWidth:this.dockWidth,
+          fullLayout:this.fullLayout,onFullLayout:(full:boolean)=>{
+            this.fullLayout=full;this.bridge.setFullLayout(full);this.syncSize();
+          },
           onModifier:(key:number)=>this.bridge.onModifier(key),
           onKey:(key:number,label:string)=>this.bridge.onKey(key,label),
           onCombo:(modifiers:number[],key:number,label:string)=>this.bridge.onCombo(modifiers,key,label),
@@ -97,6 +103,7 @@ struct PcKeyboardWindow {
           saveShortcuts:(json:string)=>this.bridge.saveShortcuts(json),
           inputCongested:()=>this.bridge.inputCongested()})
       }.width('100%').onAreaChange((_old:Area,area:Area)=>{
+        this.dockWidth=Number(area.width);
         const height=Number(area.height);
         if(height>0&&Math.abs(height-this.contentHeight)>=2){
           this.contentHeight=height;

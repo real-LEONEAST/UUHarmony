@@ -98,7 +98,7 @@ export function interactionFeedback(state: RemoteInteractionState): RemoteIntera
     return new RemoteInteractionFeedback('操作已暂停', '关闭' + state.panel + '后自动恢复桌面操作。', 'paused');
   }
   if (state.keyboard) {
-    return new RemoteInteractionFeedback('键盘输入', '桌面触控已暂停；完成选词后点击发送，关闭键盘恢复。', 'paused');
+    return new RemoteInteractionFeedback('键盘输入', '可直接操作键盘上方的桌面，完成选词后点击发送。', 'ready');
   }
   if (state.externalKeyboard && !state.canvasFocused) {
     return new RemoteInteractionFeedback(inputModeLabel(state.mode) + ' · 可操作', '外接键盘待获取焦点，点击桌面后输入；Ctrl+Alt+Enter 退出直控。', 'ready');
