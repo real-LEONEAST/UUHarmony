@@ -22,6 +22,8 @@ export interface PcKeyboardBridge {
   saveShortcuts: (json: string) => void;
   draftText: () => string;
   setDraftText: (value: string) => void;
+  fullLayout: () => boolean;
+  setFullLayout: (full: boolean) => void;
   collapsed: () => boolean;
   setCollapsed: (value: boolean) => void;
   onDockBack: () => void;
@@ -47,6 +49,8 @@ export function emptyPcKeyboardBridge(): PcKeyboardBridge {
     saveShortcuts: (_json: string) => {},
     draftText: () => '',
     setDraftText: (_value: string) => {},
+    fullLayout: () => true,
+    setFullLayout: (_full: boolean) => {},
     collapsed: () => true,
     setCollapsed: (_value: boolean) => {},
     onDockBack: () => {},
@@ -147,7 +151,7 @@ class PcKeyboardWindows {
 
   // Collapse/expand and content measurement smoothly resize the child window:
   // keep the user's width, only adjust the height to the compact form.
-  resizeHeight(contentHeightVp: number, collapsed: boolean, shortcutEditorOpen: boolean, fullKeyboard: boolean = false): void {
+  resizeHeight(contentHeightVp: number, collapsed: boolean, shortcutEditorOpen: boolean, fullKeyboard: boolean = false, wide: boolean = false): void {
     const child = this.child;
     if (!child) { return; }
     const displayInfo = display.getDefaultDisplaySync();
@@ -157,7 +161,7 @@ class PcKeyboardWindows {
       minHeight: Math.min(displayInfo.height, Math.round(MIN_HEIGHT_VP * density)),
       maxWidth: displayInfo.width, maxHeight: displayInfo.height,
     }).catch(() => {});
-    const measured = contentHeightVp > 0 ? Math.round(Math.min(360, contentHeightVp + 56) * density) : 0;
+    const measured = contentHeightVp > 0 ? Math.round(Math.min(wide ? 460 : 360, contentHeightVp + 56) * density) : 0;
     let targetHeight: number;
     if (collapsed) {
       targetHeight = Math.round(COMPACT_HEIGHT_VP * density);
@@ -170,7 +174,8 @@ class PcKeyboardWindows {
     const width = this.widthPx > 0
       ? this.widthPx
       : Math.round(Math.min(displayInfo.width, (collapsed ? COMPACT_WIDTH_VP : EXPANDED_WIDTH_VP) * density));
-    child.resize(width, targetHeight).catch(() => {});
+    const expanded = wide && !collapsed && fullKeyboard;
+    child.resize(expanded ? Math.min(displayInfo.width, Math.max(width, Math.round(856 * density))) : width, targetHeight).catch(() => {});
   }
 
   // "放回" restores the embedded dock: destroy the child, then tell the page.

@@ -235,3 +235,127 @@ test('PC gets separate batch and virtual keyboard actions while mobile keeps its
   assert.match(rail, /this.horizontal\?FlexDirection.Row:FlexDirection.Column/);
   assert.match(rail, /'键盘','railKeyboard',this.onKeyboard/);
 });
+
+test('toolbar timer restarts after activity, pauses while pressed and stops on teardown', () => {
+  const rail=read('RemoteToolsRail.ets');
+  const body=rail.slice(rail.indexOf('  private idleTimer:'),rail.indexOf('  @Prop selectedTool:'));
+  const timers=new Map();
+  let next=0;
+  const Rail=vm.runInNewContext(stripTypeScriptTypes('class Rail { '+body+' } Rail'),{
+    setTimeout(fn,ms){timers.set(++next,{fn,ms});return next;},
+    clearTimeout(id){timers.delete(id);}
+  });
+  let folds=0;
+  const instance=Object.assign(new Rail(),{idleSeconds:0,onIdle:()=>folds++});
+  instance.aboutToAppear();
+  assert.equal(timers.size,0);
+  instance.idleSeconds=5;
+  instance.restartIdle();
+  assert.equal(timers.get(1).ms,5000);
+  instance.restartIdle();
+  assert.equal(timers.has(1),false);
+  assert.equal(timers.size,1);
+  instance.pressed=true;
+  instance.restartIdle();
+  assert.equal(timers.size,0);
+  instance.pressed=false;
+  instance.idleSeconds=10;
+  instance.restartIdle();
+  assert.equal(timers.get(3).ms,10000);
+  const callback=timers.get(3).fn;
+  timers.delete(3);
+  callback();
+  assert.equal(folds,1);
+  instance.restartIdle();
+  instance.idleSeconds=0;
+  instance.restartIdle();
+  assert.equal(timers.size,0);
+  instance.idleSeconds=30;
+  instance.restartIdle();
+  instance.aboutToDisappear();
+  assert.equal(timers.size,0);
+});
+
+test('auto-hide keeps the canvas stable, and never collapses over a panel or keyboard', () => {
+  const text=read('RemoteDesktop.ets');
+  const body=text.slice(text.indexOf('  private railVisible()'),text.indexOf('  private railAvailable()'));
+  const Page=vm.runInNewContext(stripTypeScriptTypes('class Page { '+body+' } Page'));
+  const page=Object.assign(new Page(),{railAvailable:()=>true,inputOverlayOpen:()=>false,hasFrame:true});
+  page.changeRailDelay(10);
+  assert.equal(page.railIdleDelay(),10);
+  assert.equal(page.reserveRail(),false);
+  page.railFolded=true;
+  assert.equal(page.reserveRail(),false);
+  page.keyboard=true;
+  assert.equal(page.railVisible(),false);
+  assert.equal(page.railIdleDelay(),0);
+  page.keyboard=false;
+  page.inputOverlayOpen=()=>true;
+  assert.equal(page.railIdleDelay(),0);
+  page.changeRailDelay(0);
+  page.inputOverlayOpen=()=>false;
+  assert.equal(page.railFolded,false);
+  assert.equal(page.reserveRail(),true);
+  assert.equal(page.railIdleDelay(),0);
+});
+
+test('display shows five square orientation choices in a single row with the original values',()=>{
+  const buttons=between("this.section('本机屏幕方向')","if(this.desktopControls)");
+  assert.equal((buttons.match(/Row\(/g)||[]).length,1);
+  const keys=['System','Portrait','Landscape','ReversePortrait','ReverseLandscape'];
+  keys.forEach((key,value)=>assert.ok(buttons.includes("'orientation"+key+"',"+value+")")));
+  const builder=between('  orientationButton(', '  section(title:string)');
+  assert.ok(builder.includes('.aspectRatio(1)'));
+  assert.ok(builder.includes('this.onOrientation(value)'));
+});
+
+const railGeometry = vm.runInNewContext(stripTypeScriptTypes(
+  read('RemotePresentationModel.ts').replace(/^export /gm,'')+
+  '\n({railTravel,railFraction,railCorner,RAIL_DOT,RAIL_HIT})'));
+
+test('rail defaults to the top right letterbox, avoids the mouse and prefers exposed black bars',()=>{
+  const {railTravel,railCorner,RAIL_DOT,RAIL_HIT}=railGeometry;
+  assert.equal(RAIL_DOT,30);
+  assert.equal(RAIL_HIT,44);
+  const bounds=railTravel(900,400,20,10,12,16);
+  const frame={x:100,y:0,width:700,height:400};
+  const corner=railCorner(bounds,frame,[]);
+  assert.deepEqual({...corner},{x:855,y:13});
+  assert.ok(corner.x>=frame.x+frame.width);
+  const mouse=[{x:850,y:42,width:45,height:48}];
+  assert.deepEqual({...railCorner(bounds,frame,mouse)},{x:855,y:351});
+  const shifted={x:0,y:0,width:900,height:315};
+  assert.equal(railCorner(bounds,shifted,[]).y,351);
+  assert.equal(railCorner(bounds,{...shifted,height:400},[]).y,13);
+});
+
+test('rail drag clamps both axes and preserves a relative position across resizing',()=>{
+  const {railTravel,railFraction}=railGeometry;
+  const bounds=railTravel(900,400,20,10,12,16);
+  assert.deepEqual({...railFraction(bounds,-99,999)},{x:0,y:1});
+  assert.deepEqual({...railFraction(bounds,999,-99)},{x:1,y:0});
+  const p=railFraction(bounds,439,182);
+  assert.deepEqual({...p},{x:0.5,y:0.5});
+  const resized=railTravel(700,300,0,0,0,0);
+  assert.equal(resized.x+p.x*resized.width,335);
+  assert.equal(resized.y+p.y*resized.height,135);
+  assert.deepEqual({...railFraction(railTravel(0,0,0,0,0,0),0,0)},{x:1,y:0});
+});
+
+test('rail only saves a finished drag in the orientation where it started',()=>{
+  const button=read('RemoteRailButton.ets');
+  const body=button.slice(button.indexOf('  private move('),button.indexOf('  build()'));
+  const Dot=vm.runInNewContext(stripTypeScriptTypes('class Dot { '+body+' } Dot'),railGeometry);
+  const saved=[];
+  const dot=Object.assign(new Dot(),{travel:railGeometry.railTravel(900,400,20,10,12,16),
+    landscape:true,startedLandscape:true,origin:{x:855,y:13},onSave:(landscape,p)=>saved.push([landscape,p.x,p.y])});
+  dot.move({offsetX:-416,offsetY:169});
+  assert.equal(saved.length,0);
+  dot.finish();
+  assert.deepEqual(saved,[[true,0.5,0.5]]);
+  dot.move({offsetX:20,offsetY:50});
+  dot.landscape=false;
+  dot.finish();
+  assert.equal(saved.length,1);
+  assert.equal(dot.pending,undefined);
+});

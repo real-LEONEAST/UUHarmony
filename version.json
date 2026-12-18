@@ -1,7 +1,7 @@
 {
-  "versionCode": 1002001,
-  "versionName": "1.2.1",
-  "notes": "鸿蒙电脑新增 15 款隐私屏保，默认纯黑。修复鸿蒙手机远控时的双鼠标问题，精简原生库，减小安装包体积。屏保期间系统任务栏和本机指针仍可能显示。",
-  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.2.1/UUHarmony-v1.2.1.hap",
+  "versionCode": 1002002,
+  "versionName": "1.2.2",
+  "notes": "新增全键盘和整段发送历史，横竖屏分别记忆键盘布局。输入时远控画面保持比例并可继续操作。工具栏支持定时收起和拖动悬浮按钮，屏幕方向可在一排按钮中切换。",
+  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.2.2/UUHarmony-v1.2.2.hap",
   "store": "https://www.sydxky.cn/detail.php?id=1341"
 }

@@ -166,6 +166,8 @@ export struct RemoteOperationsPanel {
   onMouseAppearance:(size:number,opacity:number,commit:boolean)=>void=()=>{};
   onMousePosition:(dx:number,dy:number)=>void=()=>{};
   @Prop speed:number=1;
+  @Prop railDelay:number=0;
+  onRailDelay:(seconds:number)=>void=()=>{};
   @Prop externalKeyboard:boolean=false;
   @Prop gamepadEnabled:boolean=false;
   onGamepad:()=>void=()=>{};
@@ -319,9 +321,17 @@ export struct RemoteOperationsPanel {
     if (key.startsWith('privacyWallpaper_')) {
       return this.privacyChoices.some((item: PrivacyChoice) => item.selected && key === 'privacyWallpaper_' + item.key);
     }
-    const directions: string[] = ['orientationSystem', 'orientationPortrait', 'orientationLandscape',
-      'orientationReversePortrait', 'orientationReverseLandscape'];
-    return key === directions[this.orientationChoice];
+    return false;
+  }
+  @Builder
+  orientationButton(label:string,key:string,value:number){
+    Button({type:ButtonType.Normal}){
+      Text(label).fontSize(13).minFontSize(10).maxFontSize(13).maxLines(2).textAlign(TextAlign.Center)
+        .fontColor(this.orientationChoice===value?UiColor.onPrimary:UiColor.text)
+    }.id(key).layoutWeight(1).aspectRatio(1).borderRadius(10).padding(2)
+      .backgroundColor(this.orientationChoice===value?UiColor.primary:UiColor.neutralSoft)
+      .accessibilityText(label.replace('\n','')).accessibilitySelected(this.orientationChoice===value)
+      .onClick(()=>this.onOrientation(value))
   }
   @Builder
   section(title:string){Text(title).fontSize(13).fontColor(UiColor.secondary).width('100%').margin({top:10,bottom:3})}
@@ -329,7 +339,7 @@ export struct RemoteOperationsPanel {
   action(title:string,description:string,key:string,available:boolean,callback:()=>void){
     Button({type:ButtonType.Normal}){
       Row({space:10}){Column({space:4}){Text(key==='windowsUnlockEnroll'?(this.unlockReenrollmentRequired?'为当前电脑重新设置密码':this.unlockEnrolled?'更新 Windows 账户密码':'设置 Windows 账户密码'):key==='viewportToggle'?(this.viewOnly?'结束本地缩放':'本地缩放'):key==='windowsUnlockToggle'?(this.unlockTogglePending?'正在更新…':this.unlockEnabled?'关闭自动解锁':'开启自动解锁'):key==='microphoneToggle'?(this.micActive?'关闭麦克风回传':'开启麦克风回传'):title).fontSize(15).fontColor(UiColor.text).width('100%');if(key==='windowsUnlockToggle'||key==='autoLockToggle'||key==='hostMuteToggle'||key==='openHardware'||key==='microphoneToggle'||key==='securityPrivacy'||key==='openPrivacy'||key==='saveDesktopThumbnail'||key==='privacyWallpaperRefresh'||description.length>0){Text(key==='windowsUnlockToggle'?(this.unlockTogglePending?'正在保存设置':this.unlockToggleFailure?(this.unlockToggleFailure==='enable'?'开启':'关闭')+'未完成，当前为'+(this.unlockEnabled?'开启':'关闭'):this.unlockEnabled?'已开启':'已关闭'):key==='autoLockToggle'?this.autoLockText:key==='hostMuteToggle'?(this.hostMuted?'本地选择：开启':'本地选择：关闭'):key==='openHardware'?(this.externalKeyboard?'直控已开启':'直控已关闭'):key==='microphoneToggle'?this.micText:key==='securityPrivacy'?this.privacyText:key==='saveDesktopThumbnail'?this.thumbnailHint:key==='privacyWallpaperRefresh'?(this.privacyLoading?'正在读取…':(this.harmonyDesktop?'读取 UU 的 15 款隐私屏保':'读取 UU 保存的预设和自定义壁纸')):key==='openPrivacy'?(this.privacyCurrent===1?'已关闭':this.privacyCurrent===2?(this.harmonyDesktop?'隐私屏保':'隐私壁纸'):this.privacyCurrent===3?(this.harmonyDesktop?'隐私屏保':'关闭物理屏幕'):'等待电脑状态'):description).fontSize(12).fontColor(UiColor.secondary).width('100%')}}.layoutWeight(1);
-        if (key.startsWith('orientation') || key.startsWith('privacyWallpaper_')) {
+        if (key.startsWith('privacyWallpaper_')) {
           SelectionIndicator({ selected: this.actionSelected(key) })
         } else {
           SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([UiColor.secondary])
@@ -570,11 +580,16 @@ export struct RemoteOperationsPanel {
       }
       this.action('传输尺寸与请求状态','等比缩放及实际画面','openQuality',this.ready&&!this.multiMode,this.onQuality)
       this.section('本机屏幕方向')
-      this.action('跟随系统旋转锁定','进入时先横屏，随后遵守鸿蒙自动旋转开关','orientationSystem',true,()=>this.onOrientation(0))
-      this.action('竖屏','','orientationPortrait',true,()=>this.onOrientation(1))
-      this.action('横屏','','orientationLandscape',true,()=>this.onOrientation(2))
-      this.action('反向竖屏','','orientationReversePortrait',true,()=>this.onOrientation(3))
-      this.action('反向横屏','','orientationReverseLandscape',true,()=>this.onOrientation(4))
+      Row({space:6}){
+        this.orientationButton('跟随\n系统','orientationSystem',0)
+        this.orientationButton('竖屏','orientationPortrait',1)
+        this.orientationButton('横屏','orientationLandscape',2)
+        this.orientationButton('反向\n竖屏','orientationReversePortrait',3)
+        this.orientationButton('反向\n横屏','orientationReverseLandscape',4)
+      }.width('100%')
+      if(this.orientationChoice===0){
+        Text('进入时先横屏，随后遵守鸿蒙自动旋转开关').fontSize(12).fontColor(UiColor.secondary).width('100%')
+      }
       if(this.desktopControls){
         this.section('多显示器管理')
         this.action('多显示器','','openMonitors',this.ready,this.onMonitors)
@@ -671,6 +686,16 @@ export struct RemoteOperationsPanel {
       Text('支持点击、拖动和滚动。').fontSize(14).fontColor(UiColor.secondary).width('100%')
     }
     if(this.route==='more'){
+      if(!this.desktopControls){
+        this.section('工具栏自动隐藏')
+        Row({space:4}){
+          ForEach([0,5,10,30],(seconds:number)=>{
+            InputPanelChoice({title:seconds===0?'常显':seconds+' 秒',controlId:'railDelay'+seconds,
+              selected:this.railDelay===seconds,segment:true,onSelect:()=>this.onRailDelay(seconds)})
+          },(seconds:number)=>seconds.toString())
+        }.width('100%').padding(3).backgroundColor(UiColor.background).borderRadius(11)
+        Text('工具栏闲置后收为悬浮按钮，轻点即可展开。').fontSize(12).fontColor(UiColor.secondary).width('100%')
+      }
       this.action('系统快捷操作','','openShortcuts',true,()=>this.open('shortcuts'))
       this.section('文件与连接')
       if(this.desktopControls && this.portMappingAvailable){

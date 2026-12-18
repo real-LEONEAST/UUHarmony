@@ -221,3 +221,26 @@ test('hardware mouse suppresses the software pointer and passes its position bac
 test('the viewer renders the shared local pointer in the two pointer modes', () => {
   assert.match(desktop, /if\(usesLocalPointer\(this.mode\)&&this.touchCursorActive[\s\S]*?Path\(\).*id\('localPointer'\)/);
 });
+
+test('keyboard keeps the pointer active and maps clicks back to the unshifted frame', () => {
+  const { page } = fixture();
+  const calls = [];
+  Object.assign(page, {
+    keyboard:true, panY:0, videoTransform:()=>({scale:1,x:0,y:-250}),
+    pointer:{ mouse(...args){ calls.push(args); } },
+    focusCanvas:vm.runInNewContext(stripTypeScriptTypes('class Page { '+method('focusCanvas','initialFocusReady')+' } Page.prototype.focusCanvas')),
+  });
+  assert.equal(page.pointerControlsVisible(), true);
+  const press = () => page.physicalMouse({source:sourceType.Mouse,action:mouseAction.Press,
+    button:1,x:400,y:100,stopPropagation(){}});
+  press();
+  assert.deepEqual(calls[0], ['down',1,0.4,0.7,true]);
+  assert.equal(page.keyboard,true);
+  page.toolsOpen=true;
+  assert.equal(page.pointerControlsVisible(),false);
+  page.toolsOpen=false;
+  page.keyboard=false;
+  page.focusCanvas=()=>{};
+  press();
+  assert.deepEqual(calls[1], ['down',1,0.4,0.2,true]);
+});

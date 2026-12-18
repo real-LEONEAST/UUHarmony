@@ -4,6 +4,23 @@ import { toolbarStep } from './RemoteToolbarModel';
 // This overlay never owns the Surface, session or model subscriptions.
 @Component
 export struct RemoteToolsRail {
+  @Prop @Watch('restartIdle') idleSeconds:number=0;
+  onIdle:()=>void=()=>{};
+  private idleTimer:number=-1;
+  private pressed:boolean=false;
+  aboutToAppear():void {this.restartIdle();}
+  aboutToDisappear():void {this.cancelIdle();}
+  private cancelIdle():void {
+    if(this.idleTimer>=0){clearTimeout(this.idleTimer);this.idleTimer=-1;}
+  }
+  private restartIdle():void {
+    this.cancelIdle();
+    if(this.pressed||this.idleSeconds<=0){return;}
+    this.idleTimer=setTimeout(()=>{
+      this.idleTimer=-1;
+      if(!this.pressed&&this.idleSeconds>0){this.onIdle();}
+    },this.idleSeconds*1000);
+  }
   @Prop selectedTool:string='';
   @Prop screenLabel:string='等待屏幕信息';
   @Prop inputAvailable:boolean=false;
@@ -32,7 +49,7 @@ export struct RemoteToolsRail {
     }.id(key).width(this.horizontal?'auto':'100%').height(this.horizontal?'100%':'auto').layoutWeight(1).padding(2)
       .backgroundColor(this.selectedTool===key?UiColor.neutralSoft:Color.Transparent).borderRadius(10)
       .enabled(key==='railControls'||key==='railMonitors'||this.inputAvailable)
-      .accessibilityText(label).onClick(()=>{if(!this.swiping){callback();}})
+      .accessibilityText(label).onClick(()=>{if(!this.swiping){this.restartIdle();callback();}})
   }
   build(){
     Flex({direction:this.horizontal?FlexDirection.Row:FlexDirection.Column}){
@@ -43,7 +60,11 @@ export struct RemoteToolsRail {
       this.action($r('sys.symbol.rectangle_on_rectangle'),'切换窗口','railWindows',this.onWindows)
     }.id('remoteToolsRail').backgroundColor(UiColor.surface).borderRadius(14).padding(4).height(this.availableHeight).width(this.availableWidth).hitTestBehavior(HitTestMode.Default)
       .accessibilityDescription(this.screenLabel+(this.horizontal?'。左右滑动切换显示器。':'。上下滑动切换显示器。'))
-      .onTouch((e:TouchEvent)=>{e.stopPropagation();if(e.type===TouchType.Down){this.swiping=false;this.onBegin();}})
+      .onTouch((e:TouchEvent)=>{
+        e.stopPropagation();
+        if(e.type===TouchType.Down){this.pressed=true;this.cancelIdle();this.swiping=false;this.onBegin();}
+        if(e.type===TouchType.Cancel||e.type===TouchType.Up){this.pressed=false;this.restartIdle();}
+      })
       .priorityGesture(PanGesture({direction:PanDirection.All,distance:12,fingers:1})
         .onActionStart(()=>{this.swiping=true;})
         .onActionEnd((e:GestureEvent)=>{const step=this.horizontal?toolbarStep(e.offsetY,e.offsetX):toolbarStep(e.offsetX,e.offsetY);if(step!==0){this.onStep(step);}})

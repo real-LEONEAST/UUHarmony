@@ -199,6 +199,28 @@ export function serializeCustomShortcuts(items: KeyboardShortcut[]): string {
 // Split the flat shortcut list into fixed-size pages so a single row never
 // overflows the dock width. Each page holds at most `pageSize` items; an empty
 // list yields no pages so the caller can hide the pager entirely.
+export function shortcutWidth(label:string,available:number):number {
+  return Math.min(available,Math.max(48,14+label.length*6.5));
+}
+
+export function shortcutRows(items:KeyboardShortcut[],available:number):KeyboardShortcut[][] {
+  const rows:KeyboardShortcut[][]=[];
+  let row:KeyboardShortcut[]=[];
+  let used=0;
+  for(const item of items){
+    const width=shortcutWidth(item.label,available);
+    if(row.length>0&&used+width>available){
+      rows.push(row);
+      row=[];
+      used=0;
+    }
+    row.push(item);
+    used+=width+4;
+  }
+  if(row.length>0){rows.push(row);}
+  return rows;
+}
+
 export function paginateShortcuts(items: KeyboardShortcut[], pageSize: number = 4): KeyboardShortcut[][] {
   const size = Number.isFinite(pageSize) ? Math.max(1, Math.floor(pageSize)) : 1;
   const pages: KeyboardShortcut[][] = [];
@@ -252,4 +274,7 @@ export function clampDockOffset(x: number, y: number, viewportW: number, viewpor
   const maxX = Math.max(0, Math.floor(viewportW - dockW));
   const maxY = Math.max(0, Math.floor(viewportH - dockH));
   return { x: clamp(Math.floor(x), 0, maxX), y: clamp(Math.floor(y), 0, maxY) };
+}
+export function rememberDraft(history:string[],text:string):string[] {
+  return [text].concat(history.filter((item:string)=>item!==text)).slice(0,10);
 }

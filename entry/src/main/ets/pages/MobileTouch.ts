@@ -184,6 +184,8 @@ export class MobileTouch {
 
   // Inverse of centered fit, scaled around the center then translated.
   // Ignore contacts beginning in letterboxes; clamp established drags at edges.
+  presentationOffsetY:number=0;
+
   mapPoint(x: number, y: number): TouchPosition {
     let result: TouchPosition = new TouchPosition();
     if (!this.validGeometry() || !Number.isFinite(x) || !Number.isFinite(y)) {
@@ -193,7 +195,7 @@ export class MobileTouch {
     let width: number = this.frameW * scale * this.zoom;
     let height: number = this.frameH * scale * this.zoom;
     let left: number = (this.viewportW - width) / 2 + this.panX;
-    let top: number = (this.viewportH - height) / 2 + this.panY;
+    let top: number = (this.viewportH - height) / 2 + this.panY + this.presentationOffsetY;
     result.inside = x >= 0 && x <= this.viewportW && y >= 0 && y <= this.viewportH &&
       x >= left && x <= left + width && y >= top && y <= top + height;
     result.x = this.clamp((x - left) / width, 0, 1);

@@ -130,6 +130,66 @@ export class RemotePreferences {
     });
     this.tail=next;return next;
   }
+  loadFullKeyboard(pc:boolean,landscape:boolean):boolean {
+    const fallback=pc||landscape;
+    try{
+      const value=this.getStore().getSync(this.keyboardLayoutKey(pc,landscape),fallback);
+      return typeof value==='boolean'?value:fallback;
+    }catch(_){return fallback;}
+  }
+  private keyboardLayoutKey(pc:boolean,landscape:boolean):string {
+    return pc?'fullKeyboardPc':landscape?'fullKeyboardLandscape':'fullKeyboardPortrait';
+  }
+  saveFullKeyboard(pc:boolean,landscape:boolean,full:boolean):Promise<boolean> {
+    const key=this.keyboardLayoutKey(pc,landscape);
+    const next=this.tail.then(async()=>{
+      try{
+        const store=this.getStore();
+        store.putSync(key,full);
+        await store.flush();
+        return true;
+      }catch(_){return false;}
+    });
+    this.tail=next;return next;
+  }
+  loadRailPosition(landscape:boolean):number[] {
+    try{
+      const value=this.getStore().getSync(landscape?'railLandscapeXY':'railPortraitXY',[-1,-1]);
+      if(Array.isArray(value)&&value.length===2&&value.every((v:number)=>Number.isFinite(v)&&v>=0&&v<=1)){
+        return [value[0],value[1]];
+      }
+    }catch(_){}
+    return [];
+  }
+  saveRailPosition(landscape:boolean,x:number,y:number):Promise<boolean> {
+    const next=this.tail.then(async()=>{
+      try{
+        const store=this.getStore();
+        store.putSync(landscape?'railLandscapeXY':'railPortraitXY',[x,y]);
+        await store.flush();
+        return true;
+      }catch(_){return false;}
+    });
+    this.tail=next;return next;
+  }
+  loadRailDelay():number {
+    try{
+      const value=this.getStore().getSync('railDelaySeconds',0);
+      return value===5||value===10||value===30?value:0;
+    }catch(_){return 0;}
+  }
+  saveRailDelay(seconds:number):Promise<boolean> {
+    const next=this.tail.then(async()=>{
+      try{
+        const store=this.getStore();
+        store.putSync('railDelaySeconds',seconds);
+        await store.flush();
+        return true;
+      }catch(_){return false;}
+    });
+    this.tail=next;
+    return next;
+  }
   loadExternalKeyboard(defaultValue:boolean):boolean {
     try {const value=this.getStore().getSync('externalKeyboard',defaultValue);return typeof value==='boolean'?value:defaultValue;} catch (_) {return defaultValue;}
   }
