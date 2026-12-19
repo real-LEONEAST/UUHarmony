@@ -500,6 +500,8 @@ class SessionClient {
     this.diagnostic='videoPhase='+(v.phase||'unknown')+' codec='+(v.codecName||'unknown')+' hardware='+(v.hardware===undefined?'unknown':v.hardware)+' submitted='+(v.submitted||0)+' decoded='+(v.decoded||0)+' rendered='+(v.rendered||0)+' SPS='+!!v.firstSps+' PPS='+!!v.firstPps+' IDR='+!!v.firstIdr+' size='+this.frameWidth+'x'+this.frameHeight+(v.failureStage?' firstFailure='+this.videoFailure(v,'native'):'');return v;
   }
   private hevcFallbackTimedOut():boolean {
+    // Switching monitors clears firstFrame while the new capture starts.
+    if(this.hasEstablishedVideo){return false;}
     const since=Math.max(this.answerAt,this.controlOpenedAt);
     return this.roomCodec===2&&this.videoCodecPreference===0&&!this.codecFallbackAttempted&&!this.firstFrame&&
       since>0&&Date.now()-since>5000;
