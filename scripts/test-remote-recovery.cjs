@@ -653,6 +653,20 @@ test('H.265 fallback is offered for every first-frame or decode failure reason',
   assert.equal(offerAvcRetry(1, 'media/unsupported_codec'), false);
 });
 
+test('switching monitors after video starts never triggers the H.265 startup timeout', () => {
+  for (const multi of [false, true]) {
+    const { session, advanceTime } = setup();
+    Object.assign(session, { busy: true, roomCodec: 2, videoCodecPreference: 0,
+      controlOpen: true, controlOpenedAt: 10000, firstFrame: true,
+      multi: multi ? {} : undefined, primaryEverFrame: multi, legacyEverFrame: !multi });
+    advanceTime(21000);
+    session.firstFrame = false;
+    session.multiOpening = multi;
+    assert.equal(session.hevcFallbackTimedOut(), false);
+    assert.equal(session.initialFrameTimedOut(), false);
+  }
+});
+
 test('H.265 first-frame wait shortens to 5s and only applies before the first fallback', () => {
   const { session, advanceTime } = setup();
   Object.assign(session, { roomCodec: 2, videoCodecPreference: 0, firstFrame: false,
