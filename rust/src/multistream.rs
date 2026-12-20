@@ -77,7 +77,8 @@ use crate::advanced_controls::MAX_SCREENS;
 pub const REGISTER_SEQ:u64=8_100_000;
 // A newly mapped, previously active track can remain silent until the sender
 // receives a keyframe request. Retry briefly, using only its observed SSRC.
-pub fn startup_pli_due(age:std::time::Duration,since_pli:std::time::Duration,accepted:u64)->bool{accepted==0&&age<std::time::Duration::from_secs(12)&&since_pli>=std::time::Duration::from_secs(1)}
+pub fn startup_pli_delay(attempt:u8)->std::time::Duration{match attempt{0=>std::time::Duration::from_millis(250),1=>std::time::Duration::from_millis(500),_=>std::time::Duration::from_secs(1)}}
+pub fn startup_pli_due(age:std::time::Duration,since_pli:std::time::Duration,accepted:u64,attempt:u8)->bool{accepted==0&&age<std::time::Duration::from_secs(12)&&since_pli>=startup_pli_delay(attempt)}
 fn blob(d:&[u8],n:u32)->Option<&[u8]>{decode_wire(d).ok()?.into_iter().find_map(|f|match f.value{WireValue::Bytes(v)if f.number==n=>Some(v),_=>None})}
 fn num(d:&[u8],n:u32)->Option<u64>{decode_wire(d).ok()?.into_iter().find_map(|f|match f.value{WireValue::Varint(v)if f.number==n=>Some(v),_=>None})}
 fn register(tracks: &BTreeMap<usize, String>) -> Vec<u8> {
@@ -285,7 +286,7 @@ pub fn screen_id(v:&Value)->Result<u32,&'static str>{v["screenId"].as_u64().filt
 
 #[cfg(test)]mod tests{
  use super::*;
- #[test]fn silent_warm_track_keyframe_requests_are_bounded_and_stop_on_video(){use std::time::Duration as D;assert!(startup_pli_due(D::from_millis(40),D::from_secs(1),0));assert!(!startup_pli_due(D::from_secs(2),D::from_millis(999),0));assert!(!startup_pli_due(D::from_secs(12),D::from_secs(1),0));assert!(!startup_pli_due(D::from_secs(1),D::from_secs(1),1));}
+ #[test]fn silent_warm_track_keyframe_requests_are_bounded_and_stop_on_video(){use std::time::Duration as D;assert_eq!(startup_pli_delay(0),D::from_millis(250));assert_eq!(startup_pli_delay(1),D::from_millis(500));assert_eq!(startup_pli_delay(2),D::from_secs(1));assert_eq!(startup_pli_delay(9),D::from_secs(1));assert!(!startup_pli_due(D::from_millis(40),D::from_millis(249),0,0));assert!(startup_pli_due(D::from_millis(40),D::from_millis(250),0,0));assert!(!startup_pli_due(D::from_secs(2),D::from_millis(499),0,1));assert!(startup_pli_due(D::from_secs(2),D::from_millis(500),0,1));assert!(!startup_pli_due(D::from_secs(12),D::from_secs(1),0,2));assert!(!startup_pli_due(D::from_secs(1),D::from_secs(1),1,0));}
  fn display(g:u64,a:i64,b:i64)->Value{json!({"inventoryGeneration":g,"screens":[{"id":1,"videoTrackIndex":a,"native":{"width":2560,"height":1600}},{"id":0,"videoTrackIndex":b,"native":{"width":1920,"height":1080}}]})}
  fn three_tracks()->BTreeMap<usize,String>{[(0,"a".into()),(1,"b".into()),(2,"c".into())].into()}
  fn ready()->Streams{let mut s=Streams::new(3);s.answer=Some(three_tracks());s.registration_ack=Some(true);s.observe(&[],&display(1,-1,0));s.open(1).unwrap();s.open(0).unwrap();s.activation_plan();s.activation_start(1);s.activation_sent(1,true);s.activation_start(0);s.activation_sent(0,true);s.bind(1,0,11).unwrap();s.bind(0,1,12).unwrap();s.bind_track("video_0",Some("a")).unwrap();s.bind_track("video_1",Some("b")).unwrap();s.observe(&[],&display(2,1,0));s}

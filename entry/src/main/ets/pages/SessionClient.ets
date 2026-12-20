@@ -42,13 +42,56 @@ interface Reply { assistFallback?:boolean; signal?:Status; actions?:Action[]; pe
 interface VideoState {ready?:boolean;codec?:number;running?:boolean;released?:boolean;rendered?:number;decoded?:number;submitted?:number;width?:number;height?:number;error?:number;phase?:string;failureStage?:string|null;systemCode?:number|null;failureKind?:string|null;firstAccessUnit?:boolean;firstSps?:boolean;firstPps?:boolean;firstIdr?:boolean;codecName?:string;hardware?:boolean;reusable?:boolean;}
 interface PortraitFrameStatus {screenId:number;width:number;height:number;seq:number;sent:boolean;ack:boolean|null;error:string|null;renderWidth?:number|null;renderHeight?:number|null;exactOutput?:boolean|null;withinBudget?:boolean|null;aspectCompatible?:boolean|null;}
 interface LegacyCaptureCounters {epoch:number;packets:number;padding:number;payloadBytes:number;completeAus:number;accepted:number;queueRejected:number;noPicture:number;profileRejected:number;timestampRejected:number;oversizeRejected:number;otherNalRejected:number;metadataRejected:number;reassemblyPli:number;}
-interface PeerReply {portMapping?:PortMappingStatus;portMappings?:PortMappingStatus[];stopped?:boolean;sent?:boolean;connectionInfo?:ConnectionInfo|null;rtpDiagnostics?:RtpDiagnostics;legacyCapture?:LegacyCaptureCounters|null;portraitSettings?:PortraitFrameStatus[];touchSupport?:number;touchQueryExhausted?:boolean;fileChannelOpen?:boolean;controlOpen?:boolean;echoReceived?:boolean;echoSent?:boolean;videoRequested?:boolean;mediaPackets?:number;accessUnits?:number;inputSent?:number;mediaError?:boolean; offer?:string; candidates?:Object[]; error?:string; iceState?:string;dtlsState?:string;connectionState?:string;answered?:boolean;closed?:boolean;weakReleased?:boolean;tracksObserved?:number;dataChannelsOpen?:number; }
+interface PeerReply {iceCheckingAt?:number;iceConnectedAt?:number;portMapping?:PortMappingStatus;portMappings?:PortMappingStatus[];stopped?:boolean;sent?:boolean;connectionInfo?:ConnectionInfo|null;rtpDiagnostics?:RtpDiagnostics;legacyCapture?:LegacyCaptureCounters|null;portraitSettings?:PortraitFrameStatus[];touchSupport?:number;touchQueryExhausted?:boolean;fileChannelOpen?:boolean;controlOpen?:boolean;echoReceived?:boolean;echoSent?:boolean;videoRequested?:boolean;mediaPackets?:number;accessUnits?:number;inputSent?:number;mediaError?:boolean; offer?:string; candidates?:Object[]; error?:string; iceState?:string;dtlsState?:string;connectionState?:string;answered?:boolean;closed?:boolean;weakReleased?:boolean;tracksObserved?:number;dataChannelsOpen?:number; }
 interface EmptyIceConfig {iceServers:string[];}
 interface FileDiagnostic {state?:string;error?:string;sentMessages?:number;correlatedAcks?:number;entries?:Object[];}
 interface Candidate { candidate:string;sdpMid:string;sdpMLineIndex:number; }
 interface Command {op:string;ruleId?:number;multiVideo?:boolean;renderSlot?:number;videoGeneration?:number;watch?:boolean;filesOnly?:boolean;catalogOnly?:boolean;lockOnly?:boolean;terminalOnly?:boolean;portMapping?:PortMappingOptions;connectId?:string;connectCode?:string;legacy?:boolean;offerDelayMs?:number;text?:string;base64?:string;nowMs?:number;deviceKey?:string;confirmed?:boolean;id?:number;httpStatus?:number;body?:string;sdp?:string;candidate?:Object;config?:Object;event?:Object;events?:RemoteInput[];viewerWidth?:number;viewerHeight?:number;viewerRefresh?:number;preferredFps?:number;captureWindowsCursor?:boolean;collectDiagnostics?:boolean;}
 export interface WindowsUnlockReply {ok?:boolean;available?:boolean;enrolled?:boolean;enabled?:boolean;submissionAllowed?:boolean;reenrollmentRequired?:boolean;reason?:string;error?:string;sent?:boolean;}
 class SessionClient {
+  private lastIceTick:number=0;
+  private maxTickGap:number=0;
+  private maxQueueWait:number=0;
+  private maxPeerPoll:number=0;
+  private timingStart:number=0;
+  private timingId:number=0;
+  private timingSeen:Set<string>=new Set<string>();
+  startTiming():void {
+    this.lastIceTick=0;
+    this.maxTickGap=0;
+    this.maxQueueWait=0;
+    this.maxPeerPoll=0;
+    this.timingStart=Date.now();
+    this.timingId++;
+    this.timingSeen.clear();
+    this.markTiming('click');
+  }
+  markTiming(stage:string):void {
+    if(!this.timingStart||this.timingSeen.has(stage)){return;}
+    this.timingSeen.add(stage);
+    hilog.info(0x0303,'UUJoinTime','id=%{public}d stage=%{public}s ms=%{public}d',
+      this.timingId,stage,Date.now()-this.timingStart);
+    if(stage==='frame'||stage==='cancel'){this.timingStart=0;}
+  }
+  private observeJoin(p:PeerReply,tickAt:number,startedAt:number):void {
+    if(!this.timingStart){return;}
+    const now=Date.now();
+    if(tickAt>0&&startedAt>=tickAt){
+      this.maxQueueWait=Math.max(this.maxQueueWait,startedAt-tickAt);
+      this.maxPeerPoll=Math.max(this.maxPeerPoll,now-startedAt);
+    }
+    const checking=p.iceCheckingAt??0;
+    const connected=p.iceConnectedAt??0;
+    if(checking>=this.timingStart&&connected>=checking&&now>=connected){
+      hilog.info(0x0303,'UUJoinTime','id=%{public}d iceMs=%{public}d observedAfterMs=%{public}d tickGapMax=%{public}d queueMax=%{public}d pollMax=%{public}d',
+        this.timingId,connected-checking,now-connected,this.maxTickGap,this.maxQueueWait,this.maxPeerPoll);
+    }
+    if(p.iceState==='connected'||p.iceState==='completed'){this.markTiming('ice');}
+    if(p.controlOpen){this.markTiming('control');}
+    if(p.videoRequested){this.markTiming('request');}
+    if(p.mediaPackets){this.markTiming('rtp');}
+    if(p.accessUnits){this.markTiming('au');}
+  }
   multi:MultiVideoClient|undefined=undefined;
   private videoCodecPreference:number=0; private roomCodec:number=0;
   private decoderOverride:number=-1;
@@ -129,7 +172,7 @@ class SessionClient {
     const stream=state.streams.find((item)=>item.screenId===this.primaryScreen);
     this.firstFrame=!this.multiOpening&&!!stream?.mappingConfirmed&&!!stream?.videoFrameObserved;
     if(stream&&stream.width>0&&stream.height>0){this.frameWidth=stream.width;this.frameHeight=stream.height;}
-    if(this.firstFrame){this.primaryEverFrame=true;}
+    if(this.firstFrame){this.primaryEverFrame=true;this.markTiming('frame');}
     this.videoText=this.firstFrame?'桌面画面已送显':this.multiOpening?'正在切换显示器，等待新画面':'准备显示画面';
     if(state.inventoryReceived){center.multiDisplay(state.screens,this.primaryScreen,this.firstFrame,stream?.error||'',
       this.firstFrame?stream?.width||0:0,this.firstFrame?stream?.height||0:0);}
@@ -495,7 +538,17 @@ class SessionClient {
     const metrics=JSON.parse(videoMetrics()) as DecoderSample;
     this.firstFrame=!v.released&&!v.error&&(!!v.ready||!!v.running)&&currentFrameReady(metrics.rendered||0,metrics.renderedEpoch,metrics.videoEpoch,this.displayEpoch,metrics.width||0,metrics.height||0,this.displayBlocked);
     if(this.firstFrame){this.frameWidth=metrics.width||this.frameWidth;this.frameHeight=metrics.height||this.frameHeight;}
-    if(this.firstFrame&&this.busy&&this.peer&&this.answered){this.legacyEverFrame=true;}
+    if(this.firstFrame&&this.busy&&this.peer&&this.answered){
+      this.legacyEverFrame=true;
+      if(this.timingStart){
+        // lastFrameMs is the first render timestamp only if exactly one frame has rendered.
+        if(metrics.rendered===1&&metrics.lastFrameMs>0&&metrics.nowMs>=metrics.lastFrameMs){
+          hilog.info(0x0303,'UUJoinTime','id=%{public}d stage=render ms=%{public}d',
+            this.timingId,Date.now()-this.timingStart-(metrics.nowMs-metrics.lastFrameMs));
+        }
+        this.markTiming('frame');
+      }
+    }
     this.videoText=this.firstFrame?'桌面画面已送显':v.ready?'解码器就绪，等待远端画面':'准备显示画面';
     this.diagnostic='videoPhase='+(v.phase||'unknown')+' codec='+(v.codecName||'unknown')+' hardware='+(v.hardware===undefined?'unknown':v.hardware)+' submitted='+(v.submitted||0)+' decoded='+(v.decoded||0)+' rendered='+(v.rendered||0)+' SPS='+!!v.firstSps+' PPS='+!!v.firstPps+' IDR='+!!v.firstIdr+' size='+this.frameWidth+'x'+this.frameHeight+(v.failureStage?' firstFailure='+this.videoFailure(v,'native'):'');return v;
   }
@@ -518,6 +571,7 @@ class SessionClient {
     while(run===this.epoch&&(!this.surface||this.surfaceWidth<=0||this.surfaceHeight<=0)&&Date.now()<surfaceDeadline){await new Promise<void>((resolve:()=>void)=>setTimeout(resolve,30));}
     if(run!==this.epoch){return false;}
     if(!this.surface||this.surfaceWidth<=0||this.surfaceHeight<=0){this.preparingFailure='video/surface_ready_timeout code=-100 kind=local';return false;}
+    this.markTiming('decoderStart');
     const version=this.surfaceVersion;this.videoSettled=false;
     try{this.videoTask=startVideo(this.surface,this.decoderPreference()).then((raw:string)=>{this.videoSettled=true;const state=JSON.parse(raw) as VideoState;hilog.info(0x0303,'UUP0','video_release phase=%{public}s error=%{public}d first_failure=%{public}s code=%{public}d',state.phase||'released',state.error||0,state.failureStage||'none',state.systemCode||0);return raw;}).catch(()=>{this.videoSettled=true;return '{"error":-101,"failureStage":"napi_worker","failureKind":"local"}';});}
     catch(_){this.videoSettled=true;this.preparingFailure='video/napi_start code=-101 kind=local';return false;}
@@ -669,6 +723,7 @@ class SessionClient {
     this.roomCodec=0;this.portraitStatus=[];this.latestDisplay=undefined;this.lastFrameDiagnostic='';this.lastReportDiagnostic='';this.lastConfigDiagnostic='';this.lastCaptureDiagnostic='';this.lastRtpDiagnosticAt=0;this.lastFailure='';this.connectionPhase=this.dataOnly?'preparing_data':'preparing_video';this.lastConnectionSummary='';this.diagnostic=this.dataOnly?'独立安全数据通道':'等待Surface';this.offline=false;this.busy=true;this.began=Date.now();const run=++this.epoch;
     try{
       if(!this.dataOnly&&!await this.prepareVideo(run)){if(run===this.epoch){await this.cancel(this.preparingFailure||'video/initialize_unclassified code=-103 kind=local');}return;}if(run!==this.epoch){return;}
+      this.markTiming(this.roomCodec===2?'hevc':'avc');
       const assist=deviceKey==='assistance'&&this.assistancePending;
       this.pendingViewerFps=!assist&&!this.dataOnly&&!this.multi&&!this.detailOwner?(this.videoPreferences?.loadTargetFps(deviceKey)??0):0;
       const cursorPreference=this.videoPreferences?.loadWindowsCursorCapture();
@@ -676,8 +731,10 @@ class SessionClient {
       if(run!==this.epoch){if(r.request){r.request.body='';r.request.headers={};r.request.url='';}return;}
       if(r.cursorTarget){this.cursorTargetOs=r.cursorTarget;hilog.info(0x0303,'UUCursor','stage=target run=%{public}d os=%{public}s preference=%{public}d',run,r.cursorTarget,cursorPreference?1:0);}
       if(!r.request){await this.cancel(r.error||'未生成房间请求');return;}
+      this.markTiming('http');
       const req=r.request;let sentHeaders:Record<string,string>=req.headers;let sentStatus:number=0;const task=http.createHttp();this.request=task;this.show(assist?'正在发起已确认的远程协助':'正在加入已确认的自有设备；可能启动 Windows 会话');
       try{let response=await task.request(req.url,{method:http.RequestMethod.POST,header:req.headers,extraData:req.body,connectTimeout:12000,readTimeout:12000,expectDataType:http.HttpDataType.STRING,usingCache:false});if(run!==this.epoch){return;}
+        this.markTiming('response');
         let body=typeof response.result==='string'?response.result:'';sentStatus=response.responseCode;
         let out=await this.command({op:'join_response',id:req.id,httpStatus:response.responseCode,body:body});
         if(run!==this.epoch){return;}
@@ -699,7 +756,7 @@ class SessionClient {
           // The H.264 retry tears the old room down and reconnects immediately; the cloud may
           // still be releasing it. Back off briefly instead of surfacing a false 2002 failure.
           if(retryH264&&this.hevcJoin2002Retries<2){
-            this.hevcJoin2002Retries++;
+            this.markTiming('busyRetry');this.hevcJoin2002Retries++;
             const wait=this.hevcJoin2002Retries===1?600:1000;
             this.show('旧远控会话尚未释放，正在重试连接');
             await new Promise<void>((resolve:()=>void)=>{setTimeout(resolve,wait);});
@@ -711,7 +768,7 @@ class SessionClient {
             return;
           }
           await this.cancel(this.portMappingOptions?(out.error||'remote_session_busy'):'目标已有远控会话（2002），已停止');return;
-        }if(out.joinPassed){this.began=Date.now();}await this.apply(out,run);if(run===this.epoch&&this.busy){this.startTimer(run);}
+        }if(out.joinPassed){this.markTiming('joined');this.began=Date.now();}await this.apply(out,run);if(run===this.epoch&&this.busy){this.startTimer(run);}
       }finally{
         if(run===this.epoch){this.clearAssistance();}
         if(this.request===task){this.request=undefined;task.destroy();}
@@ -730,12 +787,18 @@ class SessionClient {
     if(this.pollFast&&(this.firstFrame||this.dataOnly)){this.pollFast=false;if(this.timer>=0){clearInterval(this.timer);}this.timer=setInterval(()=>this.pollTick(run),250);}
     const ready=this.portMappingOptions?this.mappingReady:this.filesOnly?this.filesReady:this.controlOpen;
     if(!ready&&Date.now()-this.began>45000){this.cancel('handshake_deadline');return;}
+    const tickAt=this.timingStart&&this.peer?Date.now():0;
+    if(tickAt){
+      if(this.lastIceTick){this.maxTickGap=Math.max(this.maxTickGap,tickAt-this.lastIceTick);}
+      this.lastIceTick=tickAt;
+    }
     if(this.pollingRun===run){return;}this.pollingRun=run;
     this.enqueue({op:'signal_tick'},run);
     if(this.peer){this.chain=this.chain.then(async()=>{
       if(run!==this.epoch||this.closing){return;}
       const collectDiagnostics=!this.portMappingOptions&&!this.multi&&this.inputPending===0&&Date.now()-this.lastRtpDiagnosticAt>=1500;
       if(collectDiagnostics){this.lastRtpDiagnosticAt=Date.now();}
+      const startedAt=tickAt?Date.now():0;
       const p=await this.peerCommand({op:'peer_poll',collectDiagnostics:collectDiagnostics});if(run!==this.epoch||this.closing){return;}if(p.error){await this.cancel(p.error);return;}
       if(p.portMappings){await this.pollMappings(p.portMappings,run);}
       if(run!==this.epoch||this.closing){return;}
@@ -743,6 +806,7 @@ class SessionClient {
         if(!p.portMappings){await this.cancel('port_mapping_status_unavailable');return;}
         await this.sendCandidates(p.candidates||[],run);return;
       }
+      this.observeJoin(p,tickAt,startedAt);
       center.updateConnection(p.connectionInfo);
       this.portraitStatus=p.portraitSettings||[];this.logLegacyCapture(p.legacyCapture);if(!this.multi&&p.rtpDiagnostics){logRtpDiagnostics(p.rtpDiagnostics);}
       if(this.controlOpen&&!p.controlOpen){await this.cancel('control_channel_closed');return;}
@@ -769,7 +833,7 @@ class SessionClient {
   }
   private async apply(r:Reply,run:number):Promise<void>{
     if(run!==this.epoch){return;}
-    if(r.signal){this.connectionPhase=r.signal.state;const status=JSON.stringify(r.signal);if(status!==this.lastSignalJson){this.lastSignalJson=status;hilog.info(0x0303,'UUS5','signal_state=%{public}s',status);if(!this.controlOpen){this.show(r.signal.state+' · '+r.signal.message);}}if(!this.wsEngineConfirmed&&SessionClient.engineConfirmedState(r.signal.state)){this.wsEngineConfirmed=true;diag.addSocket(run,'engineio_confirmed',this.wsPhase(),0,0);}}
+    if(r.signal){this.connectionPhase=r.signal.state;const status=JSON.stringify(r.signal);if(status!==this.lastSignalJson){this.lastSignalJson=status;hilog.info(0x0303,'UUS5','signal_state=%{public}s',status);if(!this.controlOpen){this.show(r.signal.state+' · '+r.signal.message);}}if(!this.wsEngineConfirmed&&SessionClient.engineConfirmedState(r.signal.state)){this.markTiming('engine');this.wsEngineConfirmed=true;diag.addSocket(run,'engineio_confirmed',this.wsPhase(),0,0);}}
     if(r.error){await this.cancel(r.error);return;}
     for(const a of r.actions||[]){if(run!==this.epoch){return;}
       if(a.kind==='connect'&&a.url){await this.connect(a,run);}
@@ -794,13 +858,14 @@ class SessionClient {
     }
     if(run!==this.epoch){return;}
     if(r.peerConfig){
+      this.markTiming('peerStart');
       const p=await this.peerCommand({op:'peer_start',config:r.peerConfig,filesOnly:this.filesOnly,catalogOnly:this.catalogOnly,lockOnly:this.lockOnly,terminalOnly:this.terminalOnly,multiVideo:!!this.multi});if(run!==this.epoch){return;}if(p.error||!p.offer){await this.cancel(p.error||'missing_offer');return;}this.peer=true;const lines=p.offer.split('\r\n');
       hilog.info(0x0303,'UUS5','real_offer app=%{public}d audio=%{public}d video=%{public}d quic=%{public}d max_message=%{public}d delay_ms=0',lines.filter((l:string)=>l.startsWith('m=application')).length,lines.filter((l:string)=>l.startsWith('m=audio')).length,lines.filter((l:string)=>l.startsWith('m=video')).length,p.offer.includes('a=x-uuremote-quic')?1:0,p.offer.includes('a=max-message-size:262144')?1:0);
       hilog.info(0x0303,'UUS5','offer_extensions videoCount=%{public}d hasMid=%{public}d hasRid=%{public}d hasRepairedRid=%{public}d',lines.filter((l:string)=>l.startsWith('m=video')).length,lines.some((l:string)=>l.startsWith('a=extmap:')&&l.includes('urn:ietf:params:rtp-hdrext:sdes:mid'))?1:0,lines.some((l:string)=>l.startsWith('a=extmap:')&&l.includes('urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id'))?1:0,lines.some((l:string)=>l.startsWith('a=extmap:')&&l.includes('urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id'))?1:0);
       await this.apply(await this.command({op:'signal_offer',sdp:p.offer}),run);p.offer='';
-      if(run===this.epoch&&!this.closing){this.desktopOfferAt=Date.now();}
+      if(run===this.epoch&&!this.closing){this.markTiming('offer');this.desktopOfferAt=Date.now();}
     }
-    if(run===this.epoch&&r.peerEvent&&this.peer){const e=r.peerEvent as Record<string,Object>;const p=await this.peerCommand({op:'peer_receive',event:r.peerEvent});if(run!==this.epoch){return;}if(p.error){if(p.error==='remote_hevc_unsupported'&&await this.retryUnsupportedHevc(run)){return;}await this.cancel(p.error);return;}if(e['type']==='answer'){this.answered=true;this.answerAt=Date.now();this.show(this.dataOnly?'安全协商完成，等待数据通道':'真实 SDP Answer 已应用，等待桌面');}if(e['type']==='candidate'){this.remoteCandidates++;}}
+    if(run===this.epoch&&r.peerEvent&&this.peer){const e=r.peerEvent as Record<string,Object>;const p=await this.peerCommand({op:'peer_receive',event:r.peerEvent});if(run!==this.epoch){return;}if(p.error){if(p.error==='remote_hevc_unsupported'&&await this.retryUnsupportedHevc(run)){return;}await this.cancel(p.error);return;}if(e['type']==='answer'){this.markTiming('answer');this.answered=true;this.answerAt=Date.now();this.show(this.dataOnly?'安全协商完成，等待数据通道':'真实 SDP Answer 已应用，等待桌面');}if(e['type']==='candidate'){this.remoteCandidates++;}}
   }
   private async retryUnsupportedHevc(run:number,reason:string='remote_hevc_unsupported'):Promise<boolean>{
     if(!this.foreground||run!==this.epoch||this.roomCodec!==2||this.videoCodecPreference!==0||this.codecFallbackAttempted||this.codecRetrying||this.detailOwner!==0||this.selected==='assistance'||this.dataOnly){return false;}
@@ -842,7 +907,7 @@ class SessionClient {
       this.startRustSignaling(run);
     };
     diag.addSocket(run,'requested','pre_upgrade',0,0);
-    ws.on('open',(err:BusinessError,value:Object)=>{if(run!==this.epoch){ws.close().catch(()=>{});return;}const code=(value as SocketOpen).status;hilog.info(0x0303,'UUS5','ws_open offline=%{public}d status=%{public}d',this.offline?1:0,code);if(current()){this.wsOpenVerified=code===101;if(code===101){this.clearSignalCredentials();}diag.addSocket(run,'upgrade',this.wsPhase(),0,code);}if(code!==101){this.cancel('invalid_upgrade_status');}});
+    ws.on('open',(err:BusinessError,value:Object)=>{if(run!==this.epoch){ws.close().catch(()=>{});return;}const code=(value as SocketOpen).status;hilog.info(0x0303,'UUS5','ws_open offline=%{public}d status=%{public}d',this.offline?1:0,code);if(current()){this.wsOpenVerified=code===101;if(code===101){this.markTiming('ws');this.clearSignalCredentials();}diag.addSocket(run,'upgrade',this.wsPhase(),0,code);}if(code!==101){this.cancel('invalid_upgrade_status');}});
     ws.on('message',(err:BusinessError,data:string|ArrayBuffer)=>{if(run!==this.epoch){return;}if(err){this.cancel('ws_message_error');return;}if(current()&&!this.wsFirstPacket){this.wsFirstPacket=true;diag.addSocket(run,'first_packet',this.wsPhase(),0,0);}if(typeof data==='string'){if(data.length>1048576){this.cancel('text_limit');return;}this.enqueue({op:'signal_text',text:data},run);}else{if(data.byteLength>1048576){this.cancel('binary_limit');return;}this.enqueue({op:'signal_binary',base64:new util.Base64Helper().encodeToStringSync(new Uint8Array(data))},run);}});
     ws.on('close',(err:BusinessError,result:webSocket.CloseResult)=>{this.closeObserved=true;if(this.closeWait){this.closeWait();this.closeWait=undefined;}hilog.info(0x0303,'UUS5','ws_closed code=%{public}d',result.code);if(current()){diag.addSocket(run,'closed',this.wsPhase(),result.code,0);}if(run===this.epoch){this.cancel(result.code===1000?'remote_socket_closed':'remote_socket_lost');}});
     ws.on('error',(err:BusinessError)=>{
@@ -922,7 +987,7 @@ class SessionClient {
       const r=JSON.parse(raw) as WsPollReply;
       const frames:WsPollFrame[]=r.frames||[];
       if(!this.rustOpened&&(r.status==='open'||(r.http===101&&frames.length>0))){
-        this.rustOpened=true;this.wsOpenVerified=true;
+        this.markTiming('rustWs');this.rustOpened=true;this.wsOpenVerified=true;
         diag.addSocket(run,'fallback_upgrade',this.wsPhase(),0,101);
       }
       for(let i=0;i<frames.length;i++){const f:WsPollFrame=frames[i];
@@ -1043,6 +1108,11 @@ class SessionClient {
     const complete=()=>{if(this.cleanupTask===task){this.cleanupTask=undefined;}};task.then(complete,complete);return task;
   }
   private async performCancel(reason:string):Promise<void>{
+    if(reason==='codec_fallback'){
+      this.markTiming('fallback');
+      this.lastIceTick=0;this.maxTickGap=0;this.maxQueueWait=0;this.maxPeerPoll=0;
+      this.timingSeen.clear();
+    }else{this.markTiming('cancel');}
     this.clearSignalCredentials();
     if(this.rustTimer>=0){clearInterval(this.rustTimer);this.rustTimer=-1;}
     const userEnded=reason==='user_cancel'||reason==='user_disconnect';
