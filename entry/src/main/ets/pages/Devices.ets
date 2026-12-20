@@ -311,7 +311,9 @@ struct Devices {
     }
     const action=this.actionEpoch;this.navigating = true;
     this.message = '';
+    session.startTiming();
     const target=await this.freshTarget(key,label);if(action!==this.actionEpoch||!this.visible){return;}if(!target){this.navigating=false;return;}
+    session.markTiming('target');
     const selected=await session.select(key,label);if(action!==this.actionEpoch||!this.visible){return;}
     if (!selected) {
       this.message = '设备状态已变化，未建立连接。'; this.navigating = false; return;
@@ -321,6 +323,7 @@ struct Devices {
     if (this.sharing || !this.visible || !selectionMatches(this.cards, key, label)) {
       this.message = '设备状态已变化，未建立连接。'; this.navigating = false; return;
     }
+    session.markTiming('route');
     const params: RemoteRoute = { deviceKey: key, confirmed: true, initialTool: initialTool,lockToken:initialTool==='lock_now'?deviceLockRequest.create(key):undefined };
     try { await this.getUIContext().getRouter().pushUrl({ url: initialTool==='terminal'?'pages/Terminal':'pages/RemoteDesktop', params: params }); }
     catch (_) { deviceLockRequest.cancel();this.message = '暂时无法打开远程桌面，请重试。'; this.navigating = false; }

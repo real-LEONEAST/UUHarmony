@@ -653,6 +653,24 @@ test('H.265 fallback is offered for every first-frame or decode failure reason',
   assert.equal(offerAvcRetry(1, 'media/unsupported_codec'), false);
 });
 
+test('ICE callbacks separate negotiation from delayed queue and bridge observations', () => {
+  const logs = [];
+  const { session, advanceTime } = setup(undefined, { hilog: {
+    info(domain, tag, format, ...args) {
+      if (tag === 'UUJoinTime' && format.includes('iceMs=')) logs.push(args);
+    }
+  } });
+  session.startTiming();
+  advanceTime(1120);
+  session.observeJoin({ iceCheckingAt: 10010, iceConnectedAt: 10110 }, 10100, 11100);
+  assert.deepEqual(logs, [[1, 100, 1010, 0, 1000, 20]]);
+  session.markTiming('frame');
+  session.startTiming();
+  advanceTime(1030);
+  session.observeJoin({ iceCheckingAt: 11130, iceConnectedAt: 12130 }, 12140, 12145);
+  assert.deepEqual(logs[1], [2, 1000, 20, 0, 5, 5]);
+});
+
 test('switching monitors after video starts never triggers the H.265 startup timeout', () => {
   for (const multi of [false, true]) {
     const { session, advanceTime } = setup();
