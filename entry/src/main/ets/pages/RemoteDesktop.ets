@@ -766,7 +766,7 @@ struct RemoteDesktop {
     this.clearProxyPasteTimer();
     this.proxyPastePending=false;
     if(!this.visible||session.isClosing){this.proxyPasteConsumedV=false;return;}
-    const action=classifyProxyPasteText(content,this.advanced.lastAppliedRemoteText);
+    const action=classifyProxyPasteText(content,this.advanced.lastSyncedClipboardText,this.advanced.pastePrefersRemote(content));
     if(action==='native_paste'){this.sendRemotePasteKey();return;}
     this.advanced.pushClipboardText(content,session.macTarget).then((res:ClipboardPushResult)=>{
       if(!res.ok||!this.visible||session.isClosing){return;}

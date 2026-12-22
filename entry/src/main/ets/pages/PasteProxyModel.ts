@@ -44,13 +44,17 @@ export function shouldInterceptPasteShortcut(
     vk === VK_V && ctrlPressed && !altPressed && !shiftPressed && !winPressed;
 }
 
-// A proxy paste whose text equals what we just synced from Windows must not
-// be pushed back; Windows should paste its own clipboard instead.
-export function classifyProxyPasteText(content: string, lastRemoteText: string): ProxyPasteAction {
+// Paste whichever side is newer: text already synced with Windows (pushed from
+// here or received from there), or a Windows clipboard that changed more
+// recently, must paste natively so files and host text stay intact.
+export function classifyProxyPasteText(content: string, lastSyncedText: string, remoteClipboardNewer: boolean = false): ProxyPasteAction {
   if (content.length === 0 || content.includes('\u0000') || utf8ByteLength(content) > PASTE_PROXY_MAX_BYTES) {
     return 'native_paste';
   }
-  if (lastRemoteText.length > 0 && content === lastRemoteText) {
+  if (lastSyncedText.length > 0 && content === lastSyncedText) {
+    return 'native_paste';
+  }
+  if (remoteClipboardNewer) {
     return 'native_paste';
   }
   return 'push_and_paste';
