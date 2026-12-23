@@ -18,6 +18,37 @@ export interface MobileCursorLayout {
   dataUri: string;
 }
 
+export interface MobileFallbackCursor {
+  widthVp: number;
+  heightVp: number;
+}
+
+// The fallback arrow is drawn in a 16x25 user-space box that stands in for a
+// standard 32x32 Windows cursor bitmap.
+const FALLBACK_REFERENCE_BOX = 32;
+const FALLBACK_BASE_WIDTH = 16;
+const FALLBACK_BASE_HEIGHT = 25;
+// Keep the local cursor proportional to the video, but clamp it so it stays
+// visible on high-resolution desktops and never covers the phone viewport.
+const MOBILE_CURSOR_MIN_VP = 12;
+const MOBILE_CURSOR_MAX_VP = 32;
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function clampMobileMouseSize(mouseSize: number): number {
+  return Number.isFinite(mouseSize) ? Math.max(0.8, Math.min(1.4, mouseSize)) : 1;
+}
+
+// videoScale is vp per remote video pixel (displayedWidthVp / frameWidth).
+// Missing or invalid input falls back to 1 so the model stays usable offline.
+function safeCursorVideoScale(videoScale?: number): number {
+  return typeof videoScale === 'number' && Number.isFinite(videoScale) && videoScale > 0
+    ? videoScale
+    : 1;
+}
+
 // HarmonyOS @ohos.multimodalInput.pointer PointerStyle enum values.
 export const POINTER_STYLE_DEFAULT = 0;
 export const POINTER_STYLE_NORTH = 4;
@@ -74,7 +105,8 @@ export function cursorMatchesScreen(shape: CursorShapeData | undefined, activeSc
 export function mobileCursorLayout(
   shape: CursorShapeData | undefined,
   mouseSize: number,
-  activeScreenId?: number
+  activeScreenId?: number,
+  videoScale?: number
 ): MobileCursorLayout | undefined {
   if (!isValidCursorShape(shape) || !shape.pngBase64 || !cursorMatchesScreen(shape, activeScreenId)) {
     return undefined;
@@ -82,20 +114,31 @@ export function mobileCursorLayout(
   if (shape.width <= 0 || shape.height <= 0) {
     return undefined;
   }
-  const clampedSize = Number.isFinite(mouseSize) ? Math.max(0.8, Math.min(1.4, mouseSize)) : 1;
-  // Windows 32x32 PNG glyphs are ~18-22px tall; render 32px -> ~32vp at mouseSize=1
-  // and cap larger custom cursors so they never cover the viewport.
+  // Remote cursor bitmaps are reported in Windows/video pixels. Render them at
+  // the same proportion as the video (vp per pixel) instead of treating every
+  // bitmap pixel as a vp, which made 32x32 cursors huge on phone viewports.
+  const factor = safeCursorVideoScale(videoScale) * clampMobileMouseSize(mouseSize);
   const maxDim = Math.max(shape.width, shape.height);
-  const baseScale = maxDim > 48 ? 48 / maxDim : 1;
-  const scale = baseScale * clampedSize;
+  const boxVp = Math.max(MOBILE_CURSOR_MIN_VP, Math.min(MOBILE_CURSOR_MAX_VP, maxDim * factor));
+  const scale = boxVp / maxDim;
   const hotX = Math.max(0, Math.min(shape.width - 1, shape.hotX || 0));
   const hotY = Math.max(0, Math.min(shape.height - 1, shape.hotY || 0));
   return {
-    widthVp: Math.round(shape.width * scale * 10) / 10,
-    heightVp: Math.round(shape.height * scale * 10) / 10,
-    hotXvp: Math.round(hotX * scale * 10) / 10,
-    hotYvp: Math.round(hotY * scale * 10) / 10,
+    widthVp: round1(shape.width * scale),
+    heightVp: round1(shape.height * scale),
+    hotXvp: round1(hotX * scale),
+    hotYvp: round1(hotY * scale),
     dataUri: 'data:image/png;base64,' + shape.pngBase64,
+  };
+}
+
+export function mobileFallbackCursor(mouseSize: number, videoScale?: number): MobileFallbackCursor {
+  const factor = safeCursorVideoScale(videoScale) * clampMobileMouseSize(mouseSize);
+  const boxVp = Math.max(MOBILE_CURSOR_MIN_VP, Math.min(MOBILE_CURSOR_MAX_VP, FALLBACK_REFERENCE_BOX * factor));
+  const scale = boxVp / FALLBACK_REFERENCE_BOX;
+  return {
+    widthVp: round1(FALLBACK_BASE_WIDTH * scale),
+    heightVp: round1(FALLBACK_BASE_HEIGHT * scale),
   };
 }
 

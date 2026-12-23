@@ -16,6 +16,7 @@ function loadTs(relPath) {
     isValidCursorShape,
     cursorMatchesScreen,
     mobileCursorLayout,
+    mobileFallbackCursor,
     pcCustomCursorSize,
     shouldApplyPcCursor,
   });`;
@@ -54,37 +55,94 @@ test('validates cursor shapes with PNG or non-zero cursorType', () => {
   }), true);
 });
 
-test('computes mobile cursor layout with hotspot scaling and large cursor cap', () => {
+test('scales mobile cursor bitmaps with the displayed video and keeps hotspot aligned', () => {
   const ibeam = {
     revision: 1, hash: 'h1', cursorType: 32513, width: 32, height: 32, hotX: 8, hotY: 9, pngBase64: 'AAA=',
   };
-  const layout1 = model.mobileCursorLayout(ibeam, 1.0, 0);
-  assert.equal(layout1.widthVp, 32);
-  assert.equal(layout1.heightVp, 32);
-  assert.equal(layout1.hotXvp, 8);
-  assert.equal(layout1.hotYvp, 9);
+  // videoScale 0.5: a 640vp-wide phone showing a 1280px frame.
+  const layout1 = model.mobileCursorLayout(ibeam, 1.0, 0, 0.5);
+  assert.equal(layout1.widthVp, 16);
+  assert.equal(layout1.heightVp, 16);
+  assert.equal(layout1.hotXvp, 4);
+  assert.equal(layout1.hotYvp, 4.5);
   assert.equal(layout1.dataUri, 'data:image/png;base64,AAA=');
 
-  const layoutZoom = model.mobileCursorLayout(ibeam, 1.25, 0);
-  assert.equal(layoutZoom.widthVp, 40);
-  assert.equal(layoutZoom.hotXvp, 10);
-  assert.equal(layoutZoom.hotYvp, 11.3);
+  const layoutZoom = model.mobileCursorLayout(ibeam, 1.25, 0, 0.5);
+  assert.equal(layoutZoom.widthVp, 20);
+  assert.equal(layoutZoom.hotXvp, 5);
+  assert.equal(layoutZoom.hotYvp, 5.6);
 
-  const large = {
-    revision: 2, hash: 'h2', cursorType: 0, width: 96, height: 96, hotX: 48, hotY: 24, pngBase64: 'BBB=',
+  const layouts = [32, 48, 64, 96].map((size) => {
+    const shape = {
+      revision: 2, hash: 's' + size, cursorType: 0, width: size, height: size,
+      hotX: size / 2, hotY: size / 4, pngBase64: 'BBB=',
+    };
+    return model.mobileCursorLayout(shape, 1.0, 0, 0.5);
+  });
+  assert.deepEqual(layouts.map((item) => item.widthVp), [16, 24, 32, 32]);
+  assert.deepEqual(layouts.map((item) => item.hotXvp), [8, 12, 16, 16]);
+  assert.deepEqual(layouts.map((item) => item.hotYvp), [4, 6, 8, 8]);
+
+  // Non-square bitmaps preserve aspect ratio while the longest edge is scaled.
+  const wide = {
+    revision: 4, hash: 'h4', cursorType: 0, width: 32, height: 24, hotX: 16, hotY: 12, pngBase64: 'DDD=',
   };
-  const capped = model.mobileCursorLayout(large, 1.0, 0);
-  assert.equal(capped.widthVp, 48);
-  assert.equal(capped.heightVp, 48);
-  assert.equal(capped.hotXvp, 24);
-  assert.equal(capped.hotYvp, 12);
+  const wideLayout = model.mobileCursorLayout(wide, 1.0, 0, 0.5);
+  assert.equal(wideLayout.widthVp, 16);
+  assert.equal(wideLayout.heightVp, 12);
+  assert.equal(wideLayout.hotXvp, 8);
+  assert.equal(wideLayout.hotYvp, 6);
+
+  // Hotspot values are clamped to the bitmap before scaling.
+  const clampedHot = {
+    revision: 5, hash: 'h5', cursorType: 0, width: 32, height: 32, hotX: 999, hotY: -5, pngBase64: 'EEE=',
+  };
+  const clampedLayout = model.mobileCursorLayout(clampedHot, 1.0, 0, 0.5);
+  assert.equal(clampedLayout.hotXvp, 15.5);
+  assert.equal(clampedLayout.hotYvp, 0);
 
   // Screen mismatch returns undefined
   const otherScreen = {
     revision: 3, hash: 'h3', cursorType: 32512, width: 32, height: 32, hotX: 0, hotY: 0, pngBase64: 'CCC=', screenId: 2,
   };
-  assert.equal(model.mobileCursorLayout(otherScreen, 1.0, 1), undefined);
-  assert.ok(model.mobileCursorLayout(otherScreen, 1.0, 2));
+  assert.equal(model.mobileCursorLayout(otherScreen, 1.0, 1, 0.5), undefined);
+  assert.ok(model.mobileCursorLayout(otherScreen, 1.0, 2, 0.5));
+});
+
+test('clamps mobile mouseSize and keeps a visible minimum cursor size', () => {
+  const arrow = {
+    revision: 1, hash: 'm1', cursorType: 32512, width: 32, height: 32, hotX: 0, hotY: 0, pngBase64: 'AAA=',
+  };
+  const sizes = [0.8, 1.0, 1.4].map((size) => model.mobileCursorLayout(arrow, size, 0, 0.5).widthVp);
+  assert.deepEqual(sizes, [12.8, 16, 22.4]);
+  assert.equal(model.mobileCursorLayout(arrow, 0.1, 0, 0.5).widthVp, 12.8);
+  assert.equal(model.mobileCursorLayout(arrow, 3, 0, 0.5).widthVp, 22.4);
+  assert.equal(model.mobileCursorLayout(arrow, Number.NaN, 0, 0.5).widthVp, 16);
+
+  // On a very high-resolution desktop the proportional result is clamped up to 12vp.
+  const tiny = model.mobileCursorLayout(arrow, 1.0, 0, 0.1);
+  assert.equal(tiny.widthVp, 12);
+  assert.equal(tiny.hotXvp, 0);
+
+  // Missing/invalid videoScale keeps the legacy 1vp-per-pixel behaviour.
+  assert.equal(model.mobileCursorLayout(arrow, 1.0, 0).widthVp, 32);
+  assert.equal(model.mobileCursorLayout(arrow, 1.0, 0, 0).widthVp, 32);
+});
+
+test('sizes the fallback arrow with mouseSize and video scale', () => {
+  const landscape = [0.8, 1.0, 1.4].map((size) => model.mobileFallbackCursor(size, 0.5));
+  assert.deepEqual(landscape.map((item) => item.widthVp), [6.4, 8, 11.2]);
+  assert.deepEqual(landscape.map((item) => item.heightVp), [10, 12.5, 17.5]);
+
+  const phone = model.mobileFallbackCursor(1.0, 1 / 3);
+  assert.equal(phone.widthVp, 6);
+  assert.equal(phone.heightVp, 9.4);
+
+  const legacy = model.mobileFallbackCursor(1.0);
+  assert.equal(legacy.widthVp, 16);
+  assert.equal(legacy.heightVp, 25);
+  assert.deepEqual(model.mobileFallbackCursor(0.1, 0.5), landscape[0]);
+  assert.deepEqual(model.mobileFallbackCursor(9, 0.5), landscape[2]);
 });
 
 test('scales PC custom cursor size and hotspot for HiDPI displays within 256px cap', () => {

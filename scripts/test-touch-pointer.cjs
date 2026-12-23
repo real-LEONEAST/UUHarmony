@@ -220,7 +220,8 @@ test('hardware mouse suppresses the software pointer and passes its position bac
 });
 
 test('the viewer renders the shared local pointer in the two pointer modes', () => {
-  assert.match(desktop, /if\(usesLocalPointer\(this.mode\)&&this.touchCursorActive[\s\S]*?Path\(\).*id\('localPointer'\)/);
+  assert.match(desktop, /if\(usesLocalPointer\(this.mode\)&&this.touchCursorActive[\s\S]*?Path\(\)[\s\S]*?id\('localPointer'\)/);
+  assert.match(desktop, /viewPort\(\{x:0,y:0,width:16,height:25\}\)[\s\S]*?width\(this\.mobileFallbackView\.widthVp\)/);
 });
 
 test('keyboard keeps the pointer active and maps clicks back to the unshifted frame', () => {

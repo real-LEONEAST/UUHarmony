@@ -1,5 +1,5 @@
 import { CameraGesture, CameraPolicy, cameraAutoHidePolicy } from './CameraGesture';
-import { CursorShapeData, MobileCursorLayout, mobileCursorLayout, shouldApplyPcCursor } from './RemoteCursorModel';
+import { CursorShapeData, MobileCursorLayout, MobileFallbackCursor, mobileCursorLayout, mobileFallbackCursor, shouldApplyPcCursor } from './RemoteCursorModel';
 import { RemoteCursorController } from './RemoteCursorController';
 import { VirtualPlanStore } from './VirtualPlanStore';
 import { layoutVirtualControls, VirtualPlacement, VirtualPlacementRequest, VirtualLayout } from './VirtualKeyLayout';
@@ -147,6 +147,7 @@ struct RemoteDesktop {
   private remoteCursorShape:CursorShapeData|undefined=undefined;
   private remoteCursorImageFailed:string='';
   @State private mobileCursorView:MobileCursorLayout|undefined=undefined;
+  @State private mobileFallbackView:MobileFallbackCursor={widthVp:16,heightVp:25};
   @State private mouseSize:number=1; @State private mouseOpacity:number=0.8;
   @State private mousePanelX:number=20; @State private mousePanelY:number=30;
   private tablet:TabletTouch=new TabletTouch(); private tabletSuppressed:boolean=false;
@@ -274,7 +275,7 @@ struct RemoteDesktop {
     if(ready){this.virtualRuntime.resume();}else{this.virtualRuntime.resetLocal();}
   }
   private virtualFunction(action:string):void {
-    if(action==='quick_zoom'){const factor=this.displayedVirtualPlan()?.controls.find((item:VirtualControl)=>item.sourceType==='function_key'&&item.actions.includes('f:quick_zoom'))?.extra.zoomFactor||1.5;if(this.quickZoomActive){this.zoom=this.quickZoomBase;this.quickZoomActive=false;}else{this.quickZoomBase=this.zoom;this.zoom=Math.max(0.5,Math.min(4,this.zoom*factor));this.quickZoomActive=true;}}
+    if(action==='quick_zoom'){const factor=this.displayedVirtualPlan()?.controls.find((item:VirtualControl)=>item.sourceType==='function_key'&&item.actions.includes('f:quick_zoom'))?.extra.zoomFactor||1.5;if(this.quickZoomActive){this.zoom=this.quickZoomBase;this.quickZoomActive=false;}else{this.quickZoomBase=this.zoom;this.zoom=Math.max(0.5,Math.min(4,this.zoom*factor));this.quickZoomActive=true;}this.refreshMobileCursor();}
     else if(action==='right_mouse_mode'){this.rightMouseMode=!this.rightMouseMode;}
     else if(action==='keyboard_switch'){this.safeReset();this.openKeyboard('virtual');}
   }
@@ -435,7 +436,7 @@ struct RemoteDesktop {
   private hardware:HardwareInput=new HardwareInput((events:RemoteInput[])=>this.dispatchOwned('hardware',events));
   private pointer:HardwareInput=new HardwareInput((events:RemoteInput[])=>this.dispatchOwned('pointer',events));
   private trackpad:TrackpadGestures=new TrackpadGestures((a:TouchAction)=>this.touchAction(a),
-    (v:TouchView)=>{this.zoom=v.zoom;this.panX=v.panX;this.panY=v.panY;},
+    (v:TouchView)=>{this.zoom=v.zoom;this.panX=v.panX;this.panY=v.panY;this.refreshMobileCursor();},
     (observation:TrackpadObservation)=>this.trackpadObservation(observation),
     new TrackpadWheel(()=>{this.virtualAnchor();return this.mobile.flush();},
       (events:RemoteInput[])=>this.dispatchOwned('mobile',events)));
@@ -511,12 +512,20 @@ struct RemoteDesktop {
     }
     if(pcHost.supported){this.remoteCursor.restoreDefault(windowPolicy.ownWindowId());}
   }
+  private mobileVideoScale():number {
+    const frame=this.frameWidth;
+    if(!(frame>0)){return 1;}
+    const displayed=this.fitWidth()*this.zoom;
+    return displayed>0?displayed/frame:1;
+  }
   private refreshMobileCursor():void {
+    const videoScale=this.mobileVideoScale();
+    this.mobileFallbackView=mobileFallbackCursor(this.mouseSize,videoScale);
     if(pcHost.supported||session.cursorCaptureEnabled||!this.remoteCursorShape||this.remoteCursorShape.hash===this.remoteCursorImageFailed){
       if(this.mobileCursorView!==undefined){this.mobileCursorView=undefined;}
       return;
     }
-    this.mobileCursorView=mobileCursorLayout(this.remoteCursorShape,this.mouseSize,this.centerView.display?.selectedScreen??undefined);
+    this.mobileCursorView=mobileCursorLayout(this.remoteCursorShape,this.mouseSize,this.centerView.display?.selectedScreen??undefined,videoScale);
   }
   private syncRemoteCursor(force:boolean=false):void {
     if(!pcHost.supported){this.refreshMobileCursor();return;}
@@ -1796,7 +1805,11 @@ struct RemoteDesktop {
               .hitTestBehavior(HitTestMode.None)
               .onError(()=>{if(this.remoteCursorShape){this.remoteCursorImageFailed=this.remoteCursorShape.hash;this.refreshMobileCursor();}})
           }else{
-            Path().commands('M0 0 L0 22 L5 17 L9 25 L12 23 L8 15 L16 15 Z').id('localPointer').width(16).height(25).fill('#FFFFFF').stroke('#111111').strokeWidth(1).position({left:(this.stageW-this.fitWidth()*this.zoom)/2+this.panX+this.cursorX*this.fitWidth()*this.zoom,top:(this.stageH-this.fitHeight()*this.zoom)/2+this.videoTransform().y+this.cursorY*this.fitHeight()*this.zoom}).hitTestBehavior(HitTestMode.None)
+            Shape(){Path().commands('M0 0 L0 22 L5 17 L9 25 L12 23 L8 15 L16 15 Z').fill('#FFFFFF').stroke('#111111').strokeWidth(1)}
+              .viewPort({x:0,y:0,width:16,height:25}).id('localPointer')
+              .width(this.mobileFallbackView.widthVp).height(this.mobileFallbackView.heightVp)
+              .position({left:(this.stageW-this.fitWidth()*this.zoom)/2+this.panX+this.cursorX*this.fitWidth()*this.zoom,top:(this.stageH-this.fitHeight()*this.zoom)/2+this.videoTransform().y+this.cursorY*this.fitHeight()*this.zoom})
+              .hitTestBehavior(HitTestMode.None)
           }
         }
         if(this.mode===TouchMode.VirtualMouse&&this.pointerControlsVisible()){
