@@ -31,7 +31,7 @@ jobs:
       HAPSTORE_ASSET_PATTERN: ${{ vars.HAPSTORE_ASSET_PATTERN }}
     steps:
       - name: Checkout publish script
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false
@@ -65,7 +65,7 @@ jobs:
               > "$WORK_DIR/release.json"
           fi
 
-          META="$(python3 - "$WORK_DIR/release.json" "$WORK_DIR/notes.md" <<'PY'
+          META="$(python3 -B - "$WORK_DIR/release.json" "$WORK_DIR/notes.md" <<'PY'
           import pathlib
           import sys
 
@@ -85,6 +85,8 @@ jobs:
             echo "Failed to resolve release tag or asset name." >&2
             exit 1
           fi
+
+          PYTHONPATH=".github/scripts" python3 -B -c "import pathlib, sys, publish_hapstore; publish_hapstore.emit_notes_preview(publish_hapstore.read_notes_file(pathlib.Path(sys.argv[1])))" "$WORK_DIR/notes.md"
 
           gh release download "$TAG" \
             --pattern "$ASSET_NAME" \
@@ -116,7 +118,7 @@ jobs:
             echo "HAPSTORE_API_KEY repository secret is required." >&2
             exit 1
           fi
-          python3 .github/scripts/publish_hapstore.py \
+          python3 -B .github/scripts/publish_hapstore.py \
             --id "$HAPSTORE_APP_ID" \
             --package "$RUNNER_TEMP/hapstore/$ASSET_NAME" \
             --notes-file "$RUNNER_TEMP/hapstore/notes.md" \
