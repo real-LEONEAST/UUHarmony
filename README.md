@@ -1,16 +1,16 @@
 # UUHarmony
 
-**把远程桌面、文件传输和屏幕共享，舒舒服服搬到鸿蒙手机、平板和电脑上。**
+**把远程桌面、文件传输和屏幕共享，舒舒服服搬到鸿蒙手机、折叠屏、平板和电脑上。**
 
 UUHarmony 是一个社区维护的开源客户端，兼容网易 UU 远程服务：可以用你的鸿蒙设备连接 Windows 电脑，也可以在鸿蒙电脑上把画面共享出去，随时随地接着干活、查资料或者玩游戏。
 
-[下载最新版本](https://github.com/real-LEONEAST/UUHarmony/releases/latest) · [查看更新记录](https://github.com/real-LEONEAST/UUHarmony/releases) · [构建与发行](docs/BUILD-RELEASE.md) · [反馈 / 提建议](https://github.com/real-LEONEAST/UUHarmony/issues)
+[下载最新版 (GitHub)](https://github.com/real-LEONEAST/UUHarmony/releases/latest) · [HAP Store 商店](https://www.sydxky.cn/detail.php?id=1341) · [更新记录](https://github.com/real-LEONEAST/UUHarmony/releases) · [构建与发行](docs/BUILD-RELEASE.md) · [反馈 / 提建议](https://github.com/real-LEONEAST/UUHarmony/issues)
 
 ![UUHarmony 功能海报，展示远程控制、文件传输与屏幕共享](docs/media/uuharmony-hero.jpg)
 
 ## 快速上手
 
-1. **下载安装包**：去 [Releases 最新版](https://github.com/real-LEONEAST/UUHarmony/releases/latest) 下载对应版本的 ARM64 未签名 HAP（手机、平板与鸿蒙电脑共用同一个包，需要 **HarmonyOS API 26 及以上**，发行页附有 SHA-256 校验值）。
+1. **下载安装包**：去 [Releases 最新版](https://github.com/real-LEONEAST/UUHarmony/releases/latest) 下载对应版本的 ARM64 未签名 HAP，也可以在 [HAP Store](https://www.sydxky.cn/detail.php?id=1341) 查看和下载（手机、折叠屏、平板与鸿蒙电脑共用同一个包，最低/目标版本均为 **HarmonyOS API 26**，GitHub 发行页附有 SHA-256 校验值）。
 2. **签名并安装**：在 DevEco Studio 里配上你自己的调试签名并登记设备即可安装；后续覆盖升级记得保持应用标识和签名一致，这样登录状态和本地配置都不会丢。详细步骤看 [安装和分发说明](docs/BUILD-RELEASE.md#安装和分发)。
 3. **登录就能连**：支持 UU 账号**扫码登录**或**短信验证码登录**。打开「我的设备」，点一台装了 UU 远程的 Windows 电脑，或者另一台开启共享的鸿蒙电脑，就可以开始了。
 
@@ -29,7 +29,7 @@ UUHarmony 是一个社区维护的开源客户端，兼容网易 UU 远程服务
 
 | 设备 | 作为控制端 | 作为被控端 |
 | --- | --- | --- |
-| 鸿蒙手机 / 平板（API 26+） | 触控板、虚拟鼠标、直接/平板触控、电脑键盘、远程光标、按键映射与宏、文件传输 | — |
+| 鸿蒙手机 / 折叠屏 / 平板（API 26+） | 触控板、虚拟鼠标、直接/平板触控、电脑键盘、远程光标、按键映射与宏、文件传输（支持横竖屏自适应旋转） | — |
 | 鸿蒙电脑 PC / 2in1（API 26+） | 原生键鼠、远程光标、多屏独立窗口、并排文件管理、多条 TCP 端口映射 | 在「共享此电脑」中通过系统选屏共享画面，支持并发与接管控制 |
 | Windows 电脑 | — | 运行网易 UU 远程接收连接，支持多屏、光标形态同步、端口映射与多指手势 |
 
@@ -62,7 +62,7 @@ node scripts/build.cjs release
 
 不管是哪种参与方式都很欢迎：
 - **修 Bug / 提 PR**：哪怕是一处小文案、布局遮挡、键位映射，或者一个更顺手的手势，都很宝贵。改代码前可以顺手看看 [工作树约定](docs/WORKTREES.md)，改动尽量聚焦，补个小测试就更稳了。
-- **帮忙测机型 / 报问题**：去 [Issues](https://github.com/real-LEONEAST/UUHarmony/issues) 提单时，尽量带上 UUHarmony 版本、控制端和被控端的机型/系统版本、网络环境、复现步骤和界面提示；**上传截图或日志前记得把账号、二维码和设备 ID 遮挡一下。**
+- **帮忙测机型 / 报问题**：去 [Issues](https://github.com/real-LEONEAST/UUHarmony/issues/new/choose) 选择「问题反馈（Bug）」表单，按提示填上 UUHarmony 版本与安装来源、双端机型/API 版本、网络环境和复现步骤；如果是连接、信令或黑屏问题，可以把应用内复制的连接诊断报告一起贴上。**上传截图或日志前记得把账号、手机号、二维码、设备 ID 和令牌遮挡一下。**
 - **聊想法 / 补文档**：觉得哪里操作别扭、文档没写清楚，或者有好玩的新点子，都欢迎直接开 Issue 聊聊。
 
 如果这个小项目帮到了你，点个 Star 或者帮忙在你的设备上多测两把，就是最好的支持。
