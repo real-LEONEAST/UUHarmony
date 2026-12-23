@@ -56,14 +56,15 @@ test('Devices unlocks add/re-login while waiting but keeps logout guarded', () =
   assert.match(devices, /await accounts\.allocateLoginSlot\(\)/);
   const accountBusy = devices.slice(devices.indexOf('private accountBusy'), devices.indexOf('private accountLoginBusy'));
   assert.match(accountBusy, /pcHost\.accountTransitionBusy/, 'logout stays protected while waiting');
-  assert.match(accountBusy, /this\.sharing/);
+  assert.match(accountBusy, /pcHost\.busy/, 'logout stays protected while sharing');
 });
 
-test('waiting-only share allows switching the operated account but real share/session blocks it', () => {
+test('waiting or sharing allows switching the operated account while transitions and sessions block it', () => {
   const devices = page('Devices.ets');
   const gate = devices.slice(devices.indexOf('private switchBlocked'), devices.indexOf('private switchAccount'));
-  assert.match(gate, /!pcHost\.waitingForConnection/, 'only the waiting phase is exempt');
-  assert.match(gate, /pcHost\.busy/, 'real sharing still blocks');
+  assert.match(gate, /!pcHost\.waitingForConnection/, 'only the waiting phase is exempt from transition lock');
+  assert.match(gate, /pcHost\.accountTransitionBusy/, 'account transitions still block');
+  assert.ok(!gate.includes('pcHost.busy'), 'active sharing does not block switching the operated account');
   assert.match(gate, /session\.busy/);
   assert.match(gate, /session\.detailSessionActive/);
   assert.match(gate, /detailSessionKey/);

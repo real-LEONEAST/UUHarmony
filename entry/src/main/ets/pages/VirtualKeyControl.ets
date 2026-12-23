@@ -1,17 +1,42 @@
-import { VirtualControl } from './VirtualKeyModel';
+import { VirtualControl, defaultVirtualExtra } from './VirtualKeyModel';
 import { VirtualKeyRuntime } from './VirtualKeyRuntime';
+import { UiColor } from './UiFoundation';
 interface Point {x:number; y:number;}
 @Component
 export struct VirtualKeyControl {
- @Prop control:VirtualControl={id:'',kind:'unsupported',label:'',name:'',x:0,y:0,radius:24,opacity:0.7,visible:true,draggable:false,ownerId:'',order:0,actions:[],enabled:false,issues:[]};
+ @Prop control:VirtualControl={id:'',kind:'unsupported',sourceType:'unsupported',label:'',name:'',x:0,y:0,radius:24,opacity:0.7,visible:true,draggable:false,ownerId:'',order:0,actions:[],enabled:false,issues:[],extra:defaultVirtualExtra(),macro:[]};
  runtime:VirtualKeyRuntime|undefined=undefined;
  observeContacts:(event:TouchEvent)=>void=()=>{};
  @Prop controlSize:number=48;
  @Prop highlight:boolean=false;
+ @Prop locked:boolean=false;
  @State private held:boolean=false;
  private points:Map<number,Point>=new Map();
+ private glyph():string{
+  if(this.control.kind==='wheel'){return '↕';}
+  if(this.control.kind==='macro'){return '宏';}
+  if(this.control.kind==='function'){return 'Fn';}
+  if(this.control.kind==='gamepad'){return '柄';}
+  if(this.control.kind==='combo'){return '＋';}
+  if(this.control.kind==='mouse'){return 'M';}
+  if(this.control.kind==='folder_list'||this.control.kind==='folder_round'){return '▤';}
+  if(this.control.kind==='visibility'){return '◉';}
+  return this.control.name||this.control.label;
+ }
+ private label():string{
+  if(this.control.kind==='direction'||this.control.kind==='wheel'||this.control.kind==='macro'){return '';}
+  if(this.control.kind==='folder_list'||this.control.kind==='folder_round'||this.control.kind==='function'){return this.control.name;}
+  return this.control.name||this.control.label;
+ }
+ private active():boolean{return this.control.enabled&&this.control.visible!==false;}
+ private tint():ResourceColor{
+  if(!this.active()){return UiColor.neutralSoft;}
+  if(this.held||this.locked){return UiColor.primary;}
+  return '#AA353535';
+ }
+ private ink():ResourceColor{return this.active()?Color.White:UiColor.secondary;}
  private touch(event:TouchEvent):void{
-  event.stopPropagation();const runtime=this.runtime;if(!runtime){return;}
+  event.stopPropagation();const runtime=this.runtime;if(!runtime||!this.active()){return;}
   this.observeContacts(event);
   const live:number[]=[];for(const point of event.touches){if(!(event.type===TouchType.Up&&event.changedTouches.some((changed:TouchObject)=>changed.id===point.id))){live.push(point.id);}}runtime.observeContacts(live);
   if(event.type===TouchType.Down){for(const point of event.changedTouches){if(this.points.has(point.id)){continue;}this.points.set(point.id,{x:point.windowX,y:point.windowY});if(runtime.down(point.id,this.control,point.y<this.controlSize/2?120:-120)){this.held=true;if(this.control.kind==='direction'){const dx=(point.x-this.controlSize/2)/(this.controlSize/2);const dy=(point.y-this.controlSize/2)/(this.controlSize/2);runtime.move(point.id,this.control,dx,dy);}}}}
@@ -23,11 +48,35 @@ export struct VirtualKeyControl {
  build(){
   Stack({alignContent:Alignment.Center}){
    if(this.control.kind==='direction'){
-    Text('W').fontSize(12).fontColor(Color.White).position({left:this.controlSize/2-5,top:4});Text('A').fontSize(12).fontColor(Color.White).position({left:5,top:this.controlSize/2-7});
-    Text('S').fontSize(12).fontColor(Color.White).position({left:this.controlSize/2-5,top:this.controlSize-20});Text('D').fontSize(12).fontColor(Color.White).position({left:this.controlSize-15,top:this.controlSize/2-7});
-    Text('●').fontSize(14).fontColor(this.held?'#FFFFFFFF':'#99FFFFFF');
-   }else if(this.control.kind==='wheel'){Text('▲\n▼').fontSize(13).fontColor(Color.White).textAlign(TextAlign.Center)}
-   else{Text(this.control.name||this.control.label).fontSize(12).fontColor(Color.White).maxLines(2).textAlign(TextAlign.Center)}
-  }.width(this.controlSize).height(this.controlSize).borderRadius(this.controlSize/2).border({width:this.held||this.highlight?2:1,color:this.held||this.highlight?'#FFFFFFFF':'#BBFFFFFF'}).backgroundColor(this.control.enabled?'#AA353535':'#66444444').opacity(this.control.opacity).hitTestBehavior(HitTestMode.Block).onTouch((event:TouchEvent)=>this.touch(event))
+    Text('▲').fontSize(9).fontColor(this.ink()).position({left:this.controlSize/2-4,top:2})
+    Text('◀').fontSize(9).fontColor(this.ink()).position({left:2,top:this.controlSize/2-6})
+    Text('▼').fontSize(9).fontColor(this.ink()).position({left:this.controlSize/2-4,top:this.controlSize-12})
+    Text('▶').fontSize(9).fontColor(this.ink()).position({left:this.controlSize-12,top:this.controlSize/2-6})
+    Text('●').fontSize(14).fontColor(this.held?UiColor.onPrimary:this.ink());
+   }else{
+    Text(this.glyph()).fontSize(this.control.kind==='wheel'?16:12).fontColor(this.ink()).maxLines(2).textAlign(TextAlign.Center)
+    if(this.label().length>0&&this.label()!==this.glyph()){
+     Text(this.label()).fontSize(9).fontColor(this.ink()).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).width(this.controlSize-8).textAlign(TextAlign.Center).position({left:4,top:this.controlSize-14})
+    }
+   }
+   if(!this.control.enabled){
+    Text('禁用').fontSize(8).fontColor(UiColor.error).position({left:4,top:2})
+   }else if(this.locked){
+    Text('已锁').fontSize(8).fontColor(UiColor.onPrimary).position({left:4,top:2})
+   }else if(this.control.extra.pressAndLock){
+    Text('锁').fontSize(8).fontColor(UiColor.warning).position({left:4,top:2})
+   }
+  }.width(this.controlSize).height(this.controlSize)
+   .borderRadius(this.controlSize/2)
+   .clip(true)
+   .border({width:this.held||this.locked||this.highlight?2:1,color:this.held||this.locked||this.highlight?UiColor.primary:this.active()?'#BBFFFFFF':UiColor.divider,style:this.control.enabled?BorderStyle.Solid:BorderStyle.Dashed})
+   .backgroundColor(this.tint())
+   .opacity(Math.max(0.32,this.control.opacity))
+   .scale({x:this.held?0.94:1,y:this.held?0.94:1})
+   .animation({duration:90,curve:Curve.EaseOut})
+   .hitTestBehavior(HitTestMode.Block)
+   .accessibilityText(this.control.name||this.control.label||this.control.kind)
+   .accessibilityDescription(!this.control.enabled?'已禁用':this.locked?'已锁定':this.control.extra.pressAndLock?'可锁定':'')
+   .onTouch((event:TouchEvent)=>this.touch(event))
  }
 }

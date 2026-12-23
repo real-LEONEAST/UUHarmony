@@ -29,9 +29,13 @@ export default class EntryAbility extends UIAbility {
   private offHost:()=>void=()=>{};
   private keepAliveRunning:boolean=false;
   private keepAliveSerial:number=0;
+  // A continuous task is only needed after the window enters the background.
+  // Keeping this false while the UI is visible avoids the system task notice,
+  // while the background transition still starts keep-alive before suspension.
+  private inBackground:boolean=false;
   private syncKeepAlive():void{
     if(!pcHost.supported){return;}
-    const active=pcHost.view.enabled===true&&['waiting','preparing','sharing'].includes(pcHost.view.phase);
+    const active=this.inBackground&&pcHost.view.enabled===true&&['waiting','preparing','sharing'].includes(pcHost.view.phase);
     if(active){this.startKeepAlive();}else{this.stopKeepAlive();}
   }
   private startKeepAlive():void{
@@ -96,6 +100,7 @@ export default class EntryAbility extends UIAbility {
   onConfigurationUpdate(_configuration:Configuration):void {windowPolicy.refreshSystemBars();}
   onWindowStageCreate(stage:window.WindowStage):void {
     windowPolicy.attach(stage,this.context);
+    this.inBackground=false;
     if(pcHost.supported){
       pcFileWindows.attach(stage);
       pcKeyboardWindows.attach(stage);
@@ -109,6 +114,7 @@ export default class EntryAbility extends UIAbility {
     stage.loadContent('pages/Index');
   }
   onForeground():void {
+    this.inBackground=false;
     windowPolicy.setScreenForeground(true);
     windowPolicy.refreshSystemBars();
     if (!pcHost.supported) {
@@ -122,6 +128,7 @@ export default class EntryAbility extends UIAbility {
     client.resume();
   }
   onBackground():void {
+    this.inBackground=true;
     virtualLibraryLifecycle.suspend();
     windowPolicy.setScreenForeground(false);
     this.syncKeepAlive();
@@ -132,7 +139,7 @@ export default class EntryAbility extends UIAbility {
   }
   private async installTray():Promise<void> {
     try{const module=await import('../pc/PcTray');if(this.destroyed){return;}
-      this.tray=new module.TrayController(this.context,()=>pcHost.stop(),async()=>{if(session.busy){await session.cancel('tray_exit');}});
+      this.tray=new module.TrayController(this.context,()=>pcHost.stop(),async()=>{if(session.busy){await session.cancel('tray_exit');}},()=>pcHost.disconnectRemote());
       await this.tray.install();
     }catch(_){hilog.warn(0x0303,'UUHarmonyTray','tray_unavailable');}
   }

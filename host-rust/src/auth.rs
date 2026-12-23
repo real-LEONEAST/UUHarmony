@@ -405,6 +405,39 @@ impl UUAuthClient {
         Err(RoomError::Other(format!("create_room error http {status} code {code}: {}",
             body.get("msg").and_then(|m| m.as_str()).unwrap_or(""))))
     }
+
+    pub async fn clear_own_room(&self) -> Result<(), String> {
+        let path = clear_own_room_path(&self.creds.device_id)?;
+        let (status, body) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.assist_post(&path, None),
+        )
+        .await
+        .map_err(|_| "clear_own_room timeout".to_string())??;
+        let code = body.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
+        if status == 200 && code == 0 {
+            Ok(())
+        } else {
+            Err(format!("clear_own_room http={status} code={code}"))
+        }
+    }
+}
+
+pub(crate) fn clear_own_room_path(device_id: &str) -> Result<String, String> {
+    if device_id.is_empty() || device_id == "." || device_id == ".." {
+        return Err("clear_own_room invalid device_id".into());
+    }
+    let encoded: String = device_id
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    Ok(format!("/api/v1/room/clear/by_device/{encoded}"))
 }
 
 // Report only the remaining lifetime; never return or log token/claim contents.
@@ -436,6 +469,21 @@ mod host_version_tests {
         assert!(valid_host_version_code("6162"));
         assert!(!valid_host_version_code(""));
         assert_eq!(host_version_default(), ("4.50.0.6652", "6652"));
+    }
+
+    #[test]
+    fn clear_own_room_path_encodes_and_rejects_invalid_ids() {
+        assert_eq!(
+            clear_own_room_path("dev-01_a.b~c").unwrap(),
+            "/api/v1/room/clear/by_device/dev-01_a.b~c"
+        );
+        assert_eq!(
+            clear_own_room_path("a/b?c=1").unwrap(),
+            "/api/v1/room/clear/by_device/a%2Fb%3Fc%3D1"
+        );
+        for bad in ["", ".", ".."] {
+            assert!(clear_own_room_path(bad).is_err());
+        }
     }
 }
 

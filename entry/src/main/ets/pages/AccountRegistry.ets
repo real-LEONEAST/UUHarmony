@@ -50,6 +50,11 @@ class AccountRegistry {
     accountMeta.normalizeSelection(remaining);
     if(client.activeSlot()===slot){client.activate(remaining.length>0?remaining[0]:0);}
   }
+  async resetLocalLogin(slot:number):Promise<void>{
+    await client.slotClient(slot).resetLocalLogin();
+    accountMeta.clear(slot);
+    if(client.activeSlot()===slot){client.activate(slot);}
+  }
   activateDefault():void{
     const logged=this.loggedSlots();
     accountMeta.normalizeSelection(logged);

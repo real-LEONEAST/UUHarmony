@@ -1,7 +1,7 @@
 {
-  "versionCode": 1002004,
-  "versionName": "1.2.4",
-  "notes": "修复远控剪贴板同步覆盖 Windows 被控端文件剪贴板的问题：Ctrl+V 按剪贴板新旧顺序处理，被控端复制的文件保持原生粘贴；同时修正非文本剪贴板同步。",
-  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.2.4/UUHarmony-v1.2.4.hap",
+  "versionCode": 1002005,
+  "versionName": "1.2.5",
+  "notes": "1. 新增控制端远程光标形态同步（PC 原生 HiDPI 自定义光标与热点缩放，手机触控板/虚拟鼠标远程光标）；2. 修复弱网退格/Delete/Tab 误删与卡键；3. 完善官方按键方案、侧键/手柄/宏/编辑器与登录恢复；4. 支持并发远控、控制权接管与被控端断开；5. 修复菜单点击穿透/拦截，优化断开反馈与视图模式保留，PC 保活通知延后到后台。",
+  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.2.5/UUHarmony-v1.2.5.hap",
   "store": "https://www.sydxky.cn/detail.php?id=1341"
 }

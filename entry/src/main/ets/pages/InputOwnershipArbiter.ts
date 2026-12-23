@@ -14,7 +14,7 @@ export class InputOwnershipArbiter {
   private submit(changes:OwnershipChange[]):boolean {try{return this.sink(changes);}catch(_){return false;}}
   private validToken(token:OwnedInput):boolean {
     if(/^k:([1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])$/.test(token)){return true;}
-    return token==='m:1'||token==='m:2'||token==='m:4';
+    return token==='m:1'||token==='m:2'||token==='m:4'||token==='m:8'||token==='m:16';
   }
   acquire(owner:string,tokens:OwnedInput[],epoch:number):boolean {
     if(epoch!==this.epoch||!owner||owner.length>128||tokens.length===0||tokens.length>16||this.owners.size>=128&&!this.owners.has(owner)){return false;}
@@ -44,7 +44,7 @@ export class InputOwnershipArbiter {
         if(!Number.isInteger(event.key)||!event.key||event.key<1||event.key>254){this.failClosed();return false;}
         token='k:'+event.key;down=event.action==='kbd_press';
       }else if(event.action==='mouse_press'||event.action==='mouse_release'){
-        if(event.button!==1&&event.button!==2&&event.button!==4){this.failClosed();return false;}
+        if(event.button!==1&&event.button!==2&&event.button!==4&&event.button!==8&&event.button!==16){this.failClosed();return false;}
         token='m:'+event.button;down=event.action==='mouse_press';
       }
       if(!token){output.push(event);continue;}

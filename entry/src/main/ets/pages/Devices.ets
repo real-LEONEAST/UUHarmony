@@ -273,15 +273,27 @@ struct Devices {
       this.message=checked&&after?.controlState==='idle'?'已确认该设备当前没有控制端。':'断开请求已提交，但尚未确认控制全部结束，请刷新查看。';
     }finally{this.controlDisconnecting=false;}
   }
+  private requestTakeover(card:DeviceCard):void{
+    if(!this.visible||this.confirming||this.controlDisconnecting||!this.ready(card)||!selectionMatches(this.cards,card.key,card.name)){return;}
+    this.confirming=true;
+    const cancel=():void=>{this.confirming=false;};
+    this.getUIContext().showAlertDialog({title:'接管此设备？',message:card.name+'\n'+card.controlLabel+'\n接管将断开目标设备当前的远程控制，并立即进入远程桌面。',cancel:cancel,primaryButton:{value:'取消',action:cancel},secondaryButton:{value:'接管设备',action:()=>{this.confirming=false;this.enter(card.key,card.name,'',true);}}});
+  }
   @Builder private detailControlStatus(key:string){
     if(this.detailControlText(key)){
       Text(this.detailControlText(key)).id('deviceControlStatus').fontSize(14).fontColor(UiColor.secondary).width('100%')
     }
     if(this.controlDisconnectTarget(key)){
-      Button(this.controlDisconnecting?'处理中…':'断开控制').id('disconnectDeviceControl').fontSize(13)
-        .fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary)
-        .enabled(!this.controlDisconnecting&&!this.confirming&&!session.busy&&!session.isClosing)
-        .onClick(()=>this.requestControlDisconnect(key))
+      Row({space:10}){
+        Button('接管设备').id('takeoverDeviceControl').fontSize(13)
+          .fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary)
+          .enabled(this.ready(this.controlDisconnectTarget(key)!)&&!this.controlDisconnecting)
+          .onClick(()=>{const card=this.controlDisconnectTarget(key);if(card){this.requestTakeover(card);}})
+        Button(this.controlDisconnecting?'处理中…':'断开控制').id('disconnectDeviceControl').fontSize(13)
+          .fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft)
+          .enabled(!this.controlDisconnecting&&!this.confirming&&!session.busy&&!session.isClosing)
+          .onClick(()=>this.requestControlDisconnect(key))
+      }.width('100%')
     }
   }
   private controllable(slot:number,presence:string):DeviceCard[]{
@@ -292,7 +304,6 @@ struct Devices {
   }
   private connect(card: DeviceCard, initialTool: string = '', appName:string=''): void {
     this.clearNotice();this.rebuild();
-    if(this.sharing){this.message="请先停止共享此电脑，再连接其他设备。";return;}
     if (!selectionMatches(this.cards, card.key, card.name) || this.navigating || this.confirming || session.busy || session.isClosing) { return; }
     if(initialTool===''||initialTool==='watch'){this.enter(card.key,card.name,initialTool);return;}
     this.confirming = true;
@@ -304,9 +315,9 @@ struct Devices {
       secondaryButton: { value: initialTool==='lock_now'?'连接并锁屏':initialTool==='terminal'?'连接终端':'进入桌面', action: () => { this.confirming = false; this.enter(card.key, card.name, initialTool); } }
     });
   }
-  private async enter(key: string, label: string, initialTool: string = ''): Promise<void> {
+  private async enter(key: string, label: string, initialTool: string = '', forceJoin: boolean = false): Promise<void> {
     this.rebuild();
-    if (this.sharing || !this.visible || this.navigating || !selectionMatches(this.cards, key, label)) {
+    if (!this.visible || this.navigating || !selectionMatches(this.cards, key, label)) {
       this.message = '设备状态已变化，未建立连接。'; return;
     }
     const action=this.actionEpoch;this.navigating = true;
@@ -320,11 +331,11 @@ struct Devices {
     }
     this.view = client.view;
     this.rebuild();
-    if (this.sharing || !this.visible || !selectionMatches(this.cards, key, label)) {
+    if (!this.visible || !selectionMatches(this.cards, key, label)) {
       this.message = '设备状态已变化，未建立连接。'; this.navigating = false; return;
     }
     session.markTiming('route');
-    const params: RemoteRoute = { deviceKey: key, confirmed: true, initialTool: initialTool,lockToken:initialTool==='lock_now'?deviceLockRequest.create(key):undefined };
+    const params: RemoteRoute = { deviceKey: key, confirmed: true, initialTool: initialTool,lockToken:initialTool==='lock_now'?deviceLockRequest.create(key):undefined, forceJoin: forceJoin ? true : undefined };
     try { await this.getUIContext().getRouter().pushUrl({ url: initialTool==='terminal'?'pages/Terminal':'pages/RemoteDesktop', params: params }); }
     catch (_) { deviceLockRequest.cancel();this.message = '暂时无法打开远程桌面，请重试。'; this.navigating = false; }
   }
@@ -339,7 +350,7 @@ struct Devices {
 
   private artwork(card:DeviceCard,slot:number):Resource|image.PixelMap{const wallpaper=deviceWallpapers.get(card.key,slot);if(wallpaper){return wallpaper;}return $r('app.media.device_landscape');}
   private coverLabel(card:DeviceCard,slot:number):string{const wallpaper=deviceWallpapers.label(card.key,slot);if(deviceWallpapers.get(card.key,slot)){return wallpaper;}return '默认插画';}
-  private ready(card:DeviceCard):boolean{return card.connectable&&!this.sharing&&!this.navigating&&!this.confirming&&!this.sessionBlocked&&!session.busy&&!session.isClosing&&!session.detailSessionActive;}
+  private ready(card:DeviceCard):boolean{return card.connectable&&!this.navigating&&!this.confirming&&!this.sessionBlocked&&!session.busy&&!session.isClosing&&!session.detailSessionActive;}
   onBackPress():boolean{this.clearNotice();if(this.moreOpen){this.actionEpoch++;this.navigating=false;this.confirming=false;this.closeDetailSession();this.moreOpen=false;return true;}if(this.detailSessionKey){this.closeDetailSession();this.autoRefresh(true);return true;}if(this.detailOpen||this.accountOpen){this.navigating=false;this.confirming=false;this.detailOpen=false;this.accountOpen=false;this.actionEpoch++;this.autoRefresh(true);return true;}if(this.allDevices){this.allDevices=false;return true;}return false;}
   private closeDetailSession():void{this.detailRequestId++;this.detailSessionKey='';this.detailSessionName='';this.detailLockToken='';deviceLockRequest.cancel();}
   private closeDetails():void{this.clearNotice();this.actionEpoch++;this.navigating=false;this.confirming=false;this.moreOpen=false;this.closeDetailSession();this.detailOpen=false;this.selectedKey='';this.autoRefresh(true);}
@@ -356,17 +367,17 @@ struct Devices {
     this.resetAccountSelection();this.rebuild();
   }
   // Switching which account is being operated is allowed while the local host is
-  // only waiting for a viewer (the share is bound to the default controlled
-  // account). A real share, remote session or transfer still blocks it.
+  // waiting or sharing (the share is bound to the default controlled account).
+  // Account transitions, remote sessions or transfers still block it.
   private switchBlocked():boolean{
-    const shareActive=(pcHost.busy||pcHost.accountTransitionBusy||this.sharing)&&!pcHost.waitingForConnection;
+    const shareActive=pcHost.accountTransitionBusy&&!pcHost.waitingForConnection;
     return this.navigating||this.confirming||this.controlDisconnecting||this.removingDevice||!!pcFileWindows.route||shareActive||session.busy||session.isClosing||this.detailSessionKey.length>0||session.detailSessionActive;
   }
   private switchAccount(slot:number):boolean{
     if(!client.viewSlot(slot).loggedIn){return false;}
     if(client.activeSlot()===slot){return true;}
     if(this.switchBlocked()){
-      this.message=this.sharing||pcHost.busy?'请先停止共享，再切换操作账号。':'正在远程控制、共享或传输，结束后再切换账号。';return false;
+      this.message='正在远程控制、共享状态切换或传输，结束后再切换账号。';return false;
     }
     this.resetAccountSelection();client.activate(slot);this.rebuild();return true;
   }
@@ -384,7 +395,7 @@ struct Devices {
   }
   private async beginDetailSession(key:string,name:string,lock:boolean):Promise<void>{
     const action=this.actionEpoch;this.confirming=true;
-    try{const target=await this.freshTarget(key,name);if(action!==this.actionEpoch||!target||this.selectedKey!==key||this.sharing||session.busy||session.isClosing||session.detailSessionActive){return;}
+    try{const target=await this.freshTarget(key,name);if(action!==this.actionEpoch||!target||this.selectedKey!==key||session.busy||session.isClosing||session.detailSessionActive){return;}
       this.detailRequestId++;this.detailListStartedAt=this.view.devicesUpdatedAtMs;this.detailSessionName=name;this.detailLockToken=lock?deviceLockRequest.create(key):'';this.detailSessionKey=key;this.message='';
     }finally{if(action===this.actionEpoch){this.confirming=false;}}
   }
@@ -404,12 +415,12 @@ struct Devices {
     finally{this.navigating=false;}
   }
   private async openTerminalHub(card:DeviceCard):Promise<void>{
-    if(!this.visible||this.navigating||this.confirming||this.sharing||session.busy||session.isClosing||!this.view.loggedIn){return;}
+    if(!this.visible||this.navigating||this.confirming||session.busy||session.isClosing||!this.view.loggedIn){return;}
     this.closeDetailSession();this.navigating=true;
     try{await this.getUIContext().getRouter().pushUrl({url:"pages/TerminalHub",params:{deviceKey:card.key,deviceName:card.name}});}catch(_){this.message="暂时无法打开终端。";}finally{this.navigating=false;}
   }
   private async openFiles(card:DeviceCard):Promise<void>{
-    if(!this.visible||this.navigating||this.confirming||this.sharing){return;}this.clearNotice();this.closeDetailSession();
+    if(!this.visible||this.navigating||this.confirming){return;}this.clearNotice();this.closeDetailSession();
     const waiting=this.actionEpoch;this.navigating=true;
     for(let step=0;step<160&&session.detailSessionActive;step++){await new Promise<void>((resolve:()=>void)=>{setTimeout(resolve,50);});if(!this.visible||waiting!==this.actionEpoch){return;}}
     if(session.detailSessionActive){this.navigating=false;this.message='正在结束预览，请稍后重试。';return;}
@@ -549,7 +560,6 @@ struct Devices {
       }.width('100%')
       if(this.view.pending&&this.cards.length===0){Text('正在更新设备状态…').fontSize(12).fontColor(UiColor.secondary).width('100%')}
       Scroll(){Column({space:8}){
-        if(this.sharing){UiNotice({text:'此电脑正在共享，请先停止共享再连接其他设备。'})}
         if(this.view.deviceMigration==='failed'){UiNotice({text:'本机设备类型更新未完成（HTTP '+(this.view.migrationHttp||0)+'，服务代码 '+(this.view.migrationApi??-1)+'），已保留原身份。',tone:'error'})}
         if(this.view.deviceMigration==='readback_unconfirmed'){UiNotice({text:'设备类型更新请求已提交，但云端尚未确认类型，请刷新后检查。',tone:'error'})}
         if(this.view.deviceMigration==='alias_restore_failed'){UiNotice({text:'本机类型已更新，但原设备别名未能恢复；请在设备列表中检查。',tone:'error'})}
@@ -638,7 +648,7 @@ struct Devices {
     }.width('100%').height('100%')
   }
   private accountTitle(slot:number):string{return myAccountDisplayLabel(this.slotViews[slot],slot,accountMeta.note(slot));}
-  private accountBusy():boolean{return this.navigating||this.confirming||this.controlDisconnecting||this.removingDevice||!!pcFileWindows.route||pcHost.accountTransitionBusy||session.busy||session.isClosing||this.sharing||pcHost.busy||this.detailSessionKey.length>0||session.detailSessionActive;}
+  private accountBusy():boolean{return this.navigating||this.confirming||this.controlDisconnecting||this.removingDevice||!!pcFileWindows.route||pcHost.accountTransitionBusy||session.busy||session.isClosing||pcHost.busy||this.detailSessionKey.length>0||session.detailSessionActive;}
   private accountSlots():number[]{
     const slots:number[]=[];
     this.slotViews.forEach((view:AuthView,slot:number)=>{
@@ -689,7 +699,7 @@ struct Devices {
   private saveNote():void{if(this.noteSlot>=0){accountMeta.setNote(this.noteSlot,this.noteDraft);this.noteSlot=-1;this.rebuild();}}
   private setDefaultAccount(slot:number):void{
     if(!this.slotViews[slot].loggedIn){return;}
-    if(this.sharing||pcHost.busy||pcHost.accountTransitionBusy){this.message='需先停止共享，才能更改默认被控账号。';return;}
+    if(pcHost.busy||pcHost.accountTransitionBusy){this.message='需先停止共享，才能更改默认被控账号。';return;}
     this.clearNotice();
     accountMeta.setDefaultSlot(slot);
     this.defaultAccount=accountMeta.defaultSlot();

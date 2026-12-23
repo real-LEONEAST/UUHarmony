@@ -359,3 +359,91 @@ test('rail only saves a finished drag in the orientation where it started',()=>{
   assert.equal(saved.length,1);
   assert.equal(dot.pending,undefined);
 });
+
+const presentationGeometry = vm.runInNewContext(stripTypeScriptTypes(
+  read('RemotePresentationModel.ts').replace(/^export /gm,'')+
+  '\n({remotePresentation})'));
+
+test('PC remote menu caps width/height with breathing room while mobile presentation stays unchanged', () => {
+  const { remotePresentation } = presentationGeometry;
+  const large = remotePresentation({
+    width: 1560, height: 980, left: 0, right: 0, top: 48, bottom: 0,
+    railWidth: 0, railHeight: 0, mobile: false, panel: true, frameWidth: 1920, frameHeight: 1080, pcControlsRight: 60,
+  });
+  assert.equal(large.panelWidth, 400);
+  assert.equal(large.panelHeight, 620);
+  assert.ok(large.panelHeight <= (980 - 48) - 16);
+  assert.equal(large.panelY, 48 + 8);
+
+  const small = remotePresentation({
+    width: 900, height: 420, left: 0, right: 0, top: 48, bottom: 0,
+    railWidth: 0, railHeight: 0, mobile: false, panel: true, frameWidth: 1920, frameHeight: 1080, pcControlsRight: 60,
+  });
+  const smallAvail = 420 - 48;
+  assert.ok(small.panelWidth <= 400);
+  assert.equal(small.panelHeight, Math.min(620, smallAvail * 0.8, smallAvail - 16));
+  assert.ok(small.panelHeight <= smallAvail - 16);
+
+  const tiny = remotePresentation({
+    width: 320, height: 200, left: 0, right: 0, top: 48, bottom: 0,
+    railWidth: 0, railHeight: 0, mobile: false, panel: true, frameWidth: 1920, frameHeight: 1080, pcControlsRight: 40,
+  });
+  assert.ok(tiny.panelWidth > 0 && tiny.panelWidth <= 304);
+  assert.ok(tiny.panelHeight >= 1 && tiny.panelHeight <= (200 - 48) - 16);
+
+  const mobileLandscape = remotePresentation({
+    width: 900, height: 420, left: 0, right: 0, top: 0, bottom: 0,
+    railWidth: 88, railHeight: 0, mobile: true, panel: true, frameWidth: 1920, frameHeight: 1080,
+  });
+  assert.equal(mobileLandscape.panelWidth, 360);
+  assert.equal(mobileLandscape.panelHeight, 420);
+  assert.equal(mobileLandscape.panelY, 0);
+
+  const mobilePortrait = remotePresentation({
+    width: 400, height: 800, left: 0, right: 0, top: 0, bottom: 0,
+    railWidth: 0, railHeight: 72, mobile: true, panel: true, frameWidth: 1920, frameHeight: 1080,
+  });
+  assert.equal(mobilePortrait.panelWidth, 384);
+  assert.ok(mobilePortrait.panelY > 0 && mobilePortrait.panelHeight > 0);
+});
+
+test('menu backdrop dismisses without pass-through and PC panel scrolls align top without layoutWeight(1)', () => {
+  const desktop = read('RemoteDesktop.ets');
+  assert.match(desktop, /private dismissRemoteMenu\(\):void/);
+  const backdropIdx = desktop.indexOf(".id('remoteMenuBackdrop')");
+  assert.ok(backdropIdx > 0);
+  const backdrop = desktop.slice(backdropIdx, desktop.indexOf(".id('remoteMenuSheet')"));
+  assert.match(backdrop, /\.onTouch\([\s\S]*stopPropagation/);
+  assert.match(backdrop, /\.onMouse\([\s\S]*stopPropagation/);
+  assert.match(backdrop, /\.onClick\([\s\S]*dismissRemoteMenu/);
+
+  const sheetIdx = desktop.indexOf(".id('remoteMenuSheet')");
+  const sheet = desktop.slice(sheetIdx, desktop.indexOf('if(pcHost.supported&&!this.terminalOpen)', sheetIdx));
+  assert.match(sheet, /\.height\(pcHost\.supported\?'auto':this\.presentation\(\)\.panelHeight\)/);
+  assert.match(sheet, /\.constraintSize\(\{maxHeight:this\.presentation\(\)\.panelHeight\}\)/);
+  assert.match(sheet, /\.hitTestBehavior\(HitTestMode\.Default\)/);
+  assert.doesNotMatch(sheet, /\.hitTestBehavior\(HitTestMode\.Block\)/);
+  assert.match(sheet, /\.onTouch\([\s\S]*stopPropagation/);
+  assert.match(sheet, /\.onMouse\([\s\S]*stopPropagation/);
+
+  assert.match(desktop, /\.layoutWeight\(pcHost\.supported\?0:1\)\.width\('100%'\)\.constraintSize\(\{maxHeight:pcHost\.supported\?this\.pcSheetBodyMaxHeight\(16,48,10\):undefined\}\)\.align\(Alignment\.Top\)/);
+  assert.match(desktop, /\.id\('monitorScroll'\)\.layoutWeight\(pcHost\.supported\?0:1\)\.width\('100%'\)\.constraintSize\(\{maxHeight:pcHost\.supported\?this\.pcSheetBodyMaxHeight\(16,48,12\):undefined\}\)\.align\(Alignment\.Top\)/);
+
+  assert.match(source, /\.id\('operationsContent'\)\.layoutWeight\(this\.pcShrinkWrap\(\) \? 0 : 1\)[\s\S]*?\.align\(Alignment\.Top\)/);
+  assert.match(source, /\.id\('remoteToolsPanel'\)\.width\('100%'\)\.height\(this\.pcShrinkWrap\(\) \? 'auto' : '100%'\)/);
+  assert.doesNotMatch(source, /Scroll\(this\.contentScroller\)[\s\S]*?\.layoutWeight\(1\)/);
+
+  const advanced = read('AdvancedPanel.ets');
+  assert.match(advanced, /\.layoutWeight\(this\.pcShrinkWrap\(\) \? 0 : 1\)\.width\('100%'\)\s*\.constraintSize\(\{ maxHeight: this\.pcShrinkWrap\(\) \? this\.pcBodyMaxHeight\(\) : undefined \}\)\s*\.align\(Alignment\.Top\)/);
+  assert.match(advanced, /\.height\(this\.pcShrinkWrap\(\) \? 'auto' : '100%'\)/);
+});
+
+test('leave closes overlays immediately with exit feedback and geometry preserves view modes', () => {
+  const desktop = read('RemoteDesktop.ets');
+  const leaveIdx = desktop.indexOf('private async leave():Promise<void>');
+  const leaveBody = desktop.slice(leaveIdx, desktop.indexOf('private restoreViewModes():void', leaveIdx));
+  assert.match(leaveBody, /this\.toolsOpen=false;this\.centerOpen=false;this\.monitorsOpen=false;this\.advancedOpen=false;this\.keyboard=false;/);
+  assert.match(desktop, /\.id\('remoteExitingOverlay'\)/);
+  assert.match(desktop, /private geometry\(\):void \{[\s\S]*?this\.safeReset\(TrackpadEnd\.Reset,true\);/);
+  assert.match(desktop, /if\(!preserveViewModes\)\{this\.restoreViewModes\(\);\}/);
+});

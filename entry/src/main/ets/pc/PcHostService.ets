@@ -17,7 +17,7 @@ export interface HostNative {
   privacyResult:(ticket:number,mode:number)=>number;
   privacyWindow:(mask:number,session:number)=>number;
   getState:()=>HostState;startCapture:(width:number,height:number,id:number,sound?:boolean,primary?:boolean)=>number;
-  startHost:()=>number;stopAsync:()=>Promise<number>;requestInput:()=>number;
+  startHost:()=>number;stopAsync:()=>Promise<number>;disconnectControllers?:()=>Promise<number>;requestInput:()=>number;
   configureDisplay:(width:number,height:number,id:number,quality?:number)=>number;stopCaptureAsync:()=>Promise<number>;
   setShareQuality:(width:number,height:number,quality:number)=>number;
   setAssistanceEnabled:(enabled:boolean)=>number;resetAssistanceCode:()=>number;
@@ -28,10 +28,10 @@ export interface ShareView {
   displays:HostDisplay[];selectedDisplay:number;soundRequested:boolean;audioFrames:number;
   quality:ShareQuality;streamWidth:number;streamHeight:number;inputMessage:string;settingsMessage:string;qualityMessage:string;
   keepPrimary?:boolean;encodedWidth?:number;encodedHeight?:number;encodedFps?:number;
-  canStart:boolean;canChangeQuality:boolean;viewerBusy:boolean;
+  canStart:boolean;canChangeQuality:boolean;viewerBusy:boolean;activePeers?:number;disconnecting?:boolean;hasActiveController?:boolean;
   phase:string;message:string;encoder:boolean;encoderKnown:boolean;inputState:number;deviceId:string;code:string;assistance:boolean;online?:boolean;enabled?:boolean;
 }
-export function emptyShare():ShareView {return {displays:[],selectedDisplay:-1,soundRequested:false,audioFrames:0,quality:ShareQuality.Original,streamWidth:0,streamHeight:0,inputMessage:'',settingsMessage:'',qualityMessage:'',canStart:false,canChangeQuality:false,viewerBusy:false,phase:'idle',message:'共享已关闭',encoder:false,encoderKnown:false,inputState:0,deviceId:'',code:'',assistance:false};}
+export function emptyShare():ShareView {return {displays:[],selectedDisplay:-1,soundRequested:false,audioFrames:0,quality:ShareQuality.Original,streamWidth:0,streamHeight:0,inputMessage:'',settingsMessage:'',qualityMessage:'',canStart:false,canChangeQuality:false,viewerBusy:false,activePeers:0,disconnecting:false,hasActiveController:false,phase:'idle',message:'共享已关闭',encoder:false,encoderKnown:false,inputState:0,deviceId:'',code:'',assistance:false};}
 class PcHostService {
   readonly supported:boolean=pcPlatform(deviceInfo.deviceType);
   private native:HostNative|undefined=undefined;
@@ -45,6 +45,7 @@ class PcHostService {
   private enabled:boolean=true;
   private shareOwner:string='';
   private starting:boolean=false;
+  private disconnecting:boolean=false;
   private captureRequested:boolean=false;
   private captureFailed:boolean=false;
   private cleanupPending:boolean=false;
@@ -77,7 +78,7 @@ class PcHostService {
     update(true);
     return ()=>{offDefault();offSlots();};
   }
-  get canStart():boolean {return !!this.native&&!this.cleanupPending&&!this.starting&&this.view.phase!=='waiting'&&canShare(this.hostClient.view.loggedIn,true,this.view.phase,session.busy||session.isClosing);}
+  get canStart():boolean {return !!this.native&&!this.cleanupPending&&!this.starting&&this.view.phase!=='waiting'&&canShare(this.hostClient.view.loggedIn,true,this.view.phase,false);}
   private get canChangeQuality():boolean {
     return !!this.native&&!this.starting&&!this.cleanupPending&&!this.captureStopWork&&this.view.phase!=='preparing';
   }
@@ -153,7 +154,11 @@ class PcHostService {
   }
   get busy():boolean{return hostBusy(this.view.phase)||(this.view.keepPrimary===true&&this.captureRequested);}
 
-  get blocksOutgoing():boolean{return hostBusy(this.view.phase);}
+  get blocksOutgoing():boolean{return false;}
+  get hasActiveController():boolean{
+    return this.view.online===true&&!this.cleanupPending&&
+      (this.view.phase==='sharing'||this.view.phase==='preparing'||(this.view.activePeers||0)>0);
+  }
   observe(fn:(value:ShareView)=>void):()=>void {const id=++this.sequence;this.observers.set(id,fn);fn(this.view);return ()=>{this.observers.delete(id);};}
   private publish():void {
     this.view={
@@ -162,7 +167,9 @@ class PcHostService {
       keepPrimary:this.view.keepPrimary,encodedWidth:this.view.encodedWidth,encodedHeight:this.view.encodedHeight,encodedFps:this.view.encodedFps,
       inputMessage:this.view.inputMessage,settingsMessage:this.view.settingsMessage,qualityMessage:this.view.qualityMessage,
       canStart:this.canStart,canChangeQuality:this.canChangeQuality,
-      viewerBusy:session.busy||session.isClosing,phase:this.view.phase,message:this.view.message,
+      viewerBusy:session.busy||session.isClosing,activePeers:this.view.activePeers||0,
+      disconnecting:this.disconnecting,hasActiveController:this.hasActiveController,
+      phase:this.view.phase,message:this.view.message,
       encoder:this.view.encoder,encoderKnown:this.view.encoderKnown,inputState:this.view.inputState,deviceId:this.view.deviceId,
       code:this.view.code,assistance:this.view.assistance,online:this.view.online,enabled:this.enabled
     };
@@ -202,6 +209,7 @@ class PcHostService {
     this.view.encodedWidth=this.captureRequested&&state.captureState===0?state.encodedWidth||0:0;
     this.view.encodedHeight=this.captureRequested&&state.captureState===0?state.encodedHeight||0:0;
     this.view.online=state.online===true;
+    this.view.activePeers=state.activePeers||0;
     this.view.deviceId=state.serverRunning?state.assistanceDeviceId:'';
     this.view.code=state.serverRunning?state.assistanceCode:'';
     this.view.assistance=state.assistanceEnabled;
@@ -212,10 +220,7 @@ class PcHostService {
         if(state.captureState===0){
           this.deadline=0;
           this.view.phase=requested?'sharing':'waiting';
-          this.view.message=requested?'正在共享已授权的主屏':'主屏已授权，等待远控连接，可连接其他电脑';
-          if(requested&&session.busy&&!session.isClosing){
-            session.cancel('本机收到远控连接，已结束向外发起的远控').catch(()=>{});
-          }
+          this.view.message=requested?'正在共享已授权的主屏':'主屏已授权，等待远控连接，可同时连接其他电脑';
         }else if(captureEnded(state.captureState)||(this.deadline>0&&Date.now()>this.deadline)){
           this.fail('主屏共享未获授权或已结束，可重新准备。');
           return;
@@ -228,7 +233,7 @@ class PcHostService {
           this.view.online?'此电脑已上线，等待连接；当前未采集屏幕':'正在连接 UU 服务…';
       }else if(this.captureFailed){
         this.view.phase='preparing';this.view.message='本次屏幕共享未能启动，等待对方断开后可重试。';
-      }else if(!this.captureRequested&&!session.busy&&!session.isClosing){
+      }else if(!this.captureRequested){
         this.captureRequested=true;this.view.phase='preparing';this.deadline=Date.now()+25000;
         this.view.soundRequested=this.sound;this.view.message='收到远控请求，正在准备屏幕共享';
         if(!screen||!this.view.encoder||module.startCapture(screen.width,screen.height,screen.id,this.sound)!==0){this.captureFailed=true;this.view.message='本次屏幕共享未能启动，等待对方断开后可重试。';}
@@ -239,7 +244,7 @@ class PcHostService {
           this.captureFailed=true;
           this.view.message='屏幕共享未获授权或已结束，等待对方断开';
         }
-      }else{this.view.message='正在控制其他电脑，暂不接受屏幕共享请求';}
+      }
     }
     if(this.view.phase==='sharing'&&state.captureState===0){
       pcPrivacy.sync(this.shareOwner,screen?.id??-1);
@@ -304,7 +309,7 @@ class PcHostService {
     if(module.bindSharedAccount(this.hostClient.slot)!==0){this.view.phase='error';this.view.message='无法读取当前账号，请解锁电脑或重新登录后重试。';this.publish();return;}
     this.delegated=true;const run=++this.lifecycleEpoch;
     await this.refreshDisplays();
-    if(run!==this.lifecycleEpoch||!this.hostClient.view.loggedIn||session.busy||this.cleanupPending){return;}
+    if(run!==this.lifecycleEpoch||!this.hostClient.view.loggedIn||this.cleanupPending){return;}
     const primary=this.view.keepPrimary===true;
     let id=this.view.selectedDisplay;
     if(primary){
@@ -437,6 +442,38 @@ class PcHostService {
     this.view.message='共享已关闭';
     this.publish();
     return true;
+  }
+  async disconnectRemote():Promise<boolean> {
+    const module=this.native;
+    if(!module||this.cleanupPending||this.disconnecting||!this.hasActiveController){return false;}
+    this.disconnecting=true;
+    this.view.settingsMessage='';
+    this.publish();
+    try{
+      pcPrivacy.stop();
+      const code=module.disconnectControllers?await module.disconnectControllers():-1;
+      if(!this.view.keepPrimary&&this.captureRequested){this.releaseCapture(module);}
+      this.captureFailed=false;
+      this.resetEncoderSample();
+      if(code===0){
+        if(['preparing','sharing'].includes(this.view.phase)){
+          this.view.phase='waiting';
+          this.view.message=this.view.keepPrimary?
+            '已断开当前远程连接，主屏已保持授权并等待连接':
+            '已断开当前远程连接，此电脑仍在线等待连接';
+        }
+        return true;
+      }
+      this.view.settingsMessage='未能确认断开当前远程，请稍后重试。';
+      return false;
+    }catch(_){
+      this.view.settingsMessage='未能确认断开当前远程，请稍后重试。';
+      return false;
+    }finally{
+      this.disconnecting=false;
+      this.update();
+      this.publish();
+    }
   }
   requestInput():void {
     if(!this.native){return;}

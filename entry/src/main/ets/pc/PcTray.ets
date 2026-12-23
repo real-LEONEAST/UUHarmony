@@ -10,6 +10,7 @@ function text(zh:string,_en:string):string{return zh;}
 const LOG_DOMAIN = 0xFF00;
 const LOG_TAG = 'UUHarmonyTray';
 const MENU_OPEN = 'open';
+const MENU_DISCONNECT = 'disconnect';
 const MENU_STOP = 'stop';
 const MENU_EXIT = 'exit';
 const QUICK_OPERATION_HEIGHT = 1;
@@ -32,6 +33,9 @@ export class TrayController {
     const code: string | undefined = event.data?.menuCode as string | undefined;
     if (code === MENU_OPEN) {
       this.openCallback();
+    } else if (code === MENU_DISCONNECT) {
+      this.disconnectRemote().catch((error: BusinessError) => reportTrayError('disconnect', error));
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'Remote controllers disconnected from tray');
     } else if (code === MENU_STOP) {
       this.stopSharing();
       hilog.info(LOG_DOMAIN, LOG_TAG, 'Sharing stopped from tray');
@@ -42,7 +46,8 @@ export class TrayController {
 
   private stopSharing:()=>Promise<boolean>;
   private closeViewer:()=>Promise<void>;
-  constructor(context: common.UIAbilityContext,stopSharing:()=>Promise<boolean>,closeViewer:()=>Promise<void>) { this.context=context;this.stopSharing=stopSharing;this.closeViewer=closeViewer; }
+  private disconnectRemote:()=>Promise<boolean>;
+  constructor(context: common.UIAbilityContext,stopSharing:()=>Promise<boolean>,closeViewer:()=>Promise<void>,disconnectRemote:()=>Promise<boolean>=async()=>false) { this.context=context;this.stopSharing=stopSharing;this.closeViewer=closeViewer;this.disconnectRemote=disconnectRemote; }
 
   async install(): Promise<void> {
     try { await this.installTray(); }
@@ -65,6 +70,7 @@ export class TrayController {
       hoverTips: text('UUHarmony — 点击打开主窗口', "UUHarmony — Click to open"),
       statusBarGroupMenu: [[
         this.menu(text('打开 UUHarmony', "Open main window"), MENU_OPEN),
+        this.menu(text('断开当前远程', "Disconnect remote"), MENU_DISCONNECT),
         this.menu(text('停止共享此电脑', "Stop sharing"), MENU_STOP)
       ], [this.menu(text('停止共享并退出 UUHarmony', "Quit"), MENU_EXIT)]]
     };

@@ -27,8 +27,10 @@ bool uu_host_receiving_files();
 uint64_t uu_host_receive_command();
 int uu_host_set_receiving_files(bool, uint64_t, int, const char*);
 uint32_t uu_host_capture_requests();
+uint32_t uu_host_active_peers();
 bool uu_host_wants_embedded_cursor();
 int uu_host_start();
+int uu_host_disconnect_controllers();
 void uu_host_stop();
 int x11_release_all();
 int uu_media_start_options_for_pc(int, int, bool, int, bool, bool, int, int);
@@ -171,6 +173,37 @@ napi_value QueueCaptureStop(napi_env env, bool stop_host) {
 }
 napi_value StopAsync(napi_env env, napi_callback_info) { return QueueCaptureStop(env, true); }
 napi_value StopCaptureAsync(napi_env env, napi_callback_info) { return QueueCaptureStop(env, false); }
+struct DisconnectControllersWork {
+  napi_deferred deferred = nullptr;
+  napi_async_work work = nullptr;
+  int result = -1;
+};
+napi_value DisconnectControllers(napi_env env, napi_callback_info) {
+  auto task = std::make_unique<DisconnectControllersWork>();
+  napi_value promise = nullptr, name = nullptr;
+  if (napi_create_promise(env, &task->deferred, &promise) != napi_ok) return nullptr;
+  auto status = napi_create_string_utf8(env, "UUHostDisconnectControllers", NAPI_AUTO_LENGTH, &name);
+  if (status == napi_ok) {
+    status = napi_create_async_work(env, nullptr, name,
+      [](napi_env, void* data) {
+        auto* work = static_cast<DisconnectControllersWork*>(data);
+        work->result = uu_host_disconnect_controllers();
+      },
+      [](napi_env complete_env, napi_status outcome, void* data) {
+        std::unique_ptr<DisconnectControllersWork> work(static_cast<DisconnectControllersWork*>(data));
+        napi_resolve_deferred(complete_env, work->deferred, Integer(complete_env, outcome == napi_ok ? work->result : -1));
+        napi_delete_async_work(complete_env, work->work);
+      }, task.get(), &task->work);
+  }
+  if (status == napi_ok) status = napi_queue_async_work(env, task->work);
+  if (status != napi_ok) {
+    if (task->work) napi_delete_async_work(env, task->work);
+    napi_resolve_deferred(env, task->deferred, Integer(env, -1));
+  } else {
+    task.release();
+  }
+  return promise;
+}
 napi_value SaverRevision(napi_env env, napi_callback_info) { return Integer(env, uu_saver_revision()); }
 napi_value PrivacyTicket(napi_env env, napi_callback_info) { return Integer(env, uu_privacy_ticket()); }
 napi_value CaptureGeneration(napi_env env, napi_callback_info) { return Integer(env, uu_media_capture_generation()); }
@@ -310,6 +343,7 @@ napi_value State(napi_env env, napi_callback_info) {
   napi_get_boolean(env, uu_unified_running(), &value); napi_set_named_property(env,out,"serverRunning",value);
   napi_get_boolean(env, uu_host_online(), &value); napi_set_named_property(env,out,"online",value);
   napi_set_named_property(env,out,"captureRequests",Integer(env,uu_host_capture_requests()));
+  napi_set_named_property(env,out,"activePeers",Integer(env,uu_host_active_peers()));
   const bool encoder = OH_AVCodec_GetCapabilityByCategory("video/avc",true,HARDWARE) || OH_AVCodec_GetCapabilityByCategory("video/avc",true,SOFTWARE);
   napi_get_boolean(env,encoder,&value); napi_set_named_property(env,out,"encoderAvailable",value);
   napi_set_named_property(env, out, "captureState", Integer(env, uu_media_state()));
@@ -399,6 +433,7 @@ napi_value Register(napi_env env, napi_value exports) {
     {"startCapture", nullptr, StartCapture, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"stopAsync", nullptr, StopAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"disconnectControllers", nullptr, DisconnectControllers, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"requestInput", nullptr, RequestInput, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"getState", nullptr, State, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setAssistanceEnabled", nullptr, SetAssistanceEnabled, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -158,6 +158,10 @@ struct Index {
     return this.view.qr.length>0?'重新获取二维码':'获取登录二维码';
   }
   private primaryAction():void {if(this.view.state==='storage_error'||this.view.canResume){this.loginPending=true;this.loginClient().resume();}else{this.refreshQr();}}
+  private confirmResetLogin():void {
+    AlertDialog.show({title:'清除旧登录',message:'本机保存的登录凭据或设备身份已无法恢复。清除后需要重新扫码或短信登录，云端账号数据不受影响。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'清除并重新登录',action:()=>{this.resetLogin();}}});
+  }
+  private async resetLogin():Promise<void>{this.loginPending=false;await accounts.resetLocalLogin(this.loginClient().slot);}
   build(){
     Scroll(this.scroller){Column({space:18}){
       Row({space:12}){Text('UH').fontColor(UiColor.onPrimary).fontWeight(FontWeight.Bold).fontSize(20).width(46).height(46).textAlign(TextAlign.Center).backgroundColor(UiColor.primary).borderRadius(14);Column({space:3}){Text('UUHarmony').fontSize(19).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%');Text('UU远控 · 非官方客户端').fontSize(12).fontColor(UiColor.secondary).width('100%')}.layoutWeight(1)}.width('100%').margin({bottom:12})
@@ -234,10 +238,11 @@ struct Index {
           Column({space:10}){QRCode(this.view.qr).id('authQrCode').width('100%').aspectRatio(1).constraintSize({maxWidth:236,maxHeight:236}).color('#152039').backgroundColor('#FFFFFF');Text(this.view.state==='scanned'?'已扫码，请在官方UU确认':'请使用官方UU远程扫描').fontSize(14).fontColor('#334155')}.padding(14).width('100%').constraintSize({maxWidth:264}).backgroundColor('#FFFFFF').borderRadius(16)
           if(this.view.canResume){Text('本次登录任务最多保留 '+this.seconds+' 秒').fontSize(UiFont.caption).fontColor(UiColor.secondary)}
         }else{Column({space:10}){if(this.view.pending){LoadingProgress().width(32).height(32).color(UiColor.primary)}
-        Text(this.view.state==='storage_error'?'登录恢复':this.view.pending?'正在获取二维码':this.view.state.includes('error')||this.view.state.includes('failed')?'暂时无法获取二维码':'扫码授权').fontSize(UiFont.heading).fontWeight(FontWeight.Medium).fontColor(UiColor.text);Text(this.view.pending?'请稍候':this.view.state.includes('error')||this.view.state.includes('failed')?'点击下方按钮重试':'点击下方按钮获取有效二维码').fontSize(13).fontColor(UiColor.secondary)}.width('100%').height(264).justifyContent(FlexAlign.Center).backgroundColor(UiColor.neutralSoft).borderRadius(16)}
+        Text(this.view.state==='storage_error'?'登录恢复':this.view.pending?'正在获取二维码':this.view.state.includes('error')||this.view.state.includes('failed')?'暂时无法获取二维码':'扫码授权').fontSize(UiFont.heading).fontWeight(FontWeight.Medium).fontColor(UiColor.text);Text(this.view.pending?'请稍候':this.view.state==='storage_error'?'可重试恢复；无法恢复时请清除旧登录后重新登录':this.view.state.includes('error')||this.view.state.includes('failed')?'点击下方按钮重试':'点击下方按钮获取有效二维码').fontSize(13).fontColor(UiColor.secondary)}.width('100%').height(264).justifyContent(FlexAlign.Center).backgroundColor(UiColor.neutralSoft).borderRadius(16)}
         }.width('100%').constraintSize({minHeight:310}).justifyContent(FlexAlign.Center)
         Text(this.view.message).id('authStatus').fontSize(UiFont.body).fontColor(UiColor.text).textAlign(TextAlign.Center).lineHeight(24).constraintSize({minHeight:48})
         UiActionButton({label:this.primaryLabel(),available:!this.view.pending,onAction:()=>this.primaryAction()}).id('loginButton')
+        if(this.view.state==='storage_error'){UiSecondaryButton({label:'清除旧登录并重新登录',available:!this.view.pending,onAction:()=>this.confirmResetLogin()}).id('loginReset')}
         if(this.view.canResume){UiSecondaryButton({label:'更换二维码',available:!this.view.pending,onAction:()=>this.refreshQr()}).id('refreshLoginQr')}
         // Default remains QR scanning; the alternative appears only when available.
         if(smsEntryVisible(this.view.smsSupported,this.view.loggedIn)){UiSecondaryButton({label:'使用短信验证码登录',available:!this.view.pending,onAction:()=>{this.loginClient().smsBegin();}}).id('smsEntry')}

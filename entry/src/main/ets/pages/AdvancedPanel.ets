@@ -9,9 +9,13 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 export struct AdvancedPanel {
   @Require @Prop client:AdvancedClient;
   @Prop initialPage:number=0;
+  @Prop desktopControls:boolean=false;
+  @Prop maxPanelHeight:number=0;
   @Link fileBrowsing:boolean;
   onClose:()=>void=()=>{};
   onPrivacy:()=>void=()=>{};
+  private pcShrinkWrap():boolean { return this.desktopControls && this.maxPanelHeight > 0 && this.page !== 3; }
+  private pcBodyMaxHeight():number { return Math.max(120, this.maxPanelHeight - 32 - 48 - 12); }
   @State private view:AdvancedView=new AdvancedView();
   @State private page:number=0;
   @State private volume:number=0.8;
@@ -93,8 +97,10 @@ export struct AdvancedPanel {
         if(this.page===0){this.screenTools()}
         if(this.page===1){this.audioTools()}
         if(this.page===2){this.clipboardTools()}
-      }.width('100%')}.layoutWeight(1).width('100%').scrollBar(BarState.Off)
+      }.width('100%')}.layoutWeight(this.pcShrinkWrap() ? 0 : 1).width('100%')
+        .constraintSize({ maxHeight: this.pcShrinkWrap() ? this.pcBodyMaxHeight() : undefined })
+        .align(Alignment.Top).scrollBar(BarState.Off)
       }
-    }.padding(16).width('100%').height('100%').backgroundColor(UiColor.surface).foregroundColor(UiColor.text).onTouch((event:TouchEvent)=>event.stopPropagation())
+    }.padding(16).width('100%').height(this.pcShrinkWrap() ? 'auto' : '100%').backgroundColor(UiColor.surface).foregroundColor(UiColor.text).onTouch((event:TouchEvent)=>event.stopPropagation())
   }
 }

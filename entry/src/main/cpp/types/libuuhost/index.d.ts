@@ -1,7 +1,7 @@
 export interface HostState {
   message:string; loggedIn:boolean; serverRunning:boolean; encoderAvailable:boolean;
   captureState:number; inputState:number; frames:number;audioFrames?:number;
-  online?:boolean;captureRequests?:number;streamWidth?:number;streamHeight?:number;encodedWidth?:number;encodedHeight?:number;
+  online?:boolean;captureRequests?:number;activePeers?:number;streamWidth?:number;streamHeight?:number;encodedWidth?:number;encodedHeight?:number;
   assistanceDeviceId:string; assistanceCode:string; assistanceEnabled:boolean;
 }
 export const initialize:(path:string,width:number,height:number,language:string)=>number;
@@ -22,6 +22,7 @@ export const stopCapture:()=>number;
 export const stopCaptureAsync:()=>Promise<number>;
 export const stop:()=>number;
 export const stopAsync:()=>Promise<number>;
+export const disconnectControllers:()=>Promise<number>;
 export const requestInput:()=>number;
 export const setAssistanceEnabled:(enabled:boolean)=>number;
 export const resetAssistanceCode:()=>number;

@@ -12,7 +12,7 @@
 #include <memory>
 #include <cstdint>
 extern "C" {
-char* s3a_call(unsigned,const char*); char* s5_ws_call(const char*); char* s3a_export(unsigned,unsigned); int s3a_import(unsigned,unsigned,const char*);
+char* s3a_call(unsigned,const char*); char* s5_ws_call(const char*); char* s5_cursor_state(uint64_t); char* s3a_export(unsigned,unsigned); int s3a_import(unsigned,unsigned,const char*);
 void s3a_free(char*); void s3a_clear(unsigned); void s3a_clear_all();
 bool s3a_validate_restore(unsigned,bool expected);
 int s5_unlock_binding(char*,size_t,uint64_t*);
@@ -499,7 +499,29 @@ void Cleanup(void*) {
     for (auto& secret : entry.second.saved) Wipe(secret);
   accounts.clear();
 }
-napi_value Init(napi_env env,napi_value exports){napi_property_descriptor p[]={ {"invoke",nullptr,Invoke,nullptr,nullptr,nullptr,napi_default,nullptr}, {"wsCall",nullptr,WsInvoke,nullptr,nullptr,nullptr,napi_default,nullptr} };napi_define_properties(env,exports,2,p);napi_property_descriptor vault[]={ {"windowsUnlockEnroll",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(1)}, {"windowsUnlockStatus",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(2)}, {"windowsUnlockSetEnabled",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(3)}, {"windowsUnlockDelete",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(4)}, {"windowsUnlockUse",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(5)} };napi_define_properties(env,exports,5,vault);S4VideoExports(env,exports);InitAdvancedAudio(env,exports);napi_add_env_cleanup_hook(env,Cleanup,nullptr);return exports;}
+napi_value CursorState(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  uint64_t since_rev = 0;
+  if (argc >= 1) {
+    double v = 0;
+    if (napi_get_value_double(env, args[0], &v) == napi_ok &&
+        std::isfinite(v) && v >= 0) {
+      since_rev = static_cast<uint64_t>(v);
+    }
+  }
+  char* out = s5_cursor_state(since_rev);
+  napi_value result;
+  if (!out) {
+    napi_get_null(env, &result);
+    return result;
+  }
+  napi_create_string_utf8(env, out, strlen(out), &result);
+  s3a_free(out);
+  return result;
+}
+napi_value Init(napi_env env,napi_value exports){napi_property_descriptor p[]={ {"invoke",nullptr,Invoke,nullptr,nullptr,nullptr,napi_default,nullptr}, {"wsCall",nullptr,WsInvoke,nullptr,nullptr,nullptr,napi_default,nullptr}, {"cursorState",nullptr,CursorState,nullptr,nullptr,nullptr,napi_default,nullptr} };napi_define_properties(env,exports,3,p);napi_property_descriptor vault[]={ {"windowsUnlockEnroll",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(1)}, {"windowsUnlockStatus",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(2)}, {"windowsUnlockSetEnabled",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(3)}, {"windowsUnlockDelete",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(4)}, {"windowsUnlockUse",nullptr,VaultInvoke,nullptr,nullptr,nullptr,napi_default,reinterpret_cast<void*>(5)} };napi_define_properties(env,exports,5,vault);S4VideoExports(env,exports);InitAdvancedAudio(env,exports);napi_add_env_cleanup_hook(env,Cleanup,nullptr);return exports;}
 napi_module module={1,0,nullptr,Init,"s3c",nullptr,{0}};
 }
 extern "C" __attribute__((constructor)) void Register(){napi_module_register(&module);}

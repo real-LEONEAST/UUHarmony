@@ -60,7 +60,7 @@ export struct PortMappingPanel {
   private valid():boolean{return this.shown&&this.account.length>0&&client.view.loggedIn&&this.account===client.view.wallpaperAccountKey;}
   private prefix():string{return this.deviceKey+':';}
   private recheck():void{
-    this.blocked=!this.valid()||!pcHost.supported||pcHost.blocksOutgoing||session.isClosing||
+    this.blocked=!this.valid()||!pcHost.supported||session.isClosing||
       (this.borrowed||session.busy? !session.canReusePortMapping(this.deviceKey):session.detailSessionActive);
   }
   aboutToAppear():void{
@@ -130,10 +130,10 @@ export struct PortMappingPanel {
         if(!this.valid()||run!==this.generation){return;}
         if(!fresh){this.message='未能刷新本人设备列表，请重试。';return;}
         const card=deviceCards(client.view.devices,false).find((d)=>d.key===this.deviceKey&&d.connectable&&d.platformLabel==='Windows');
-        if(!card||pcHost.blocksOutgoing||!await session.select(card.key,card.name,()=>this.valid()&&this.generation===run)){
+        if(!card||!await session.select(card.key,card.name,()=>this.valid()&&this.generation===run)){
           this.message='无法确认目标 Windows 设备在线。';return;
         }
-        if(!this.valid()||run!==this.generation||pcHost.blocksOutgoing){return;}
+        if(!this.valid()||run!==this.generation){return;}
         if(session.busy){this.message='当前会话已变化，请重试。';return;}
       }
       const joining=session.joinPortMappingConfirmed(this.deviceKey,rule);

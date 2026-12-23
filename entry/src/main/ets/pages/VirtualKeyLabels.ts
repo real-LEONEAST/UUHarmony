@@ -1,10 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-only
+const NAMES:Map<string,string>=new Map<string,string>([
+ ['m:1','鼠标左键'],['m:2','鼠标右键'],['m:4','鼠标中键'],['m:8','鼠标侧后'],['m:16','鼠标侧前'],
+ ['k:162','Ctrl'],['k:163','右Ctrl'],['k:160','Shift'],['k:161','右Shift'],['k:164','Alt'],['k:165','右Alt'],['k:91','Win'],['k:92','右Win'],
+ ['k:27','Esc'],['k:32','空格'],['k:13','回车'],['k:9','Tab'],['k:8','退格'],['k:46','Delete'],['k:33','PageUp'],['k:34','PageDown'],
+ ['k:37','左方向'],['k:38','上方向'],['k:39','右方向'],['k:40','下方向'],['k:20','CapsLock'],['k:144','NumLock'],['k:145','ScrollLock'],
+ ['k:45','Insert'],['k:36','Home'],['k:35','End'],['k:44','PrintScreen'],['k:93','菜单键'],['k:219','['],['k:221',']'],['k:220','\\'],['k:191','/'],['k:187','='],['k:192','`'],['k:188',','],['k:190','.'],['k:186',';'],['k:222',"'"],['k:189','-'],
+ ['k:106','小键盘乘'],['k:107','小键盘加'],['k:109','小键盘减'],['k:110','小键盘点'],['k:111','小键盘除'],
+ ['g:4096','手柄A'],['g:8192','手柄B'],['g:16384','手柄X'],['g:32768','手柄Y'],['g:256','手柄LB'],['g:512','手柄RB'],['g:32','手柄Back'],['g:16','手柄Start'],['g:64','手柄LS'],['g:128','手柄RS'],['g:1024','手柄Guide'],
+ ['gt:1','手柄LT'],['gt:2','手柄RT'],['g:1','十字上'],['g:2','十字下'],['g:4','十字左'],['g:8','十字右'],
+ ['f:quick_zoom','快速缩放'],['f:right_mouse_mode','左键转右键'],['f:keyboard_switch','呼出键盘']
+]);
+const REVERSE_NAMES:Map<string,string>=new Map<string,string>();
+NAMES.forEach((name:string,token:string)=>{
+ if(!token.startsWith('f:')){REVERSE_NAMES.set(name.toUpperCase(),token);}
+});
 function label(token:string):string {
- if(token==='m:1')return '鼠标左键';if(token==='m:2')return '鼠标右键';if(token==='m:4')return '鼠标中键';
- if(!token.startsWith('k:'))return '未知';const key=Number(token.slice(2));
- if(key>=65&&key<=90||key>=48&&key<=57)return String.fromCharCode(key);
- if(key>=112&&key<=123)return 'F'+(key-111);
- switch(key){case 162:return 'Ctrl';case 163:return '右Ctrl';case 160:return 'Shift';case 161:return '右Shift';case 164:return 'Alt';case 165:return '右Alt';case 91:return 'Win';case 92:return '右Win';case 27:return 'Esc';case 32:return '空格';case 13:return '回车';case 9:return 'Tab';case 8:return '退格';case 46:return 'Delete';case 33:return 'PageUp';case 34:return 'PageDown';case 37:return '左方向';case 38:return '上方向';case 39:return '右方向';case 40:return '下方向';default:return '未知';}
+ const named=NAMES.get(token);if(named){return named;}
+ if(token==='ga:ls:y:-1'){return '左摇杆上';}if(token==='ga:ls:y:1'){return '左摇杆下';}if(token==='ga:ls:x:-1'){return '左摇杆左';}if(token==='ga:ls:x:1'){return '左摇杆右';}
+ if(token==='ga:rs:y:-1'){return '右摇杆上';}if(token==='ga:rs:y:1'){return '右摇杆下';}if(token==='ga:rs:x:-1'){return '右摇杆左';}if(token==='ga:rs:x:1'){return '右摇杆右';}
+ if(!token.startsWith('k:')){return '未知';}const key=Number(token.slice(2));
+ if(key>=65&&key<=90||key>=48&&key<=57){return String.fromCharCode(key);}
+ if(key>=112&&key<=123){return 'F'+(key-111);}
+ if(key>=96&&key<=105){return '小键盘'+String(key-96);}
+ return '未知';
 }
 export function formatVirtualBinding(actions:string[]):string{return actions.map(label).join(' + ');}
 export function parseVirtualBinding(value:string):string[] {
@@ -12,7 +30,11 @@ export function parseVirtualBinding(value:string):string[] {
  const tokens:string[]=[];for(const part of parts){let token='';const upper=part.toUpperCase();
   if(/^[A-Z0-9]$/.test(upper)){token='k:'+upper.charCodeAt(0);}
   else if(/^F([1-9]|1[0-2])$/.test(upper)){token='k:'+(111+Number(upper.slice(1)));}
-  else{switch(upper){case 'CTRL':token='k:162';break;case '右CTRL':token='k:163';break;case 'SHIFT':token='k:160';break;case '右SHIFT':token='k:161';break;case 'ALT':token='k:164';break;case '右ALT':token='k:165';break;case 'WIN':token='k:91';break;case '右WIN':token='k:92';break;case 'ESC':token='k:27';break;case '空格':token='k:32';break;case '回车':token='k:13';break;case 'TAB':token='k:9';break;case '退格':token='k:8';break;case 'DELETE':token='k:46';break;case 'PAGEUP':token='k:33';break;case 'PAGEDOWN':token='k:34';break;case '左方向':token='k:37';break;case '上方向':token='k:38';break;case '右方向':token='k:39';break;case '下方向':token='k:40';break;case '鼠标左键':token='m:1';break;case '鼠标右键':token='m:2';break;case '鼠标中键':token='m:4';break;}}
+  else{
+   const numpad=/^小键盘([0-9])$/.exec(upper);
+   if(numpad){token='k:'+(96+Number(numpad[1]));}
+   else{const named=REVERSE_NAMES.get(upper);if(named!==undefined){token=named;}}
+  }
   if(!token||tokens.includes(token)){return [];}tokens.push(token);
  }return tokens;
 }

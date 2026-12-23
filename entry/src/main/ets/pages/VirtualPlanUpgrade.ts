@@ -2,22 +2,23 @@
 import { VirtualPlan,VirtualControl } from './VirtualKeyModel';
 import { adaptUuPlan } from './UuPlanAdapter';
 import { validateVirtualPlan } from './VirtualPlanValidation';
-const ROCO_SHA256='047bb1e0b57691ddcf1a20c7b242861d0c1dd2571aee0a7f486dfbc29c69cd06';
-// Only the observed, SHA-verified official original is upgraded. User edits win.
-// The caller keeps the source bytes and saved model unchanged until explicit save.
-export function upgradeKnownVirtualPlan(saved:VirtualPlan,raw:string,sha256:string):VirtualPlan {
- if(sha256!==ROCO_SHA256||!validateVirtualPlan(saved)){return saved;}
- const converted=adaptUuPlan(raw,'official');if(!converted.ok||!converted.plan?.camera){return saved;}
- const next=JSON.parse(JSON.stringify(saved)) as VirtualPlan;
- if(next.issues.includes('game_view_control_unverified')){
-  next.issues=next.issues.filter((issue:string)=>issue!=='game_view_control_unverified');
-  if(!next.camera){next.camera=converted.plan.camera;}next.canActivate=next.issues.length===0;
+// Raw source is authoritative only for unedited official entries.
+export function upgradeKnownVirtualPlan(saved:VirtualPlan,raw:string,_sha256?:string,edited:boolean=true):VirtualPlan {
+ if(!validateVirtualPlan(saved)){return saved;}
+ const converted=adaptUuPlan(raw,'official');if(!converted.ok||!converted.plan){return saved;}
+ if(edited){return saved;}
+ return validateVirtualPlan(converted.plan)?converted.plan:saved;
+}
+export function isOfficialVirtualPlan(plan:VirtualPlan):boolean {return plan.source==='official';}
+export function isUserCopy(plan:VirtualPlan):boolean {return plan.source==='local'||plan.source==='import';}
+
+export function planHasUserChanges(saved:VirtualPlan,raw:string):boolean {
+ const converted=adaptUuPlan(raw,'official');
+ if(!converted.ok||!converted.plan||converted.plan.name!==saved.name||converted.plan.controls.length!==saved.controls.length){return true;}
+ if(saved.camera&&(!converted.plan.camera||saved.camera.enabled!==converted.plan.camera.enabled||saved.camera.sensitivityX!==converted.plan.camera.sensitivityX||saved.camera.sensitivityY!==converted.plan.camera.sensitivityY)){return true;}
+ for(const item of converted.plan.controls){
+  const old=saved.controls.find((value:VirtualControl)=>value.id===item.id);
+  if(!old||old.label!==item.label||old.ownerId!==item.ownerId||old.order!==item.order||Math.abs(old.x-item.x)>0.0001||Math.abs(old.y-item.y)>0.0001||Math.abs(old.radius-item.radius)>0.0001||Math.abs(old.opacity-item.opacity)>0.0001||old.name!==item.name||old.visible!==item.visible||(old.enabled&&(old.draggable!==item.draggable||old.kind!==item.kind||old.actions.join(',')!==item.actions.join(',')))){return true;}
  }
- for(const old of next.controls){
-  if(!old.issues.includes('drag_semantics_unverified')){continue;}
-  const current=converted.plan.controls.find((item:VirtualControl)=>item.id===old.id);
-  if(!current||!current.draggable||old.kind!=='key'||old.actions.length!==1||!/^k:([1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])$/.test(old.actions[0])){continue;}
-  old.draggable=true;old.issues=old.issues.filter((issue:string)=>issue!=='drag_semantics_unverified');if(!old.issues.length){old.enabled=true;}
- }
- return validateVirtualPlan(next)?next:saved;
+ return false;
 }

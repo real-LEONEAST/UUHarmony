@@ -279,6 +279,9 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
    // Data-only entry points have no desktop Surface or viewer display yet.
    if !data_only&&v.get("viewerWidth").is_some(){if let Err(e)=crate::wire::local_display(v["viewerWidth"].as_u64().unwrap_or(0),v["viewerHeight"].as_u64().unwrap_or(0),v["viewerRefresh"].as_u64().unwrap_or(0)){return err(e)}}
    if v["confirmed"]!=true{return err("explicit_device_confirmation_required")}
+   let force_join = v["forceJoin"] == true;
+   let force_confirmed = v["forceJoinConfirmed"] == true;
+   if force_join && (!force_confirmed || data_only) { return err("explicit_takeover_confirmation_required") }
    if tool_roles + usize::from(mapping.is_some()) > 1 || (mapping.is_some() && v["multiVideo"]==true){return err("conflicting_session_roles")}
    if !c.logged(){return err("authentication_required")}
    if let Some((_,kind))=&c.pending{return err(if kind=="join"||kind=="assist_join"{"join_request_pending"}else{"auth_busy"})}
@@ -307,7 +310,7 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
    l.capture_type=if port_mapping.is_some(){PORT_MAPPING}else if v["filesOnly"]==true||v["lockOnly"]==true{5}else if v["catalogOnly"]==true{7}else if v["terminalOnly"]==true{8}else{1};
    l.port_mapping=port_mapping;l.client_type=Some(client_type);l.multi_video=multi;l.primary_generation=if multi{v["videoGeneration"].as_u64().unwrap_or(0) as u32}else{0};l.preferred_fps=if !multi&&!data_only{v["preferredFps"].as_u64().filter(|fps|crate::center::FPS_TIERS.contains(fps))}else{None};l.decoder_envelope=decoder;
    l.offer_delay=v["offerDelayMs"].as_u64().unwrap_or(0).min(3000);
-   l.selected=None;let mut r=c.request("join",&path,Some(json!({"force_join":false})));r["request"]["timeoutMs"]=json!(12000);
+   l.selected=None;let mut r=c.request("join",&path,Some(json!({"force_join": force_join && force_confirmed})));r["request"]["timeoutMs"]=json!(12000);
    if !data_only {r["cursorTarget"]=json!(cursor_target);}
    r
   },
@@ -546,6 +549,22 @@ pub fn cleanup(){
   assert!(dispatch(&mut c,json!({"op":"join","deviceKey":"a".repeat(64),"confirmed":false}))["error"].is_string());
   let r=dispatch(&mut c,json!({"op":"join","deviceKey":"a".repeat(64),"confirmed":true}));assert_eq!(r["request"]["body"],"{\"force_join\":false}");assert_eq!(r["request"]["method"],"POST");assert!(r["request"]["url"].as_str().unwrap().ends_with("synthetic%2Fa"));let id=r["request"]["id"].clone();
   dispatch(&mut c,json!({"op":"session_cancel"}));assert!(c.pending.is_none());let late=dispatch(&mut c,json!({"op":"join_response","id":id,"httpStatus":200,"body":"{}"}));assert_eq!(late["error"],"stale_join_response");*lab().lock().unwrap()=Lab::default();
+ }
+ #[test]fn join_force_requires_explicit_takeover_confirmation_and_desktop_role(){let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());
+  let mut c=Core::default();c.accept_device_profile(&json!({"name":"synthetic","deviceType":"pc"}));c.account=Account{token:"synthetic-token".into(),csrf:"synthetic-csrf".into(),user_id:"synthetic-user".into()};c.devices_clock=Some(std::time::Instant::now());
+  let key="a".repeat(64);
+  {let handle=lab();let mut l=handle.lock().unwrap();*l=Lab::default();l.targets=vec![json!({"key":key,"device_id":"synthetic/a","platform":1,"status":"CONNECTED"})];l.selected=Some(key.clone());}
+  assert_eq!(dispatch(&mut c,json!({"op":"join","deviceKey":key,"confirmed":true,"forceJoin":true}))["error"],"explicit_takeover_confirmation_required");
+  for role in ["filesOnly","lockOnly","terminalOnly"]{
+   assert_eq!(dispatch(&mut c,json!({"op":"join","deviceKey":key,"confirmed":true,"forceJoin":true,"forceJoinConfirmed":true,role:true}))["error"],"explicit_takeover_confirmation_required");
+  }
+  let forced=dispatch(&mut c,json!({"op":"join","deviceKey":key,"confirmed":true,"forceJoin":true,"forceJoinConfirmed":true}));
+  assert_eq!(forced["request"]["body"],"{\"force_join\":true}");
+  dispatch(&mut c,json!({"op":"session_cancel"}));
+  lab().lock().unwrap().selected=Some(key.clone());
+  let normal=dispatch(&mut c,json!({"op":"join","deviceKey":key,"confirmed":true}));
+  assert_eq!(normal["request"]["body"],"{\"force_join\":false}");
+  *lab().lock().unwrap()=Lab::default();
  }
   #[test]fn join_response_requires_https_room_and_required_report_fields(){let mut b=json!({"code":0,"msg":"","data":{"token":"synthetic","signaling_list":["wss://synthetic.invalid"],"report_token":"synthetic","report_url":"https://synthetic.invalid"}});assert!(join_data(200,&b).is_ok());assert!(join_data(503,&b).is_err());b["code"]=json!(2002);assert!(join_data(200,&b).is_err());b["code"]=json!(0);b["data"]["signaling_list"]=json!(["ws://unsafe.invalid"]);assert!(join_data(200,&b).is_err());}
   #[test]fn join_rejection_reason_matches_only_the_bounded_whitelist(){

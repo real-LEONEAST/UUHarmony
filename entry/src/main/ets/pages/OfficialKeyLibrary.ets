@@ -9,7 +9,7 @@ interface RemoteRow { id:string; name:string; url:string; keymapping_type:string
 interface CatalogData { version?:string|number; keymapping?:RemoteRow[]; }
 interface CatalogReply { code?:number; data?:CatalogData; }
 interface WireResult { status:number; body:string; }
-export interface LibraryRow { index:number; name:string; }
+export interface LibraryRow { index:number; name:string; identity:string; }
 export interface LibraryResult { ok:boolean; message:string; rows:LibraryRow[]; version:string; }
 export interface LibraryDownload { ok:boolean; message:string; raw:string; }
 const ENDPOINT='/api/v1/keymapping/official/list_with_version?keymapping_types=keyboard&version=';
@@ -59,8 +59,8 @@ export class OfficialKeyLibrary {
    if(!this.current(run)){return result;}headers['X-Param-SIGN']=signature;headers['Accept']='application/json';headers['Content-Type']='application/json';headers['Authorization']='Bearer '+account.token;headers['Cookie']='nrd_access_token='+account.token+'; nrd_csrf_access_token='+account.csrf;headers['X-CSRF-TOKEN']=account.csrf;
    const response=await this.wire('https://api.nrd.nie.163.com'+ENDPOINT,headers,run);if(!this.current(run)){return result;}
    const parsed=JSON.parse(response.body) as CatalogReply;if(response.status!==200||parsed.code!==0||!Array.isArray(parsed.data?.keymapping)||parsed.data!.keymapping!.length>1000){return result;}
-   const rows:RemoteRow[]=[];for(const item of parsed.data!.keymapping!){if(!item||item.keymapping_type!=='keyboard'||typeof item.name!=='string'||item.name.length>128||typeof item.url!=='string'||item.url.length>4096||!this.contentAllowed(item.url)){continue;}rows.push(item);}
-   this.rows=rows;result.rows=rows.map((item:RemoteRow,index:number):LibraryRow=>({index:index,name:item.name.replace(/[\x00-\x1f\x7f]/g,'').slice(0,80)}));
+   const rows:RemoteRow[]=[];for(const item of parsed.data!.keymapping!){if(!item||(item.keymapping_type!=='keyboard'&&item.keymapping_type!=='xbox'&&item.keymapping_type!=='gamepad'&&!!item.keymapping_type)||typeof item.name!=='string'||item.name.length>128||typeof item.url!=='string'||item.url.length>4096||!this.contentAllowed(item.url)){continue;}rows.push(item);}
+   this.rows=rows;result.rows=rows.map((item:RemoteRow,index:number):LibraryRow=>({index:index,name:item.name.replace(/[\x00-\x1f\x7f]/g,'').slice(0,80),identity:item.id!==undefined&&item.id!==null&&/^[a-zA-Z0-9._-]{1,128}$/.test(String(item.id))?String(item.id):''}));
    result.version=String(parsed.data!.version||'').slice(0,128);result.ok=true;result.message='已读取官方目录';return result;
   }catch(_){return result;}finally{identityText='';accountText='';Object.keys(headers).forEach((key:string)=>{headers[key]='';});headers={};if(id){id.client_id='';id.system_id='';id.device_id='';}if(account){account.user_id='';account.token='';account.csrf='';}if(run===this.epoch){this.busy=false;}}
  }

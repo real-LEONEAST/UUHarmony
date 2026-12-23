@@ -4,6 +4,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
+import { asset } from '@kit.AssetStoreKit';
+import { util } from '@kit.ArkTS';
 import { invoke } from 'libs3c.so';
 
 import { DeviceRow } from './DeviceListModel';
@@ -195,6 +197,27 @@ export class AuthClient {
   private storageError(): void {
     this.ready = false; this.epoch++; this.release(); this.busy = false;
     let v = emptyView(); v.state = 'storage_error'; v.message = '暂时无法恢复原有登录或设备身份。请确认设备已解锁，再重试恢复。'; this.show(v);
+  }
+  // Explicit user recovery when the credential store can no longer restore the
+  // registered identity (for example after a signing identity change or cleared data).
+  async resetLocalLogin():Promise<void>{
+    const run=++this.epoch;
+    this.release();this.busy=false;this.ready=false;this.booting=undefined;this.operation=undefined;this.operationEpoch=-1;
+    this.smsLoginRefreshes=-1;this.expectRegisteredIdentity=false;this.registrationSaved=false;
+    try{
+      const suffix=this.slot===0?'':'.a'+this.slot.toString();
+      for(const alias of ['uus3c.identity.v1'+suffix,'uus3c.account.v1'+suffix,'uus5.pending_qr.v1'+suffix]){
+        try{const query:asset.AssetMap=new Map();query.set(asset.Tag.ALIAS,new util.TextEncoder().encodeInto(alias));await asset.remove(query);}catch(_){}
+      }
+      const store=this.registrationStore;
+      if(store){try{store.deleteSync(this.markerKey());await store.flush();}catch(_){}}
+      try{await invoke(JSON.stringify({op:'logout'}),false,this.slot);}catch(_){}
+      if(run!==this.epoch||!this.foreground){return;}
+      this.view=emptyView();this.show(this.view);
+      await this.boot();
+      if(run!==this.epoch||!this.ready||!this.foreground){return;}
+      await this.drive('begin');
+    }catch(_){if(run===this.epoch){this.storageError();}}
   }
   private release(): void {
     if (this.active) { this.active.destroy(); this.active = undefined; }

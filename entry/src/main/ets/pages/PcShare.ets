@@ -51,7 +51,7 @@ struct PcShare {
   private beginNameEdit():void {const row=this.currentDevice();const account=this.auth.wallpaperAccountKey||'';if(!row||!account){this.nameMessage='暂时无法获取本机名称，请刷新后重试。';return;}this.nameEpoch++;this.nameAccount=account;this.nameDeviceKey=row.key;this.nameDraft=deviceName(row);this.nameMessage='';this.editingName=true;}
   private cancelNameEdit():void {if(this.nameSaving){return;}this.nameEpoch++;this.editingName=false;this.nameDraft='';this.nameMessage='';}
   private async saveName():Promise<void> {if(this.nameSaving){return;}const value=validatedLocalName(this.nameDraft);if(!value){this.nameMessage='请输入 1 至 64 个字符，名称不能包含控制字符。';return;}const row=this.currentDevice();if(!row||row.key!==this.nameDeviceKey||this.nameAccount!==(this.auth.wallpaperAccountKey||'')){this.nameMessage='账号或设备已变化，请重新打开编辑。';return;}const epoch=this.nameEpoch;const account=this.nameAccount;const key=this.nameDeviceKey;this.nameSaving=true;this.nameMessage='正在保存…';try{const result=await pcHost.hostClient.renameCurrentDevice(value,key);if(epoch!==this.nameEpoch||account!==(this.auth.wallpaperAccountKey||'')||this.currentDevice()?.key!==key){return;}if(result==='success'){this.editingName=false;this.nameDraft='';this.nameMessage='名称已保存。';}else{this.nameMessage=result==='invalid'?'名称不符合要求，请修改后重试。':result==='failed'?'保存未成功，请重试。':'暂未确认保存结果，请刷新后重试。';}}finally{if(epoch===this.nameEpoch){this.nameSaving=false;}}}
-  private navigate(page:string):void {if(page==='share'){return;}if(page==='assistance'){if(session.busy||session.isClosing||pcHost.busy){return;}libraryTabState.selected='assistance';this.getUIContext().getRouter().replaceUrl({url:'pages/Assistance'}).catch(()=>{});return;}libraryTabState.selected=page==='account'?'account':'devices';this.getUIContext().getRouter().replaceUrl({url:'pages/Devices'}).catch(()=>{});}
+  private navigate(page:string):void {if(page==='share'){return;}if(page==='assistance'){if(session.busy||session.isClosing){return;}libraryTabState.selected='assistance';this.getUIContext().getRouter().replaceUrl({url:'pages/Assistance'}).catch(()=>{});return;}libraryTabState.selected=page==='account'?'account':'devices';this.getUIContext().getRouter().replaceUrl({url:'pages/Devices'}).catch(()=>{});}
   private stateTitle():string {
     if(this.share.phase==='waiting'){return this.share.online?'此电脑已上线':'正在上线';}
     if(this.share.phase==='sharing'){return '此电脑正在共享';}
@@ -68,6 +68,10 @@ struct PcShare {
     if(this.share.phase==='stopping'){return;}
     if(hostStopping(this.share.phase)){pcHost.stop();return;}
     this.getUIContext().showAlertDialog({title:'关闭此电脑的被控服务？',message:'将断开当前远控连接，此电脑在其他设备上显示为离线。',primaryButton:{value:'保持开启',action:()=>{}},secondaryButton:{value:'关闭',action:()=>{pcHost.setEnabled(false);}}});
+  }
+  private disconnectRemote():void {
+    if(!this.share.hasActiveController||this.share.disconnecting||this.share.phase==='stopping'){return;}
+    this.getUIContext().showAlertDialog({title:'断开当前远程连接？',message:'将断开当前连入此电脑的远程控制，本机仍保持在线等待新连接。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'断开当前远程',action:()=>{pcHost.disconnectRemote();}}});
   }
   private stopLabel():string {
     if(this.share.phase==='stopping'){return '正在停止…';}
@@ -121,7 +125,6 @@ struct PcShare {
       this.permissions()
       if(this.share.encoderKnown&&!this.share.encoder){UiNotice({text:'未检测到系统 H.264 视频编码器，当前无法向其他设备发送屏幕画面。仍可连接其他电脑。'})}
       if(this.share.soundRequested&&this.share.phase==='sharing'){Text(this.share.audioFrames>0?'已采集系统声音，远端播放待确认':'已请求系统声音，等待音频数据').fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')}
-      if(this.share.viewerBusy&&this.share.phase!=='waiting'){UiNotice({text:'请先断开当前远控连接，再启动共享。'})}
       if(!hostBusy(this.share.phase)&&this.share.phase!=='waiting'){
         Row({space:12}){Text('共享系统声音').fontColor(UiColor.text).layoutWeight(1);Toggle({type:ToggleType.Switch,isOn:this.sound}).onChange((value:boolean)=>{this.sound=value;pcHost.setSound(value);})}.width('100%')
         Text('仅共享系统播放声音；受系统授权与应用音频捕获策略限制。').fontColor(UiColor.secondary).fontSize(UiFont.caption)
@@ -131,7 +134,7 @@ struct PcShare {
             .onChange((enabled:boolean)=>pcHost.setKeepPrimary(enabled))
         }.width('100%')
         if(this.share.keepPrimary){
-          Text('预授权后可连接其他电脑。收到对方的远控连接时，本机发起的远控会结束。')
+          Text('预授权后可随时被控，且不影响本机同时远控其他电脑。')
             .fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')
         }else{
           ForEach(this.share.displays,(item:HostDisplay,index:number)=>{
@@ -154,7 +157,12 @@ struct PcShare {
             Text('静止画面可能降低编码输出帧率。').fontSize(UiFont.caption).fontColor(UiColor.secondary)
           }
         }
-        Row(){UiActionButton({label:this.stopLabel(),available:this.share.phase!=='stopping',onAction:()=>this.stopSharing()}).id('pcStopSharing')}.width('100%').constraintSize({maxWidth:240})
+        Row({space:12}){
+          if(this.share.hasActiveController){
+            UiSecondaryButton({label:this.share.disconnecting?'正在断开…':'断开当前远程',available:!this.share.disconnecting&&this.share.phase!=='stopping',onAction:()=>this.disconnectRemote()}).id('pcDisconnectRemote').layoutWeight(1)
+          }
+          UiActionButton({label:this.stopLabel(),available:this.share.phase!=='stopping',onAction:()=>this.stopSharing()}).id('pcStopSharing').layoutWeight(1)
+        }.width('100%').constraintSize({maxWidth:this.share.hasActiveController?440:240})
       }else{
         Row(){UiActionButton({label:'允许控制此电脑',available:this.share.canStart,onAction:()=>{pcHost.setEnabled(true);}}).id('pcStartSharing')}.width('100%').constraintSize({maxWidth:240})
       }

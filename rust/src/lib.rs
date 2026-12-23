@@ -20,6 +20,7 @@ mod terminal_privacy;
 mod unlock;
 mod unlock_binding;
 mod app_catalog;
+mod cursor_shape;
 mod protocol;
 mod input;
 mod tablet_wire;
@@ -327,6 +328,12 @@ fn cstring(s:String)->*mut c_char{CString::new(s).unwrap().into_raw()}
  if input.is_null(){return cstring("{\"ok\":false}".into())}
  let s=CStr::from_ptr(input).to_bytes();let v=serde_json::from_slice(s).unwrap_or(Value::Null);
  cstring(session::ws_dispatch(&v).to_string())
+}
+#[no_mangle] pub extern "C" fn s5_cursor_state(since_rev:u64)->*mut c_char{
+ match cursor_shape::snapshot_global_since(since_rev){
+  Some(value)=>cstring(value.to_string()),
+  None=>std::ptr::null_mut(),
+ }
 }
 #[no_mangle] pub extern "C" fn s3a_validate_restore(slot:u32,expected:bool)->bool{cores().lock().unwrap().entry(slot).or_default().valid_restored_identity(expected)}
 #[no_mangle] pub extern "C" fn s3a_export(slot:u32,asset:u32)->*mut c_char{let mut all=cores().lock().unwrap();let c=all.entry(slot).or_default();c.expire_qr_at(auth_resume::now_ms());cstring(match asset{0 if c.id.has_local_ids()=>serde_json::to_string(&c.id).unwrap(),1 if c.logged()=>c.export_account(),2=>c.pending_qr_export(),_=>String::new()})}

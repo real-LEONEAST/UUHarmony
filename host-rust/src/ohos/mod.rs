@@ -10,10 +10,13 @@ static HEIGHT: AtomicU32 = AtomicU32::new(0);
 // encoder can have a different profile while a canvas change is pending.
 static STREAM_PROFILE: AtomicU64 = AtomicU64::new(60 << 32);
 static CAPTURE_REQUESTS: AtomicU32 = AtomicU32::new(0);
+static ACTIVE_PEERS: AtomicU32 = AtomicU32::new(0);
 static CURSOR_REQUESTS: AtomicU32 = AtomicU32::new(0);
 static ONLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub(crate) fn set_online(online:bool) { ONLINE.store(online,Ordering::Release); }
+pub(crate) fn set_active_peers(count: u32) { ACTIVE_PEERS.store(count, Ordering::Release); }
 #[no_mangle] pub extern "C" fn uu_host_online()->bool { ONLINE.load(Ordering::Acquire) }
+#[no_mangle] pub extern "C" fn uu_host_active_peers() -> u32 { ACTIVE_PEERS.load(Ordering::Acquire) }
 #[no_mangle]
 pub extern "C" fn uu_host_receiving_files() -> bool {
     crate::file_trans::inbox::enabled()
@@ -64,6 +67,7 @@ impl Drop for CaptureLease {
     }
 }
 static STOP: Mutex<Option<watch::Sender<bool>>> = Mutex::new(None);
+static DISCONNECT: Mutex<Option<tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<i32>>>> = Mutex::new(None);
 static TASK: Mutex<Option<tokio::task::JoinHandle<()>>> = Mutex::new(None);
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -250,10 +254,19 @@ pub extern "C" fn uu_host_start() -> i32 {
         return -2;
     }
     let (stop, mut shutdown) = watch::channel(false);
+    let (disconnect_tx, mut disconnect_rx) = tokio::sync::mpsc::unbounded_channel();
     *STOP.lock().unwrap() = Some(stop.clone());
+    *DISCONNECT.lock().unwrap() = Some(disconnect_tx);
     *task = Some(runtime().spawn(async move {
         struct OnlineReset;
-        impl Drop for OnlineReset {fn drop(&mut self){set_online(false);crate::file_trans::inbox::disable();}}
+        impl Drop for OnlineReset {
+            fn drop(&mut self) {
+                set_online(false);
+                set_active_peers(0);
+                *DISCONNECT.lock().unwrap() = None;
+                crate::file_trans::inbox::disable();
+            }
+        }
         let _online_reset=OnlineReset;
         let capture = match crate::capture::ScreenCapture::new() { Ok(c) => Arc::new(c), Err(_) => { status(crate::i18n::s("屏幕初始化失败", "Display initialization failed")); return; } };
         let input = Arc::new(crate::input::InputInjector::new());
@@ -273,7 +286,7 @@ pub extern "C" fn uu_host_start() -> i32 {
         let pointer = input.start_pointer_worker();
         status(crate::i18n::s("正在连接 UU 服务…", "Connecting to UU…"));
         let success = tokio::select! {
-            r = crate::serve(capture, input.clone(), &mut serving_shutdown, &mut assist, &mut commands, sessions.clone()) => r,
+            r = crate::serve(capture, input.clone(), &mut serving_shutdown, &mut assist, &mut commands, &mut disconnect_rx, sessions.clone()) => r,
             _ = shutdown.changed() => Ok(()),
         }.is_ok();
         command_worker.abort();
@@ -290,8 +303,29 @@ pub extern "C" fn uu_host_start() -> i32 {
     0
 }
 #[no_mangle]
+pub extern "C" fn uu_host_disconnect_controllers() -> i32 {
+    if !unified::running() {
+        return -1;
+    }
+    let sender = match DISCONNECT.lock().unwrap().clone() {
+        Some(sender) => sender,
+        None => return -1,
+    };
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    if sender.send(reply_tx).is_err() {
+        return -1;
+    }
+    match runtime().block_on(tokio::time::timeout(std::time::Duration::from_secs(6), reply_rx)) {
+        Ok(Ok(code)) => code,
+        Ok(Err(_)) => -1,
+        Err(_) => -2,
+    }
+}
+#[no_mangle]
 pub extern "C" fn uu_host_stop() {
     set_online(false);
+    set_active_peers(0);
+    *DISCONNECT.lock().unwrap() = None;
     crate::file_trans::inbox::disable();
     if let Some(stop) = STOP.lock().unwrap().take() {
         let _ = stop.send(true);

@@ -384,20 +384,22 @@ export class MultiVideoClient {
     } if (!events.length || events.length > 256 || this.ownerScreen !== screenId || this.ownerScope !== scope || !this.ownerToken) {
         return false;
     } const token = this.ownerToken; const run = this.revision; this.pendingInputs++; this.enqueue(async () => { try {
+        const inputs: MultiInput[] = [];
         for (const event of events) {
             if (run !== this.revision || this.ownerScope !== scope || this.ownerToken !== token) {
                 return;
             }
-            const input: MultiInput = { action: event.action, button: event.button, abs_x: event.abs_x, abs_y: event.abs_y, delta_x: event.delta_x, delta_y: event.delta_y, key: event.key, content: event.content, heartbeat: event.heartbeat, index: event.index, buttons: event.buttons, left_trigger: event.left_trigger, right_trigger: event.right_trigger, left_thumb_x: event.left_thumb_x, left_thumb_y: event.left_thumb_y, right_thumb_x: event.right_thumb_x, right_thumb_y: event.right_thumb_y, screenId: screenId, scope: scope, token: token };
-            const result = JSON.parse(await invoke(JSON.stringify({ op: 'peer_input', event: input }))) as MultiReply;
-            if (result.error || Date.now() - this.inputLogAt >= 1000) {
-                this.inputLogAt = Date.now();
-                hilog.info(0x0303, 'UUMultiInput', 'send screen=%{public}d count=%{public}d error=%{public}d', screenId, events.length, result.error ? 1 : 0);
-            }
-            if (result.error) {
-                await this.revokeNow();
-                return;
-            }
+            inputs.push({ action: event.action, button: event.button, abs_x: event.abs_x, abs_y: event.abs_y, delta_x: event.delta_x, delta_y: event.delta_y, key: event.key, content: event.content, heartbeat: event.heartbeat, index: event.index, buttons: event.buttons, left_trigger: event.left_trigger, right_trigger: event.right_trigger, left_thumb_x: event.left_thumb_x, left_thumb_y: event.left_thumb_y, right_thumb_x: event.right_thumb_x, right_thumb_y: event.right_thumb_y, screenId: screenId, scope: scope, token: token });
+        }
+        const payload: string = inputs.length > 1 ? JSON.stringify({ op: 'peer_input_batch', events: inputs }) : JSON.stringify({ op: 'peer_input', event: inputs[0] });
+        const result = JSON.parse(await invoke(payload)) as MultiReply;
+        if (result.error || Date.now() - this.inputLogAt >= 1000) {
+            this.inputLogAt = Date.now();
+            hilog.info(0x0303, 'UUMultiInput', 'send screen=%{public}d count=%{public}d error=%{public}d', screenId, events.length, result.error ? 1 : 0);
+        }
+        if (result.error) {
+            await this.revokeNow();
+            return;
         }
     }
     finally {

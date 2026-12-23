@@ -32,9 +32,9 @@ export function remotePresentation(v:RemotePresentationInput):RemotePresentation
   if(!v.mobile){
     const margin=Math.min(8,(width-1)/2);
     const gap=Math.min(8,available-1);
-    const panelWidth=Math.min(440,width-margin*2);
+    const panelWidth=Math.min(400,width-margin*2);
     const right=Math.min(Math.max(margin,positive(v.pcControlsRight??8)),width-margin-panelWidth);
-    const panelHeight=Math.max(1,Math.min(600,available*0.72,available-gap));
+    const panelHeight=Math.max(1,Math.min(620,available*0.8,Math.max(1,available-gap*2)));
     return {x:x,y:y,width:width,height:available,panelX:x+width-panelWidth-right,panelY:y+gap,panelWidth:panelWidth,panelHeight:panelHeight};
   }
   const portrait=h>w;

@@ -117,6 +117,12 @@ export struct BitrateSlider {
 @Component
 export struct RemoteOperationsPanel {
   @Prop desktopControls:boolean=false;
+  @Prop maxPanelHeight:number=0;
+  private pcShrinkWrap():boolean { return this.desktopControls && this.maxPanelHeight > 0; }
+  private pcBodyMaxHeight():number {
+    const pad = this.compact ? 10 : 16;
+    return Math.max(120, this.maxPanelHeight - pad * 2 - 44 - 10);
+  }
   @State private browsedInputGroup:InputModeGroup|undefined=undefined;
   onOrientation:(value:number)=>void=()=>{};
   @Prop @Watch('securityChanged') securityReady:boolean=false;
@@ -450,33 +456,64 @@ export struct RemoteOperationsPanel {
   }
   @Builder
   keyMapping() {
-    Column({ space: 4 }) {
-      Text('当前方案').fontSize(12).fontColor(UiColor.secondary).width('100%')
-      Text(this.virtualPlanName).id('virtualCurrentPlan').fontSize(15).fontColor(UiColor.text).width('100%')
-      if (this.virtualPlanUsable) {
-        Text(this.cameraAvailable ? '支持视角控制' : '未配置视角控制')
+    Column({ space: 8 }) {
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          Column({ space: 3 }) {
+            Text('按键映射').fontSize(15).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%')
+            Text(this.virtualKeysOn ? '已启用 · 触控叠加层生效' : '未启用 · 请在下方开启')
+              .fontSize(12).fontColor(this.virtualKeysOn ? UiColor.success : UiColor.secondary)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          }.layoutWeight(1)
+          Text(this.landscape ? '横屏' : '需横屏').fontSize(11)
+            .fontColor(this.landscape ? UiColor.secondary : UiColor.warning)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .backgroundColor(this.landscape ? UiColor.neutralSoft : UiColor.warningSoft).borderRadius(9)
+        }.width('100%')
+        InputPanelSwitch({ title: '启用按键映射', hint: this.mappingHint(), controlId: 'virtualKeysToggle',
+          checked: this.virtualKeysOn, available: this.mappingToggleAllowed(), onToggle: () => this.toggleMapping() })
+        Divider().color(UiColor.divider).strokeWidth(1)
+        Row({ space: 10 }) {
+          Column({ space: 3 }) {
+            Text('当前方案').fontSize(11).fontColor(UiColor.secondary).width('100%')
+            Text(this.virtualPlanName).id('virtualCurrentPlan').fontSize(15).fontColor(UiColor.text)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            Text(this.virtualPlanUsable ? (this.cameraAvailable ? '方案可用 · 含视角控制' : '方案可用 · 未配置视角')
+              : '方案不可用，请切换方案')
+              .fontSize(11).fontColor(this.virtualPlanUsable ? UiColor.secondary : UiColor.warning)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          }.layoutWeight(1)
+          Button('切换', { type: ButtonType.Normal }).id('virtualKeysManage')
+            .height(36).fontSize(13).padding({ left: 14, right: 14 })
+            .borderRadius(10).clip(true).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft)
+            .accessibilityDescription('打开方案库，切换当前操控方案').onClick(this.onVirtualManage)
+        }.width('100%')
+        Row({ space: 8 }) {
+          Button('编辑方案', { type: ButtonType.Normal }).id('virtualKeysEdit').layoutWeight(1).height(40)
+            .fontSize(13).fontColor(this.landscape ? UiColor.text : UiColor.secondary)
+            .borderRadius(10).clip(true)
+            .backgroundColor(this.landscape ? UiColor.background : UiColor.neutralSoft)
+            .enabled(this.landscape)
+            .accessibilityDescription(this.landscape ? '编辑当前方案布局' : '横屏后可编辑方案布局')
+            .onClick(this.onVirtualEdit)
+          if (showPanelCameraToggle(this.virtualKeysOn, this.cameraAvailable)) {
+            Button(this.cameraActive ? '视角已开' : '视角设置', { type: ButtonType.Normal }).id('virtualCameraToggle')
+              .layoutWeight(1).height(40).fontSize(13)
+              .fontColor(this.cameraActive ? UiColor.onPrimary : UiColor.text)
+              .borderRadius(10).clip(true)
+              .backgroundColor(this.cameraActive ? UiColor.primary : UiColor.background)
+              .enabled(this.inputControlsAllowed())
+              .accessibilitySelected(this.cameraActive)
+              .accessibilityDescription(this.cameraActive ? '当前为视角控制，点击切回指针' : '当前为指针操作，点击切换视角控制')
+              .onClick(() => this.toggleCamera())
+          }
+        }.width('100%')
+      }.width('100%').padding(12).borderRadius(14).backgroundColor(UiColor.neutralSoft)
+      if (!this.landscape) {
+        Text('横屏后编辑按键布局').id('operationsEditLandscapeHint')
           .fontSize(12).fontColor(UiColor.secondary).width('100%')
       }
-    }.width('100%').padding(12).borderRadius(12).backgroundColor(UiColor.neutralSoft)
-    InputPanelSwitch({ title: '启用按键映射', hint: this.mappingHint(), controlId: 'virtualKeysToggle',
-      checked: this.virtualKeysOn, available: this.mappingToggleAllowed(), onToggle: () => this.toggleMapping() })
-    Row({ space: 8 }) {
-      Button('切换方案', { type: ButtonType.Normal }).id('virtualKeysManage').layoutWeight(1).height(44)
-        .fontSize(14).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft)
-        .onClick(this.onVirtualManage)
-      Button('编辑方案', { type: ButtonType.Normal }).id('virtualKeysEdit').layoutWeight(1).height(44)
-        .fontSize(14).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft)
-        .accessibilityDescription(this.landscape ? '' : '横屏后编辑按键布局').onClick(this.onVirtualEdit)
     }.width('100%')
-    if (!this.landscape) {
-      Text('横屏后编辑按键布局').id('operationsEditLandscapeHint')
-        .fontSize(12).fontColor(UiColor.secondary).width('100%')
-    }
-    if (showPanelCameraToggle(this.virtualKeysOn, this.cameraAvailable)) {
-      InputPanelSwitch({ title: '视角控制', controlId: 'virtualCameraToggle', checked: this.cameraActive,
-        hint: this.cameraActive ? '当前为视角控制' : '当前为指针操作',
-        available: this.inputControlsAllowed(), onToggle: () => this.toggleCamera() })
-    }
   }
   @Builder
   home(){
@@ -739,25 +776,29 @@ export struct RemoteOperationsPanel {
   build(){
     Column({space:10}){
       Row({space:8}){
-        if(this.route!=='ops'){Button('‹',{type:ButtonType.Normal}).fontColor(UiColor.text).id('operationsBack').width(48).height(48).fontSize(26).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).onClick(()=>this.back())}
+        if(this.route!=='ops'){Button('‹',{type:ButtonType.Normal}).fontColor(UiColor.text).id('operationsBack').width(this.desktopControls?44:48).height(this.desktopControls?44:48).fontSize(26).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).onClick(()=>this.back())}
         Text(this.route==='apps'?'快速启动':this.title()).fontSize(20).fontWeight(FontWeight.Bold).fontColor(UiColor.text).layoutWeight(1)
         if (this.route === 'ops') {
           Text('当前 · ' + inputModeLabel(this.mode)).id('operationsActualMode').fontSize(13).fontColor(UiColor.secondary)
         }
-        Button('×',{type:ButtonType.Normal}).fontColor(UiColor.text).id('closeTools').width(48).height(48).fontSize(24).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).onClick(this.onClose)
+        Button('×',{type:ButtonType.Normal}).fontColor(UiColor.text).id('closeTools').width(this.desktopControls?44:48).height(this.desktopControls?44:48).fontSize(24).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).onClick(this.onClose)
       }.width('100%')
       if(this.route==='port_mapping'){
-        PortMappingPanel({deviceKey:this.deviceKey,deviceName:this.desktopName,borrowed:true}).layoutWeight(1)
+        PortMappingPanel({deviceKey:this.deviceKey,deviceName:this.desktopName,borrowed:true})
+          .layoutWeight(this.pcShrinkWrap() ? 0 : 1)
+          .constraintSize({ maxHeight: this.pcShrinkWrap() ? this.pcBodyMaxHeight() : undefined })
       }else{
         Scroll(this.contentScroller){Column({space:8}){
           if (this.statusTone !== 'ready' && (this.statusTone !== 'paused' || !this.inputControlsAllowed())) {
             Text(this.statusText).id('operationsInputStatus').fontSize(12).fontColor(UiColor.secondary).width('100%')
           }
           this.contents()
-        }.width('100%').padding({bottom:4})}.id('operationsContent').layoutWeight(1).width('100%').scrollBar(BarState.Auto)
+        }.width('100%').padding({bottom:4})}.id('operationsContent').layoutWeight(this.pcShrinkWrap() ? 0 : 1).width('100%')
+          .constraintSize({ maxHeight: this.pcShrinkWrap() ? this.pcBodyMaxHeight() : undefined })
+          .align(Alignment.Top).scrollBar(BarState.Auto)
           .onAppear(() => { this.scrollMounted = true; }).onDisAppear(() => { this.scrollMounted = false; })
       }
-    }.id('remoteToolsPanel').width('100%').height('100%').padding(this.compact?10:20).borderRadius(12).backgroundColor(UiColor.remotePanel)
+    }.id('remoteToolsPanel').width('100%').height(this.pcShrinkWrap() ? 'auto' : '100%').padding(this.compact?10:(this.desktopControls?16:20)).borderRadius(12).backgroundColor(UiColor.remotePanel)
       .backdropBlur(6).clip(true).onTouch((event:TouchEvent)=>event.stopPropagation())
   }
 }

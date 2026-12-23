@@ -41,8 +41,13 @@ export function hostDisplayName(name:string,index:number):string {
   return trimmed&&trimmed.toUpperCase()!=='UNKNOWN'?trimmed:'显示屏 '+(index+1);
 }
 export function captureEnded(state:number):boolean {return [-2,1,2,3,4,10].includes(state);}
-export function canShare(loggedIn:boolean,encoder:boolean,phase:string,viewerBusy:boolean):boolean {
-  return loggedIn&&encoder&&!hostBusy(phase)&&!viewerBusy;
+export function canShare(loggedIn:boolean,encoder:boolean,phase:string,_viewerBusy:boolean=false):boolean {
+  return loggedIn&&encoder&&!hostBusy(phase);
+}
+export function sameAssistDeviceId(a:string,b:string):boolean {
+  const left=a.replace(/\s+/g,'');
+  const right=b.replace(/\s+/g,'');
+  return left.length>0&&left===right;
 }
 export function inputPermissionLabel(state:number):string {
   return state===2?'已允许键鼠控制':state===1?'等待系统授权':'尚未允许键鼠控制';

@@ -769,3 +769,54 @@ test('PcTitleLayout removes the 360vp cap and lets monitor tabs fill available w
   assert.ok(narrow.tabsWidth > 150, `expected narrow tabsWidth > 150, got ${narrow.tabsWidth}`);
   assert.ok(wide.tabsWidth > narrow.tabsWidth);
 });
+
+test('inputQueueBusy reflects pending calls, slow sends, local queue and high link RTT', () => {
+  const { session, advanceTime } = setup();
+  assert.equal(session.inputQueueBusy, false, 'healthy session is not busy');
+
+  session.inputPending = 1;
+  assert.equal(session.inputQueueBusy, true);
+  session.inputPending = 0;
+
+  session.lastInputSendMs = 140;
+  session.lastInputSendAt = 10000;
+  assert.equal(session.inputQueueBusy, true);
+  advanceTime(601);
+  assert.equal(session.inputQueueBusy, false, 'slow send expires after 600ms');
+  session.lastInputSendMs = 0;
+
+  session.inputQueueMs = 130;
+  session.lastInputSendAt = 10601;
+  assert.equal(session.inputQueueBusy, true);
+  advanceTime(601);
+  assert.equal(session.inputQueueBusy, false, 'local queue signal expires after 600ms');
+  session.inputQueueMs = undefined;
+
+  session.lastLinkRttMs = 150;
+  session.lastLinkRttAt = 11202;
+  assert.equal(session.inputQueueBusy, true);
+  advanceTime(5001);
+  assert.equal(session.inputQueueBusy, false, 'high RTT expires after 5000ms');
+});
+
+test('pollTick defers optional metrics and keyboard heartbeat while input is queued', async () => {
+  const poll = command => command.op === 'peer_poll'
+    ? { controlOpen: true, connectionState: 'connected', iceState: 'connected' } : undefined;
+  const busy = setup(poll, { videoMetrics: () => '{}' });
+  Object.assign(busy.session, { peer: true, inputPending: 1, displayBlocked: false });
+  busy.session.pollTick(busy.session.epoch);
+  await busy.session.chain;
+  assert.ok(busy.calls.some(call => call.op === 'peer_poll'));
+  assert.equal(busy.calls.some(call => call.op === 'peer_metrics'), false);
+  assert.equal(busy.calls.some(call => call.op === 'peer_input'), false);
+
+  const healthy = setup(poll, {
+    videoMetrics: () => '{}',
+    center: { updateConnection() {}, reset() {}, sample() {} },
+  });
+  Object.assign(healthy.session, { peer: true, inputPending: 0, displayBlocked: false });
+  healthy.session.pollTick(healthy.session.epoch);
+  await healthy.session.chain;
+  assert.ok(healthy.calls.some(call => call.op === 'peer_metrics'));
+  assert.ok(healthy.calls.some(call => call.op === 'peer_input'), healthy.calls.map(call => call.op).join());
+});

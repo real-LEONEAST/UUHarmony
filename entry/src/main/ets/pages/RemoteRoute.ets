@@ -3,4 +3,5 @@ export interface RemoteRoute {
   confirmed:boolean;
   initialTool?:string;
   lockToken?:string;
+  forceJoin?:boolean;
 }

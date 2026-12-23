@@ -27,6 +27,10 @@ export function harmonyKeyToVk(code:number):number|undefined {
   }
 }
 
+// Windows VK classification for atomic edit keys and held modifiers.
+export function isModifierVk(vk:number):boolean {return vk===91||vk===92||(vk>=160&&vk<=165);}
+export function isAtomicEditKey(vk:number):boolean {return vk===8||vk===9||vk===46;}
+
 export type HardwareMouseKind='move'|'down'|'up';
 export type HardwarePointerSource='mouse'|'touch';
 
@@ -39,6 +43,9 @@ export class HardwareInput {
   private capture:boolean=false;private focused:boolean=false;private ready:boolean=false;
   private keys:Map<number,number>=new Map();
   private buttons:number[]=[];
+  private atomicKeys:Map<number,number>=new Map();
+  private lastAtomicRepeatAt:number=0;
+  private congested:()=>boolean=()=>false;
   constructor(sink:(events:RemoteInput[])=>boolean){this.sink=sink;this.pointer=new MobileInput(sink);}
   private allowed():boolean{return this.capture&&this.focused&&this.ready;}
   setGate(capture:boolean,focused:boolean,ready:boolean):void {
@@ -46,6 +53,8 @@ export class HardwareInput {
     if(this.allowed()&&!next){this.cancel();}
     this.capture=capture;this.focused=focused;this.ready=ready;
   }
+  setCongestionCheck(fn:()=>boolean):void {this.congested=fn;}
+  private hasPressedModifier():boolean {let found:boolean=false;this.keys.forEach((value:number)=>{if(isModifierVk(value)){found=true;}});return found;}
   key(code:number,down:boolean):boolean {
     if(!this.allowed()){return false;}
     const vk=harmonyKeyToVk(code);if(vk===undefined){return false;}
@@ -53,13 +62,24 @@ export class HardwareInput {
     if(down){
       // Native already suppresses duplicate presses. Consume OS auto-repeat
       // locally rather than generating artificial key-up transitions.
-      if(held!==undefined){return true;}
+      if(held!==undefined){
+        if(!this.atomicKeys.has(code)){return true;}
+        if(this.hasPressedModifier()||this.congested()){return true;}
+        if(Date.now()-this.lastAtomicRepeatAt<140){return true;}
+        if(!this.sink([{action:'kbd_press',key:vk},{action:'kbd_release',key:vk}])){return false;}
+        this.lastAtomicRepeatAt=Date.now();return true;
+      }
       if(this.keys.size>=32){return false;}
       let same:boolean=false;this.keys.forEach((value:number)=>{if(value===vk){same=true;}});
+      if(isAtomicEditKey(vk)&&!this.hasPressedModifier()&&!same){
+        if(!this.sink([{action:'kbd_press',key:vk},{action:'kbd_release',key:vk}])){return false;}
+        this.keys.set(code,vk);this.atomicKeys.set(code,vk);this.lastAtomicRepeatAt=Date.now();return true;
+      }
       if(!same&&!this.sink([{action:'kbd_press',key:vk}])){return false;}
       this.keys.set(code,vk);return true;
     }
     if(held===undefined){return false;}
+    if(this.atomicKeys.has(code)){this.atomicKeys.delete(code);this.keys.delete(code);return true;}
     let another:boolean=false;this.keys.forEach((value:number,other:number)=>{if(other!==code&&value===vk){another=true;}});
     if(!another&&!this.sink([{action:'kbd_release',key:vk}])){return false;}
     this.keys.delete(code);return true;
@@ -96,16 +116,17 @@ export class HardwareInput {
   hasPressedVk(vk:number):boolean {let found:boolean=false;this.keys.forEach((value:number)=>{if(value===vk){found=true;}});return found;}
   cancel():boolean {
     this.pointer.cancel();
-    const keyValues:number[]=[];this.keys.forEach((vk:number)=>{if(!keyValues.includes(vk)){keyValues.push(vk);}});
+    const keyValues:number[]=[];
+    this.keys.forEach((vk:number,code:number)=>{if(!this.atomicKeys.has(code)&&!keyValues.includes(vk)){keyValues.push(vk);}});
     const events:RemoteInput[]=[];
     for(let i=keyValues.length-1;i>=0;i--){events.push({action:'kbd_release',key:keyValues[i]});}
     for(let i=this.buttons.length-1;i>=0;i--){events.push({action:'mouse_release',button:this.buttons[i]});}
-    if(events.length===0){return true;}
+    if(events.length===0){this.keys.clear();this.atomicKeys.clear();this.buttons=[];return true;}
     if(!this.sink(events)){return false;}
-    this.keys.clear();this.buttons=[];return true;
+    this.keys.clear();this.atomicKeys.clear();this.buttons=[];return true;
   }
   // Only local bookkeeping: root pairs this with the native release-all path.
   // Do not call cancel from SessionClient's input-reset observer (recursion).
-  resetLocal():void{this.pointer.cancel();this.keys.clear();this.buttons=[];}
+  resetLocal():void{this.pointer.cancel();this.keys.clear();this.atomicKeys.clear();this.buttons=[];}
   private clamp(value:number):number{return Math.max(0,Math.min(1,value));}
 }

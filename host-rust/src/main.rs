@@ -712,8 +712,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => (tokio::sync::mpsc::channel(1).1, None),
     };
     let mut immediate_shutdown = shutdown.clone();
+    let (_disconnect_tx, mut disconnect_rx) = mpsc::unbounded_channel();
     let result = tokio::select! {
-        result = serve(capture, input.clone(), &mut shutdown, &mut assist, &mut commands, webrtc_sessions.clone()) => result,
+        result = serve(capture, input.clone(), &mut shutdown, &mut assist, &mut commands, &mut disconnect_rx, webrtc_sessions.clone()) => result,
         _ = immediate_shutdown.changed() => Ok(()),
     };
     if let Some(task) = command_task { task.abort(); }
@@ -733,8 +734,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn publish_active_peers<T>(sessions: &HashMap<String, T>) {
+    #[cfg(target_env = "ohos")]
+    ohos::set_active_peers(u32::try_from(sessions.len()).unwrap_or(u32::MAX));
+    #[cfg(not(target_env = "ohos"))]
+    let _ = sessions;
+}
+
+async fn disconnect_all_peers(
+    webrtc_sessions: &Arc<Mutex<HashMap<String, WebRtcSession>>>,
+    input: &InputInjector,
+    assist: &mut Option<assist::Assist>,
+) -> (usize, bool) {
+    let drained: Vec<WebRtcSession> = {
+        let mut sessions = webrtc_sessions.lock().await;
+        let drained = sessions.drain().map(|(_, s)| s).collect();
+        publish_active_peers(&sessions);
+        drained
+    };
+    let total = drained.len();
+    let mut desktop_ended = false;
+    for old in drained {
+        desktop_ended |= old.role.is_desktop();
+        close_peer(&old.pc).await;
+    }
+    input.release_held();
+    if desktop_ended {
+        if let Some(s) = assist.as_mut() {
+            let _ = s.session_ended();
+        }
+    }
+    (total, desktop_ended)
+}
+
 async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutdown: &mut tokio::sync::watch::Receiver<bool>,
-    assist: &mut Option<assist::Assist>, commands: &mut mpsc::Receiver<assist::Command>, webrtc_sessions: Arc<Mutex<HashMap<String, WebRtcSession>>>) -> Result<(), Box<dyn std::error::Error>> {
+    assist: &mut Option<assist::Assist>, commands: &mut mpsc::Receiver<assist::Command>,
+    disconnect: &mut mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<i32>>,
+    webrtc_sessions: Arc<Mutex<HashMap<String, WebRtcSession>>>) -> Result<(), Box<dyn std::error::Error>> {
     let portal_desktop = (capture.backend == desktop_backend::DesktopBackend::Portal && !desktop_backend::headless())
         .then(|| Arc::new(desktop_session::PortalDesktop::new(capture.clone())));
     // Stop sharing the screen once no desktop controller is left. Viewers send stop_capture
@@ -800,17 +836,33 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
         }
         #[cfg(target_env = "ohos")] ohos::set_online(false);
         log::info!("Requesting fresh room credentials from NetEase cloud...");
-        let room_result = tokio::select! {
-            result = async {
-                match assist.as_mut() {
-                    Some(session) if !session.is_account() => {
-                        let result = session.room().await.map_err(auth::RoomError::Other);
-                        auth = session.client.clone(); result
+        let room_result = loop {
+            tokio::select! {
+                result = async {
+                    match assist.as_mut() {
+                        Some(session) if !session.is_account() => {
+                            let result = session.room().await.map_err(auth::RoomError::Other);
+                            auth = session.client.clone(); result
+                        }
+                        _ => auth.create_room().await,
                     }
-                    _ => auth.create_room().await,
+                } => break result,
+                Some(reply) = disconnect.recv() => {
+                    capture_types.clear();
+                    next_capture_type = None;
+                    controller_by_ice.clear();
+                    let (closed, _) = disconnect_all_peers(&webrtc_sessions, &input, assist).await;
+                    let clear_auth = auth.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = clear_auth.clear_own_room().await {
+                            log::warn!("Cloud room clear after host disconnect failed: {e}");
+                        }
+                    });
+                    log::info!("Host disconnected active remote controllers while creating room: closed={closed}");
+                    let _ = reply.send(0);
                 }
-            } => result,
-            _ = shutdown.changed() => return Ok(()),
+                _ = shutdown.changed() => return Ok(()),
+            }
         };
         let room_data = match room_result {
             Ok(data) => {
@@ -830,7 +882,14 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
             }
             Err(e) => {
                 log::error!("Failed to create room: {}. Retrying in 5s...", e);
-                tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(tokio::time::Duration::from_secs(5)) => {}
+                    Some(reply) = disconnect.recv() => {
+                        let _ = disconnect_all_peers(&webrtc_sessions, &input, assist).await;
+                        let _ = reply.send(0);
+                    }
+                    _ = shutdown.changed() => return Ok(()),
+                }
                 continue;
             }
         };
@@ -839,9 +898,25 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
 
         let (tx_event, mut rx_event) = mpsc::channel::<SignalingEvent>(64);
         let tx_timer = tx_event.clone();
-        let connected = tokio::select! {
-            result = SignalingClient::connect(&room_data.signaling_server, &room_data.token, tx_event) => result,
-            _ = shutdown.changed() => return Ok(()),
+        let connected = loop {
+            tokio::select! {
+                result = SignalingClient::connect(&room_data.signaling_server, &room_data.token, tx_event.clone()) => break result,
+                Some(reply) = disconnect.recv() => {
+                    capture_types.clear();
+                    next_capture_type = None;
+                    controller_by_ice.clear();
+                    let (closed, _) = disconnect_all_peers(&webrtc_sessions, &input, assist).await;
+                    let clear_auth = auth.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = clear_auth.clear_own_room().await {
+                            log::warn!("Cloud room clear after host disconnect failed: {e}");
+                        }
+                    });
+                    log::info!("Host disconnected active remote controllers while connecting signaling: closed={closed}");
+                    let _ = reply.send(0);
+                }
+                _ = shutdown.changed() => return Ok(()),
+            }
         };
         let signaling_client = match connected {
             Ok(cli) => {
@@ -878,6 +953,21 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
             let event = tokio::select! {
                 biased;
                 _ = shutdown.changed() => Some(SignalingEvent::Stop),
+                Some(reply) = disconnect.recv() => {
+                    capture_types.clear();
+                    next_capture_type = None;
+                    controller_by_ice.clear();
+                    let (closed, _) = disconnect_all_peers(&webrtc_sessions, &input, assist).await;
+                    let clear_auth = auth.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = clear_auth.clear_own_room().await {
+                            log::warn!("Cloud room clear after host disconnect failed: {e}");
+                        }
+                    });
+                    log::info!("Host disconnected active remote controllers: closed={closed}");
+                    let _ = reply.send(0);
+                    continue;
+                }
                 command = commands.recv(), if assist.is_some() => Some(SignalingEvent::AssistCommand(command.unwrap_or(assist::Command::Stop))),
                 _ = assist_tick.tick(), if assist.is_some() => Some(SignalingEvent::AssistTick),
                 Some(ice) = desktop_requested.recv() => Some(SignalingEvent::DesktopRequested(ice)),
@@ -916,6 +1006,7 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
                         ::webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState::Failed)).map(|(id, _)| id.clone()).collect();
                     let mut desktop_ended = false;
                     for id in ended { if let Some(s) = sessions.remove(&id) { desktop_ended |= s.role.is_desktop(); close_peer(&s.pc).await; } }
+                    publish_active_peers(&sessions);
                     if desktop_ended && !sessions.values().any(|s| s.role.is_desktop()) { if let Some(s) = assist.as_mut() { s.session_ended()?; } }
                     // The controller left: stop sharing now; reconnecting reopens silently with the saved consent.
                     if !sessions.values().any(|s| s.role.is_desktop()) { if let Some(portal) = &portal_desktop { portal.end_idle(); } }
@@ -1011,6 +1102,7 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
                         ::webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState::Failed)).map(|(k, _)| k.clone()).collect();
                     let mut desktop_ended = false;
                     for k in ended { if let Some(old) = sessions.remove(&k) { desktop_ended |= old.role.is_desktop(); close_peer(&old.pc).await; } }
+                    publish_active_peers(&sessions);
                     if desktop_ended && !sessions.values().any(|s| s.role.is_desktop()) { if let Some(s) = assist.as_mut() { s.session_ended()?; } }
                     if let Some(s) = assist.as_mut() { s.tick()?; }
 
@@ -1027,6 +1119,7 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
                         for id in superseded_peer_ids(&sessions, &ice, desktop) {
                             if let Some(old) = sessions.remove(&id) { close_peer(&old.pc).await; }
                         }
+                        publish_active_peers(&sessions);
                         // A tool peer promoted by capture_desktop stops its desktop but keeps its tools.
                         if desktop { for old in sessions.values() { old.demote(); } }
                         if desktop && desktop_backend::headless() {
@@ -1058,6 +1151,7 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
                                 // Register before awaiting SDP: shutdown can always close
                                 // a peer whose answer may already be queued to the viewer.
                                 sessions.insert(ice.clone(), sess);
+                                publish_active_peers(&sessions);
                                 let offer = sessions.get(&ice).expect("registered peer").handle_offer(&soac).await;
                                 match offer {
                                 Ok(answer_sdp) => {
@@ -1078,6 +1172,7 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
                                 Err(_) => {
                                     log::error!("Failed to handle offer (details omitted)");
                                     if let Some(session) = sessions.remove(&ice) { close_peer(&session.pc).await; }
+                                    publish_active_peers(&sessions);
                                 }
                             }},
                             Err(_) => log::error!("Create peer failed (details omitted)"),
@@ -1103,6 +1198,7 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
                             close_peer(&old.pc).await;
                         }
                     }
+                    publish_active_peers(&sessions);
                     if desktop_ended && !sessions.values().any(|s| s.role.is_desktop()) { if let Some(s) = assist.as_mut() { s.session_ended()?; } }
                     if let Some(s) = assist.as_mut() { s.tick()?; }
                 }
@@ -1141,6 +1237,7 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
                         if sessions[&id].desktop { if let Some(old) = sessions.remove(&id) { close_peer(&old.pc).await; } }
                         else { sessions[&id].demote(); }
                     }
+                    publish_active_peers(&sessions);
                     if let Some(peer) = sessions.get(&ice) { peer.promote(screen); }
                 }
                 SignalingEvent::Disconnected => {

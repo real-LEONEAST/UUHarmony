@@ -77,7 +77,8 @@ impl InputEvent {
                 y: delta(v, "delta_y", MAX_SCROLL_DELTA)?,
             }),
             Some(action @ ("mouse_press" | "mouse_release")) => {
-                let button = v["button"].as_u64().filter(|n| matches!(*n, 1 | 2 | 4))
+                // 1/2/4 are left/right/middle; 8/16 are the mapped X1/X2 side buttons.
+                let button = v["button"].as_u64().filter(|n| matches!(*n, 1 | 2 | 4 | 8 | 16))
                     .ok_or("invalid_mouse_button")? as u8;
                 Ok(Self::Button { button, down: action == "mouse_press" })
             }
@@ -260,6 +261,30 @@ mod tests {
         assert!(InputEvent::parse(&json!({"action":"text_input","content":"x".repeat(MAX_TEXT_BYTES+1)})).is_err());
         assert!(InputEvent::parse(&json!({"action":"text_input","content":"你".repeat(MAX_TEXT_BYTES/3)})).is_ok());
         assert!(InputEvent::parse(&json!({"action":"text_input","content":"你".repeat(MAX_TEXT_BYTES/3+1)})).is_err());
+    }
+    #[test]
+    fn side_buttons_and_wheel_extremes_round_trip_and_release() {
+        for button in [8, 16] {
+            let press = json!({"action":"mouse_press","button":button});
+            let release = json!({"action":"mouse_release","button":button});
+            assert_eq!(InputEvent::parse(&press).unwrap().wire(), press);
+            assert_eq!(InputEvent::parse(&release).unwrap().wire(), release);
+        }
+        for delta in [165, -165, MAX_SCROLL_DELTA, -MAX_SCROLL_DELTA] {
+            let scroll = json!({"action":"mouse_scroll","delta_x":delta,"delta_y":-delta});
+            assert_eq!(InputEvent::parse(&scroll).unwrap().wire(), scroll);
+        }
+        let mut state = InputState::default();
+        for button in [8, 16] { sent(&mut state, json!({"action":"mouse_press","button":button})); }
+        let releases: Vec<_> = state.releases().iter().map(InputEvent::wire).collect();
+        assert_eq!(releases, vec![
+            json!({"action":"mouse_release","button":8}),
+            json!({"action":"mouse_release","button":16}),
+        ]);
+        for release in state.releases() { state.sent(&release); }
+        assert_eq!(state.button_count(), 0);
+        // A non-mask number stays invalid even though 8 and 16 are now accepted.
+        assert!(InputEvent::parse(&json!({"action":"mouse_press","button":3})).is_err());
     }
     #[test]
     fn release_snapshot_covers_every_key_and_button_once() {

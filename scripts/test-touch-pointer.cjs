@@ -37,7 +37,7 @@ const session = { windowsTarget: true };
 const {
   DesktopPage, MobileInput, TouchMode, TouchEventKind, VirtualMouse, usesLocalPointer,
 } = vm.runInNewContext(code, { SourceType: sourceType, MouseAction: mouseAction, TouchType: touchType,
-  MouseButton: { Left: 1, Right: 2, Middle: 3 }, session, logTrackpadObservation() {}, logTrackpadShortcut() {},
+  MouseButton: { Left: 1, Right: 2, Middle: 3 }, pcHost: { supported: false }, session, logTrackpadObservation() {}, logTrackpadShortcut() {},
   setTimeout: () => 1, clearTimeout() {} });
 const point = (id, x, y) => ({ id, x, y });
 
@@ -47,6 +47,7 @@ function fixture() {
   const sink = batch => { events.push(...batch.map(e => ({ ...e }))); return true; };
   const mobile = new MobileInput(sink);
   Object.assign(page, { mobile, zoom: 1, virtualMouse: new VirtualMouse(),
+    pressedTouchButtons: new Map(),
     dispatchOwned: (_owner, batch) => sink(batch),
     fitWidth: () => 1000, fitHeight: () => 500, inputAvailable: () => true,
     virtualContacts: { ready: () => true },
