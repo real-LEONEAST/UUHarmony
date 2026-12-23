@@ -1,0 +1,26 @@
+name: 功能建议 / 体验改进
+description: 有新想法、操作别扭的地方，或者想补充的机型/外设适配？来聊聊。
+title: "[建议]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 你遇到了什么场景或痛点？
+      placeholder: 例如：在平板外接键盘玩某款游戏 / 双屏办公时...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望怎么改进？
+      placeholder: 描述你理想中的交互或功能效果。
+    validations:
+      required: true
+
+  - type: input
+    id: devices
+    attributes:
+      label: 主要使用的设备（可选）
+      placeholder: 例如：鸿蒙手机 / 折叠屏 / 平板 / 鸿蒙电脑 PC

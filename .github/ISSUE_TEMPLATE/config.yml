@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 下载最新版本（GitHub Releases）
+    url: https://github.com/real-LEONEAST/UUHarmony/releases/latest
+    about: 安装前请先确认是否已升级到最新版本，很多已知问题可能已经修掉了。
+  - name: HAP Store 下载页
+    url: https://www.sydxky.cn/detail.php?id=1341
+    about: 查看商店收录信息与下载入口。
+  - name: 构建、签名与发行说明
+    url: https://github.com/real-LEONEAST/UUHarmony/blob/main/docs/BUILD-RELEASE.md
+    about: 自行签名、覆盖升级与构建常见步骤。

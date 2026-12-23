@@ -1,0 +1,107 @@
+name: 问题反馈（Bug）
+description: 遇到连接失败、画面异常、输入光标错位、按键方案或被控端问题？填一下关键信息方便更快定位。
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！下面几项能帮我们省掉大量来回问环境的时间。
+        **隐私提醒**：提交前请务必遮挡或删除**账号、手机号、二维码、设备 ID、密码或任何令牌**。
+
+  - type: input
+    id: version
+    attributes:
+      label: UUHarmony 版本号
+      description: 可在应用设置或关于页查看（例如 v1.2.5）
+      placeholder: v1.2.5
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_source
+    attributes:
+      label: 安装来源
+      options:
+        - GitHub Releases 下载并自行签名
+        - HAP Store 下载
+        - 从源码自行构建
+        - 其他
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: 问题类别
+      options:
+        - 连接 / 登录
+        - 信令 / 重连
+        - 画面 / 帧率 / 解码
+        - 输入 / 光标 / 触控板
+        - 按键方案 / 宏 / 手柄
+        - 文件传输 / 剪贴板
+        - 鸿蒙电脑被控端 / 接管
+        - 端口映射 / 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: devices
+    attributes:
+      label: 设备与系统 / API 版本
+      description: 控制端和被控端都写一下（机型、HarmonyOS 或 Windows 版本、API 版本）。
+      placeholder: |
+        控制端：例如 Mate 80 / MatePad / MateBook Pro S，HarmonyOS 6 / API 26
+        被控端：例如 Windows 11 24H2（UU 远程版本）或 鸿蒙电脑 PC API 26
+    validations:
+      required: true
+
+  - type: dropdown
+    id: network
+    attributes:
+      label: 网络环境
+      multiple: true
+      options:
+        - Wi-Fi（同一局域网）
+        - Wi-Fi（跨网）
+        - 蜂窝移动网络（4G / 5G）
+        - 使用了代理 / VPN / 抓包工具
+        - 校园网 / 公司内网
+        - 不确定
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开...
+        2. 点击...
+        3. 出现...
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 实际现象与预期结果
+      placeholder: |
+        实际：...
+        预期：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 连接诊断报告 / 错误日志（可选，记得脱敏）
+      description: 如果是连接、信令或黑屏问题，可以把应用内复制的「连接诊断报告」贴在这里（不要粘贴账号密码或令牌）。
+      render: text
+
+  - type: textarea
+    id: media
+    attributes:
+      label: 截图或录屏（可选，记得打码隐私信息）
+      description: 直接拖入图片或视频即可。
