@@ -8,6 +8,7 @@ export interface DisplayModeRequestPayload {screenId:number;resolutionType?:numb
 export interface PrivacyState {supported:boolean;reportedMode?:string;actualState?:string;error?:string;blocker:string;}
 export interface DisplayReportError {action:number|null;errorCode:number|null;typeValue:number|null;}
 export interface CaptureConfigResponse {requestSeq:number|null;configFlag:number|null;errorCode:number|null;}
+export interface SuperScreenState {state:string;enter?:boolean|null;seq?:number|null;errorCode?:number|null;error?:string|null;}
 export interface DisplayState {
   screens:ScreenRow[];inventoryReceived:boolean;inventoryGeneration:number;
   currentReported?:number|null;captureReported?:number|null;selectedScreen?:number|null;requestedScreen?:number|null;
@@ -15,6 +16,7 @@ export interface DisplayState {
   changeKind?:string|null;displayEpoch:number;displayPending:boolean;inputBlocked:boolean;
   reportError?:DisplayReportError|null;captureConfigResponse?:CaptureConfigResponse|null;
   videoFrameObserved:boolean;resolutionMatched:boolean;streamFrameCompatible?:boolean;streamWithinBudget?:boolean|null;streamFrameReceived?:boolean;displayError?:string|null;screenBlocker:string;privacy:PrivacyState;error?:string;
+  superScreenActive?:boolean;superScreen?:SuperScreenState|null;
 }
 export function currentFrameReady(rendered:number,renderedEpoch:number|undefined,videoEpoch:number|undefined,displayEpoch:number,width:number,height:number,blocked:boolean):boolean {
   return rendered>0&&renderedEpoch!==undefined&&renderedEpoch===displayEpoch&&videoEpoch===displayEpoch&&width>0&&height>0&&!blocked;
@@ -65,6 +67,44 @@ export function displayStatus(state:DisplayState|undefined):string {
     return state.videoFrameObserved?'新画面已到达，尺寸尚未达到所选值':'传输尺寸请求已发送，等待新画面';
   }
   return '已收到 '+state.screens.length+' 块显示器，可按名称选择';
+}
+export function superScreenActive(state:DisplayState|undefined):boolean {
+  if(!state){return false;}
+  const supers=state.superScreen;
+  if(supers&&supers.state==='ok'&&supers.enter===false){return false;}
+  if(typeof state.superScreenActive==='boolean'){return state.superScreenActive;}
+  return !!supers&&supers.state==='ok'&&supers.enter===true;
+}
+export function superScreenPending(state:DisplayState|undefined):boolean {
+  return !!state&&state.superScreen?.state==='pending';
+}
+export function superScreenErrorText(error?:string|null,errorCode?:number|null):string {
+  if(error==='super_screen_pending'){return '超级屏正在切换，请稍候。';}
+  if(error==='display_change_in_progress'){return '正在切换显示器或显示设置，请稍候再操作超级屏。';}
+  if(error==='super_screen_already_active'){return '超级屏已启用，无需重复进入。';}
+  if(error==='super_screen_not_active'){return '当前没有已启用的超级屏。';}
+  if(error==='explicit_super_screen_confirmation_required'){return '请先确认再切换超级屏。';}
+  if(error==='invalid_super_screen_action'){return '超级屏操作参数无效，请重试。';}
+  if(error==='text_channel_not_open'){return '画面设置通道尚未就绪，请稍后重试。';}
+  if(error==='display_send_incomplete'){return '超级屏请求未完成发送，请重试。';}
+  if(error==='super_screen_ack_timeout'||error==='screen_switch_report_or_frame_timeout'){return '等待电脑确认超级屏超时，请刷新显示器信息后重试。';}
+  if(error==='super_screen_capability_required'){return '电脑端暂不支持超级屏。';}
+  if(error==='super_screen_rejected'){
+    if(typeof errorCode==='number'&&errorCode!==0){return '电脑拒绝了超级屏切换（错误码 '+errorCode+'）。';}
+    return '电脑拒绝了超级屏切换，请更新后重试。';
+  }
+  if(error){return '超级屏切换未完成：'+error;}
+  if(typeof errorCode==='number'&&errorCode!==0){return '电脑拒绝了超级屏切换（错误码 '+errorCode+'）。';}
+  return '';
+}
+export function superScreenStatus(state:DisplayState|undefined):string {
+  const supers=state?state.superScreen:null;
+  if(supers){
+    if(supers.state==='pending'){return supers.enter===false?'正在退出超级屏，等待电脑确认':'正在进入超级屏，等待电脑确认';}
+    if(supers.state==='error'){return superScreenErrorText(supers.error,supers.errorCode);}
+  }
+  if(superScreenActive(state)){const rows=(state?.screens||[]).filter((s:ScreenRow)=>s.screenType===2);return rows.length>0?'超级屏已启用：'+(rows[0].name||'未命名')+'，可在此退出':'超级屏已启用';}
+  return '当前未启用超级屏。进入后电脑会新增一块与当前画面匹配的虚拟显示器。';
 }
 export function screenTypeLabel(screenType?:number|null):string {
   if(screenType===0){return '物理屏';}
@@ -127,7 +167,7 @@ export function evaluateFollowLocalDisplay(screen:ScreenRow,localViewport:Screen
   const h=localViewport?positiveInt(localViewport.height):null;
   if(w===null||h===null){return {supported:false,reason:'local_size_unknown',message:'尚未获取本机屏幕尺寸，暂无法跟随当前显示屏。'};}
   if(isResolutionSupportedByScreen(screen,w,h)){return {supported:true,width:w,height:h,resolutionType:2};}
-  return {supported:false,reason:'unsupported_physical_resolution',width:w,height:h,message:`当前物理屏不支持此分辨率（${w}x${h}），建议使用「超级屏」（将在后续阶段接入）。`};
+  return {supported:false,reason:'unsupported_physical_resolution',width:w,height:h,message:`当前物理屏不支持此分辨率（${w}x${h}），可改用「超级屏」。`};
 }
 export function resolutionModeOptions(screen:ScreenRow,localViewport?:ScreenSize|null):DisplayModeOption[] {
   const out:DisplayModeOption[]=[];

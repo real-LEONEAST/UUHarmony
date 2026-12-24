@@ -3,6 +3,7 @@
 use serde_json::{json,Value};
 use crate::protocol::{decode_wire,WireValue};
 use std::collections::{BTreeSet,VecDeque};
+use std::time::{Duration,Instant};
 fn integer(n:u64,out:&mut Vec<u8>){let mut v=n;while v>127{out.push(v as u8|128);v>>=7;}out.push(v as u8);}
 fn int(f:u32,n:u64,out:&mut Vec<u8>){integer((f as u64)<<3,out);integer(n,out);}
 fn bytes(f:u32,b:&[u8],out:&mut Vec<u8>){integer(((f as u64)<<3)|2,out);integer(b.len() as u64,out);out.extend_from_slice(b);}
@@ -15,8 +16,8 @@ pub(crate) const FPS_TIERS: [u64; 4] = [30, 60, 90, 144];
 pub(crate) fn fps_option(fps:u64)->u64 { FPS_TIERS.iter().position(|&rate|rate==fps).map_or(1, |index|index as u64+1) }
 pub(crate) fn tier_at_most(limit:u64)->u64 { FPS_TIERS.iter().rev().copied().find(|&f|f<=limit).unwrap_or(30) }
 #[derive(Clone)]pub struct Setting {pub seq:u64,pub request:Value,pub sent:usize,pub total:usize,pub ack:Option<bool>,pub rpc:bool}
-pub struct Center {codec:u64,cursor_capture:bool,decoder_width:u32,decoder_height:u32,observed_size:Option<(u32,u32)>,decoder_fps:u64,initial_fps:u64,unlock:crate::unlock::UnlockLifecycle,pub next:u64,pub history:VecDeque<Setting>,pub reported:Value,pub sync_count:u64,pub remote_fps:Option<u64>,pub remote_width:Option<u64>,pub remote_height:Option<u64>,pub privacy_support:Option<u64>,pub privacy_current:Option<u64>,privacy_live:bool,pub privacy_owned:bool,pub remote_auto_lock:Option<bool>,pub auto_lock_supported:bool,pub remote_locked:Option<bool>,pub auto_unlock_supported:Option<bool>,metrics_version:u64,media_ended:bool,privacy_reply:Option<u64>,privacy_saver:Option<(u64,Option<bool>)>,privacy_error:Option<&'static str>,privacy_reply_error:Option<i64>,privacy_saver_error:Option<i64>,display_mode:Option<Value>}
-impl Default for Center {fn default()->Self{Self{codec:1,cursor_capture:true,decoder_width:1280,decoder_height:720,observed_size:None,decoder_fps:30,initial_fps:30,unlock:crate::unlock::UnlockLifecycle::default(),next:3_000_000,history:VecDeque::new(),reported:json!({}),sync_count:0,remote_fps:None,remote_width:None,remote_height:None,privacy_support:None,privacy_current:None,privacy_live:false,privacy_owned:false,remote_auto_lock:None,auto_lock_supported:false,remote_locked:None,auto_unlock_supported:None,metrics_version:0,media_ended:false,privacy_reply:None,privacy_saver:None,privacy_error:None,privacy_reply_error:None,privacy_saver_error:None,display_mode:None}}}
+pub struct Center {codec:u64,cursor_capture:bool,decoder_width:u32,decoder_height:u32,observed_size:Option<(u32,u32)>,decoder_fps:u64,initial_fps:u64,unlock:crate::unlock::UnlockLifecycle,pub next:u64,pub history:VecDeque<Setting>,pub reported:Value,pub sync_count:u64,pub remote_fps:Option<u64>,pub remote_width:Option<u64>,pub remote_height:Option<u64>,pub privacy_support:Option<u64>,pub privacy_current:Option<u64>,privacy_live:bool,pub privacy_owned:bool,pub remote_auto_lock:Option<bool>,pub auto_lock_supported:bool,pub remote_locked:Option<bool>,pub auto_unlock_supported:Option<bool>,metrics_version:u64,media_ended:bool,privacy_reply:Option<u64>,privacy_saver:Option<(u64,Option<bool>)>,privacy_error:Option<&'static str>,privacy_reply_error:Option<i64>,privacy_saver_error:Option<i64>,display_mode:Option<Value>,super_screen:Value,super_screen_began:Option<Instant>}
+impl Default for Center {fn default()->Self{Self{codec:1,cursor_capture:true,decoder_width:1280,decoder_height:720,observed_size:None,decoder_fps:30,initial_fps:30,unlock:crate::unlock::UnlockLifecycle::default(),next:3_000_000,history:VecDeque::new(),reported:json!({}),sync_count:0,remote_fps:None,remote_width:None,remote_height:None,privacy_support:None,privacy_current:None,privacy_live:false,privacy_owned:false,remote_auto_lock:None,auto_lock_supported:false,remote_locked:None,auto_unlock_supported:None,metrics_version:0,media_ended:false,privacy_reply:None,privacy_saver:None,privacy_error:None,privacy_reply_error:None,privacy_saver_error:None,display_mode:None,super_screen:json!({"state":"idle","enter":Value::Null,"seq":Value::Null,"errorCode":Value::Null,"error":Value::Null}),super_screen_began:None}}}
 fn rpc_request(seq:u64,case:u32,payload:&[u8])->Vec<u8>{let mut header=vec![];int(1,seq,&mut header);let mut rpc=vec![];bytes(1,&header,&mut rpc);bytes(case,payload,&mut rpc);crate::wire::envelope(seq,21,&rpc)}
 fn setting_section(data:&[u8])->bool{let Ok(fields)=decode_wire(data)else{return false};fields.iter().any(|f|match(f.number,&f.value){(1,WireValue::Varint(2))=>true,(1,WireValue::Bytes(b))=>{if b.len()>64{return false;}let mut values=vec![];let mut value=0u64;let mut shift=0;for &byte in *b{if shift>=64{return false;}value|=((byte&127)as u64)<<shift;if byte&128==0{values.push(value);value=0;shift=0;}else{shift+=7;}}shift==0&&values.contains(&2)},_=>false})}
 /// Only reuse this exact target's reported current FOLLOW_REMOTE rectangle.
@@ -127,6 +128,38 @@ impl Center {
   self.display_mode=Some(json!({"seq":seq,"screenId":id,"resolutionType":resolution_type,"width":width,"height":height,"dpiScale":dpi_scale,"ack":Value::Null,"errorCodes":[]}));
   Ok((seq,packet))
  }
+ /// Official EnterSuperScreen(26) / QuitSuperScreen(14) RPC cases with an empty body.
+ /// Pending state gates repeat clicks and other display mutations until the host replies.
+ pub fn super_screen_request(&mut self,enter:bool)->(u64,Vec<u8>){
+  let seq=self.next;self.next+=1;
+  let packet=rpc_request(seq,if enter{26}else{14},&[]);
+  self.super_screen=json!({"state":"pending","enter":enter,"seq":seq,"errorCode":Value::Null,"error":Value::Null});
+  self.super_screen_began=Some(Instant::now());
+  if self.history.len()>=32{self.history.pop_front();}
+  self.history.push_back(Setting{seq,request:json!({"kind":"super_screen","enter":enter}),sent:0,total:1,ack:None,rpc:true});
+  (seq,packet)
+ }
+ /// A send that never reached the text channel must not leave the panel pending.
+ pub fn super_screen_sent(&mut self,seq:u64,sent:bool){
+  if self.super_screen["seq"].as_u64()!=Some(seq){return;}
+  if sent{return;}
+  self.super_screen["state"]=json!("error");
+  self.super_screen["error"]=json!("display_send_incomplete");
+  self.super_screen_began=None;
+ }
+ pub fn super_screen_pending(&mut self)->bool{
+  if let Some(began)=self.super_screen_began{
+   if began.elapsed()>=Duration::from_secs(12){
+    self.super_screen["state"]=json!("error");
+    self.super_screen["error"]=json!("super_screen_ack_timeout");
+    self.super_screen_began=None;
+    return false;
+   }
+   if self.super_screen["state"]=="pending"{return true;}
+  }
+  false
+ }
+ pub fn super_screen_snapshot(&mut self)->Value{self.super_screen_pending();self.super_screen.clone()}
  pub fn request_ack(&self, seq: u64) -> Option<bool> {
   self.history.iter().find(|s| s.seq == seq).and_then(|s| s.ack)
  }
@@ -206,7 +239,18 @@ impl Center {
   if let Some(setting)=body(data,13).and_then(|s|body(s,4)).filter(|_|!self.privacy_live){if let Some(current)=number(setting,7).filter(|v|[1,2,3].contains(v)){self.privacy_current=Some(current);if current==1{self.privacy_owned=false;}}}
   if let Some(rpc)=body(data,22){if let Some(seq)=body(rpc,1).and_then(|h|number(h,1)){if let Some(reply)=body(rpc,3){if let Some(s)=self.history.iter_mut().find(|s|s.seq==seq&&s.request["kind"]=="privacy"){if decode_wire(reply).is_ok()&&number(reply,2)==s.request["value"].as_u64(){if let Some(current)=number(reply,3).filter(|v|[1,2,3].contains(v)){self.privacy_reply=Some(current);let code=number(reply,1).unwrap_or(0) as i64;self.privacy_reply_error=Some(code);s.ack=Some(code==0);if code!=0{self.privacy_error=Some("privacy_remote_rejected");}else{self.privacy_error=None;self.privacy_current=Some(current);self.privacy_live=true;if current==1{self.privacy_owned=false;}}}}}}}}
 
-  if let Some(rpc)=body(data,22){if let Some(seq)=body(rpc,1).and_then(|h|number(h,1)){let mut display_update=None;if let Some(s)=self.history.iter_mut().find(|s|s.seq==seq&&s.rpc&&s.request["kind"]!="privacy"){if let Some(reply)=body(rpc,2){if let Ok(fields)=decode_wire(reply){let mut ok=true;let mut valid=true;let mut codes:Vec<i64>=vec![];for f in fields{if let(1,WireValue::Bytes(e))=(f.number,f.value){if decode_wire(e).is_err(){valid=false;}let code=number(e,1).unwrap_or(0) as u32 as i32;if code!=0{ok=false;}codes.push(i64::from(code));}}if valid{s.ack=Some(ok);if s.request["kind"]=="display_mode"{display_update=Some((ok,codes));}}}}}
+  if let Some(rpc)=body(data,22){if let Some(seq)=body(rpc,1).and_then(|h|number(h,1)){
+   let super_reply=body(rpc,26).or_else(||body(rpc,14));
+   if let Some(reply)=super_reply{if decode_wire(reply).is_ok()&&self.super_screen["seq"].as_u64()==Some(seq)&&self.super_screen["state"]=="pending"{
+    let code=number(reply,1).unwrap_or(0) as u32 as i32;
+    self.super_screen["errorCode"]=json!(code);
+    if code==0{self.super_screen["state"]=json!("ok");self.super_screen["error"]=Value::Null;}
+    else{self.super_screen["state"]=json!("error");self.super_screen["error"]=json!("super_screen_rejected");}
+    self.super_screen_began=None;
+    if let Some(s)=self.history.iter_mut().find(|s|s.seq==seq&&s.request["kind"]=="super_screen"){s.ack=Some(code==0);}
+   }}
+  }}
+  if let Some(rpc)=body(data,22){if let Some(seq)=body(rpc,1).and_then(|h|number(h,1)){let mut display_update=None;if let Some(s)=self.history.iter_mut().find(|s|s.seq==seq&&s.rpc&&s.request["kind"]!="privacy"&&s.request["kind"]!="super_screen"){if let Some(reply)=body(rpc,2){if let Ok(fields)=decode_wire(reply){let mut ok=true;let mut valid=true;let mut codes:Vec<i64>=vec![];for f in fields{if let(1,WireValue::Bytes(e))=(f.number,f.value){if decode_wire(e).is_err(){valid=false;}let code=number(e,1).unwrap_or(0) as u32 as i32;if code!=0{ok=false;}codes.push(i64::from(code));}}if valid{s.ack=Some(ok);if s.request["kind"]=="display_mode"{display_update=Some((ok,codes));}}}}}
    if let Some((ok,codes))=display_update{if let Some(dm)=self.display_mode.as_mut(){dm["ack"]=json!(ok);dm["errorCodes"]=json!(codes);}}}}
   if let Some(sync)=body(data,25){
    let mut report=json!({});
@@ -235,7 +279,7 @@ impl Center {
    if let Some((fps,w,h))=best {self.remote_fps=Some(fps);self.remote_width=w;self.remote_height=h;}
   }}
  }
- pub fn snapshot(&self)->Value{json!({"autoUnlockAvailable":false,"autoUnlockAttempted":self.unlock.attempted(),"autoUnlockSubmittedCount":self.unlock.submitted_count(),"autoUnlockBlockReason":self.unlock.reason(),"autoUnlockStateReason":self.unlock.state_reason(),"autoUnlockSessionStopReason":self.unlock.stop_reason(),"remoteAutoLock":self.remote_auto_lock,"autoLockSupported":self.auto_lock_supported,"remoteLocked":self.remote_locked,"autoUnlockSupported":self.auto_unlock_supported,"privacyReply":self.privacy_reply,"privacyReplyError":self.privacy_reply_error,"privacySaverError":self.privacy_saver_error,"privacyError":self.privacy_error,"privacySupport":self.privacy_support,"privacyCurrent":self.privacy_current,"privacyOwned":self.privacy_owned,"settings":self.history.iter().map(|s|json!({"seq":s.seq,"request":s.request,"sentMessages":s.sent,"totalMessages":s.total,"sent":s.sent==s.total,"remoteAck":s.ack,"ackSupported":s.rpc})).collect::<Vec<_>>(),"reported":self.reported,"syncCount":self.sync_count,"remoteMaxFps":self.remote_fps,"remoteCapWidth":self.remote_width,"remoteCapHeight":self.remote_height,"initialFps":self.initial_fps,"localSessionFpsLimit":self.decoder_fps,"displayModeStatus":self.display_mode})}
+ pub fn snapshot(&self)->Value{json!({"autoUnlockAvailable":false,"autoUnlockAttempted":self.unlock.attempted(),"autoUnlockSubmittedCount":self.unlock.submitted_count(),"autoUnlockBlockReason":self.unlock.reason(),"autoUnlockStateReason":self.unlock.state_reason(),"autoUnlockSessionStopReason":self.unlock.stop_reason(),"remoteAutoLock":self.remote_auto_lock,"autoLockSupported":self.auto_lock_supported,"remoteLocked":self.remote_locked,"autoUnlockSupported":self.auto_unlock_supported,"privacyReply":self.privacy_reply,"privacyReplyError":self.privacy_reply_error,"privacySaverError":self.privacy_saver_error,"privacyError":self.privacy_error,"privacySupport":self.privacy_support,"privacyCurrent":self.privacy_current,"privacyOwned":self.privacy_owned,"settings":self.history.iter().map(|s|json!({"seq":s.seq,"request":s.request,"sentMessages":s.sent,"totalMessages":s.total,"sent":s.sent==s.total,"remoteAck":s.ack,"ackSupported":s.rpc})).collect::<Vec<_>>(),"reported":self.reported,"syncCount":self.sync_count,"remoteMaxFps":self.remote_fps,"remoteCapWidth":self.remote_width,"remoteCapHeight":self.remote_height,"initialFps":self.initial_fps,"localSessionFpsLimit":self.decoder_fps,"displayModeStatus":self.display_mode,"superScreen":self.super_screen})}
 }
 #[cfg(test)]
 mod portrait_stream_tests {
@@ -638,6 +682,51 @@ pub fn input_allowed(watch:bool,event:&crate::input::InputEvent)->bool{!watch||m
   let mut c=Center::default();let(seq2,_)=c.set_screen_display_mode(&json!({"screenId":7,"dpiScale":150})).unwrap();c.sent(seq2,1);
   c.observe(&response(seq2,&[]));
   assert_eq!(c.snapshot()["displayModeStatus"]["ack"],true);assert_eq!(c.request_ack(seq2),Some(true));
+ }
+ #[test]fn super_screen_uses_official_rpc_cases_and_tracks_pending(){
+  let mut c=Center::default();
+  let(enter_seq,enter_packet)=c.super_screen_request(true);
+  let rpc=body(&enter_packet,21).unwrap();
+  assert_eq!(number(body(rpc,1).unwrap(),1),Some(enter_seq));
+  assert_eq!(body(rpc,26),Some([].as_slice()));
+  assert!(body(rpc,14).is_none());
+  assert!(c.super_screen_pending());
+  assert_eq!(c.super_screen_snapshot()["state"],"pending");
+  c.sent(enter_seq,1);
+  let(quit_seq,quit_packet)=c.super_screen_request(false);
+  let rpc=body(&quit_packet,21).unwrap();
+  assert_eq!(body(rpc,14),Some([].as_slice()));
+  assert!(body(rpc,26).is_none());
+  let mut header=vec![];int(1,quit_seq,&mut header);
+  let mut rpc=vec![];bytes(1,&header,&mut rpc);bytes(14,&[],&mut rpc);
+  c.observe(&crate::wire::envelope(2,22,&rpc));
+  let state=c.super_screen_snapshot();
+  assert_eq!(state["state"],"ok");assert_eq!(state["enter"],false);
+  assert_eq!(state["errorCode"],0);assert!(!c.super_screen_pending());
+  assert_eq!(c.request_ack(quit_seq),Some(true));
+ }
+ #[test]fn super_screen_error_codes_and_send_failure_are_visible(){
+  let mut c=Center::default();
+  let(seq,_)=c.super_screen_request(true);
+  let mut header=vec![];int(1,seq,&mut header);
+  let mut reply=vec![];int(1,7,&mut reply);
+  let mut rpc=vec![];bytes(1,&header,&mut rpc);bytes(26,&reply,&mut rpc);
+  c.observe(&crate::wire::envelope(2,22,&rpc));
+  let state=c.super_screen_snapshot();
+  assert_eq!(state["state"],"error");assert_eq!(state["errorCode"],7);
+  assert_eq!(state["error"],"super_screen_rejected");
+  assert_eq!(c.request_ack(seq),Some(false));
+  let(seq,_)=c.super_screen_request(true);c.super_screen_sent(seq,false);
+  let state=c.super_screen_snapshot();
+  assert_eq!(state["state"],"error");assert_eq!(state["error"],"display_send_incomplete");
+ }
+ #[test]fn super_screen_pending_times_out_without_claiming_success(){
+  let mut c=Center::default();
+  let(_,_)=c.super_screen_request(true);
+  c.super_screen_began=Some(Instant::now()-Duration::from_secs(13));
+  assert!(!c.super_screen_pending());
+  let state=c.super_screen_snapshot();
+  assert_eq!(state["state"],"error");assert_eq!(state["error"],"super_screen_ack_timeout");
  }
  #[test]fn sync_confirms_display_fields_without_feeding_capture_snapshot(){
   let mut c=Center::default();c.set_screen_display_mode(&json!({"screenId":7,"dpiScale":150})).unwrap();

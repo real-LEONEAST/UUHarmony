@@ -3,10 +3,12 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import { audioConfigure, audioStatus, audioStop } from 'libs3c.so';
 import { RemoteFiles, FilesCommand } from './RemoteFiles';
-import { DisplayState, displayStatus, displayErrorText, DisplayModeRequestPayload, validateDisplayModeRequest } from './DisplayModel';
+import { DisplayState, displayStatus, displayErrorText, DisplayModeRequestPayload, validateDisplayModeRequest, superScreenErrorText, superScreenStatus } from './DisplayModel';
 export interface ClipboardEvent {action:string;text?:string;version?:number;persistent?:boolean;force?:boolean;richOffer?:boolean;}
 interface DisplayModeEvent {action:string;screenId:number;resolutionType?:number;width?:number;height?:number;dpiScale?:number;}
 interface DisplayModeReply {seq?:number;sent?:boolean;sentMessages?:number;totalMessages?:number;screenId?:number;remoteAck?:boolean|null;error?:string;errorCodes?:number[];}
+interface SuperScreenEvent {action:string;enter:boolean;confirmed:boolean;}
+interface SuperScreenReply extends DisplayState {sent?:boolean;seq?:number;}
 export function normalizeClipboardText(text:string):string {return text.replace(/\r\n/g,'\n');}
 export interface ClipboardPushResult {ok:boolean;message:string;}
 interface AudioConfig {enabled:boolean;muted:boolean;volume:number;paused:boolean;background:boolean;}
@@ -14,7 +16,7 @@ export interface AdvancedCommand {op:string;event?:Object;}
 interface ScreenSelection {action:string;id:number;confirmed:boolean;}
 interface ClipReply {error?:string;listening?:boolean;persistent?:boolean;incomingAvailable?:boolean;incomingBytes?:number;incomingVersion?:number;version?:number;text?:string;sent?:boolean;sentMessages?:number;totalMessages?:number;remoteAck?:boolean|null;deduplicated?:boolean;remoteRevision?:number;}
 interface AudioReply {lastError?:number;decodedPackets?:number;plcPackets?:number;queuedPackets?:number;rendererAllocated?:boolean;accepting?:boolean;error?:string;enabled?:boolean;volume?:number;muted?:boolean;state?:string;rendererState?:number;actualAudibility?:boolean|null;}
-export class AdvancedView {controls:DisplayState|undefined=undefined;screenText:string='等待电脑报告显示器信息';screenBusy:boolean=false;displayModeText:string='';clipText:string='手动同步：未读取系统剪贴板';clipDraftBytes:number=0;clipHasDraft:boolean=false;autoClipboard:boolean=false;audioText:string='本地音频未启用';audioEnabled:boolean=false;audioMuted:boolean=false;volume:number=0.8;}
+export class AdvancedView {controls:DisplayState|undefined=undefined;screenText:string='等待电脑报告显示器信息';screenBusy:boolean=false;displayModeText:string='';superScreenText:string='';clipText:string='手动同步：未读取系统剪贴板';clipDraftBytes:number=0;clipHasDraft:boolean=false;autoClipboard:boolean=false;audioText:string='本地音频未启用';audioEnabled:boolean=false;audioMuted:boolean=false;volume:number=0.8;}
 export function displayModeErrorText(code:string):string {
  if(code==='invalid_screen_id'){return '请选择一块明确的显示器后再修改显示设置。';}
  if(code==='invalid_resolution_type'||code==='invalid_resolution_width'||code==='invalid_resolution_height'){return '分辨率参数无效，请重新选择。';}
@@ -37,7 +39,7 @@ export class AdvancedClient {
  private autoClipboardEnabled:boolean=false;private autoTimer:number=-1;private autoBusy:boolean=false;private autoLastLocal:string|undefined=undefined;private autoLastRead:number=0;private autoReadWarned:boolean=false;
  constructor(send:(c:AdvancedCommand)=>Promise<string>){this.send=send;this.files=new RemoteFiles((c:FilesCommand)=>{const command:AdvancedCommand={op:c.op,event:c.event};return send(command);});}
  observe(fn:((v:AdvancedView)=>void)|undefined):void{this.notify=fn;this.show();}
-  private show():void {if(this.notify){const v=new AdvancedView();v.controls=this.view.controls;v.screenText=this.view.screenText;v.screenBusy=this.view.screenBusy;v.displayModeText=this.view.displayModeText;v.clipText=this.view.clipText;v.clipDraftBytes=this.view.clipDraftBytes;v.clipHasDraft=this.view.clipHasDraft;v.autoClipboard=this.autoClipboardEnabled;v.audioText=this.view.audioText;v.audioEnabled=this.view.audioEnabled;v.audioMuted=this.view.audioMuted;v.volume=this.view.volume;this.notify(v);}}
+  private show():void {if(this.notify){const v=new AdvancedView();v.controls=this.view.controls;v.screenText=this.view.screenText;v.screenBusy=this.view.screenBusy;v.displayModeText=this.view.displayModeText;v.superScreenText=this.view.superScreenText;v.clipText=this.view.clipText;v.clipDraftBytes=this.view.clipDraftBytes;v.clipHasDraft=this.view.clipHasDraft;v.autoClipboard=this.autoClipboardEnabled;v.audioText=this.view.audioText;v.audioEnabled=this.view.audioEnabled;v.audioMuted=this.view.audioMuted;v.volume=this.view.volume;this.notify(v);}}
  async switchScreen(id:number):Promise<DisplayState|undefined>{
   if(this.view.screenBusy||!this.foreground){return undefined;}
   const run=this.run;
@@ -81,6 +83,27 @@ export class AdvancedClient {
     this.show();
     return reply.sent===true;
    }catch(_){if(run===this.run){this.view.displayModeText='显示设置接口暂不可用，请重试。';this.show();}return false;}
+  }
+  // Official EnterSuperScreen(26) / QuitSuperScreen(14). The host inventory
+  // decides whether a super screen exists; a sent request is not success.
+  async setSuperScreen(enter:boolean):Promise<DisplayState|undefined>{
+   if(!this.foreground){this.view.superScreenText='会话不在前台，未发送超级屏请求。';this.show();return undefined;}
+   const run=this.run;
+   this.view.superScreenText=enter?'正在发送进入超级屏请求…':'正在发送退出超级屏请求…';
+   this.show();
+   try{
+    const event:SuperScreenEvent={action:'super_screen',enter:enter,confirmed:true};
+    const result=JSON.parse(await this.send({op:'peer_advanced',event:event})) as SuperScreenReply;
+    if(run!==this.run){return undefined;}
+    if(result.error){this.view.superScreenText=superScreenErrorText(result.error);this.show();return undefined;}
+    this.view.controls=result;
+    this.view.superScreenText=result.sent===false?'超级屏请求未完成发送，请重试。':(enter?'进入请求已发送，等待电脑确认…':'退出请求已发送，等待电脑确认…');
+    this.show();
+    return result;
+   }catch(_){
+    if(run===this.run){this.view.superScreenText='超级屏接口暂不可用，请重试。';this.show();}
+    return undefined;
+   }
   }
   private async call(event:ClipboardEvent,op:string='peer_clipboard'):Promise<string>{if(!this.foreground){throw Error('foreground_required');}return this.send({op:op,event:event});}
  // Called only by the system-authorized PasteButton SUCCESS callback.
@@ -143,7 +166,7 @@ export class AdvancedClient {
  private async autoTick():Promise<void>{if(!this.autoClipboardEnabled||!this.foreground||this.autoBusy){return;}this.autoBusy=true;const run=this.run;try{const status=JSON.parse(await this.call({action:'status'})) as ClipReply;if(run!==this.run||!this.autoClipboardEnabled){return;}this.observeRemoteRevision(status.remoteRevision);if(!status.listening){await this.startAutoListen();}if(status.incomingAvailable){await this.autoApplyRemote();}if(Date.now()-this.autoLastRead>=1500){this.autoLastRead=Date.now();await this.autoPushLocal();}}catch(_){}finally{if(run===this.run){this.autoBusy=false;}}}
  private audioSummary(raw:string):string {const r=JSON.parse(raw) as AudioReply;if(r.error||r.lastError||r.state==='error'){return '本地音频出错'+(r.error?'：'+r.error:r.lastError?'（'+r.lastError+'）':'');}if(r.state==='focus_paused'){return '本地播放已暂停';}if(r.state==='focus_stopped'){return '本地播放已停止';}if(r.enabled===false){return '本地音频未启用';}if(r.muted){return '本地音频已静音';}if(r.state==='starting'){return '正在启动本地播放';}if(r.state==='running'){return (r.decodedPackets||0)>0?'本地播放器运行中':'等待远端声音';}return '等待本地音频状态';}
  configureAudio(enabled:boolean,muted:boolean,volume:number):void{this.view.audioEnabled=enabled;this.view.audioMuted=muted;this.view.volume=volume;try{const config:AudioConfig={enabled:enabled,muted:muted,volume:volume,paused:false,background:!this.foreground};this.view.audioText=this.audioSummary(audioConfigure(JSON.stringify(config)));}catch(_){this.view.audioText='本地音频接口不可用';}this.show();}
- async refresh():Promise<void>{const run=this.run;if(!this.foreground){return;}try{const r=JSON.parse(await this.call({action:'status'},'peer_advanced')) as DisplayState;if(run!==this.run){return;}if(!r.error){this.view.controls=r;if(!this.view.screenBusy){this.view.screenText=displayStatus(r);}}const clip=JSON.parse(await this.call({action:'status'})) as ClipReply;this.observeRemoteRevision(clip.remoteRevision);if(clip.incomingAvailable){this.view.clipText=`已接收远端文本${clip.incomingBytes||0}字节；等待你写入本机剪贴板。`;}}catch(_){}try{this.view.audioText=this.audioSummary(audioStatus());}catch(_){}this.show();}
+ async refresh():Promise<void>{const run=this.run;if(!this.foreground){return;}try{const r=JSON.parse(await this.call({action:'status'},'peer_advanced')) as DisplayState;if(run!==this.run){return;}if(!r.error){this.view.controls=r;if(!this.view.screenBusy){this.view.screenText=displayStatus(r);}this.view.superScreenText=superScreenStatus(r);}const clip=JSON.parse(await this.call({action:'status'})) as ClipReply;this.observeRemoteRevision(clip.remoteRevision);if(clip.incomingAvailable){this.view.clipText=`已接收远端文本${clip.incomingBytes||0}字节；等待你写入本机剪贴板。`;}}catch(_){}try{this.view.audioText=this.audioSummary(audioStatus());}catch(_){}this.show();}
  setForeground(value:boolean):void{this.foreground=value;this.files.setForeground(value);if(!value){this.run++;this.view.screenBusy=false;this.draft=undefined;this.view.clipHasDraft=false;this.stopAutoTimer();this.files.disconnect();try{audioStop();}catch(_){}this.view.audioEnabled=false;this.view.audioText='后台已释放本地音频';this.show();}else if(this.autoClipboardEnabled){this.startAutoTimer();this.startAutoListen();}}
   disconnect():void{this.run++;this.draft=undefined;this.appliedVersion=0;this.lastRemoteText='';this.lastSyncedText='';this.observedLocalText='';this.localClipboardAt=0;this.remoteClipboardAt=0;this.remoteRevision=0;this.autoAppliedAt=0;this.autoLastLocal=undefined;this.autoBusy=false;this.autoReadWarned=false;this.files.disconnect();try{audioStop();}catch(_){}this.view=new AdvancedView();this.show();}
  dispose():void{this.disconnect();this.stopAutoTimer();this.files.dispose();this.notify=undefined;}

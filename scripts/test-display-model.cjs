@@ -9,7 +9,8 @@ const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages
 const code = stripTypeScriptTypes(source.replace(/^import .*\r?\n/gm, '').replace(/^export /gm, '') + `
 ({ screenTypeLabel, dpiScaleText, uniqueResolutions, screenResolutionCount, screenMetaText,
   sortedResolutions, isResolutionSupportedByScreen, evaluateFollowLocalDisplay, resolutionModeOptions,
-  dpiOptions, hasDisplayResolutionOptions, hasDisplayDpiOptions, validateDisplayModeRequest });
+  dpiOptions, hasDisplayResolutionOptions, hasDisplayDpiOptions, validateDisplayModeRequest,
+  superScreenActive, superScreenPending, superScreenErrorText, superScreenStatus });
 `);
 const M = vm.runInNewContext(code, {});
 
@@ -176,4 +177,56 @@ test('validateDisplayModeRequest requires an explicit non-negative integer scree
   assert.equal(M.validateDisplayModeRequest({ screenId: 7, resolutionType: 4, width: 1920, height: 0 }), 'invalid_resolution_height');
   assert.equal(M.validateDisplayModeRequest({ screenId: 7, dpiScale: 0 }), 'invalid_dpi_scale');
   assert.equal(M.validateDisplayModeRequest({ screenId: 7, dpiScale: 20000 }), 'invalid_dpi_scale');
+});
+
+const displayState = overrides => ({
+  screens: [], inventoryReceived: true, inventoryGeneration: 1, displayEpoch: 0,
+  displayPending: false, inputBlocked: false, videoFrameObserved: false, resolutionMatched: false,
+  screenBlocker: '', privacy: { supported: false, blocker: '' }, ...overrides,
+});
+
+test('superScreenActive trusts the reported inventory and clears after a quit reply', () => {
+  assert.equal(M.superScreenActive(undefined), false);
+  assert.equal(M.superScreenActive(displayState({})), false);
+  assert.equal(M.superScreenActive(displayState({ superScreenActive: true })), true);
+  assert.equal(M.superScreenActive(displayState({ superScreenActive: false })), false);
+  assert.equal(M.superScreenActive(displayState({ superScreen: { state: 'ok', enter: true } })), true);
+  assert.equal(M.superScreenActive(displayState({ superScreenActive: false, superScreen: { state: 'ok', enter: true } })), false);
+  assert.equal(M.superScreenActive(displayState({ superScreenActive: true, superScreen: { state: 'ok', enter: false } })), false);
+  assert.equal(M.superScreenActive(displayState({ superScreen: { state: 'ok', enter: false } })), false);
+  assert.equal(M.superScreenActive(displayState({ superScreen: { state: 'error', enter: true } })), false);
+});
+
+test('superScreenPending only matches the protocol pending state', () => {
+  assert.equal(M.superScreenPending(undefined), false);
+  assert.equal(M.superScreenPending(displayState({})), false);
+  assert.equal(M.superScreenPending(displayState({ superScreen: { state: 'pending' } })), true);
+  assert.equal(M.superScreenPending(displayState({ superScreen: { state: 'ok' } })), false);
+});
+
+test('superScreenErrorText covers capacity, protocol and confirmation failures', () => {
+  assert.equal(M.superScreenErrorText('super_screen_pending'), '超级屏正在切换，请稍候。');
+  assert.equal(M.superScreenErrorText('display_change_in_progress'), '正在切换显示器或显示设置，请稍候再操作超级屏。');
+  assert.equal(M.superScreenErrorText('super_screen_already_active'), '超级屏已启用，无需重复进入。');
+  assert.equal(M.superScreenErrorText('super_screen_not_active'), '当前没有已启用的超级屏。');
+  assert.equal(M.superScreenErrorText('explicit_super_screen_confirmation_required'), '请先确认再切换超级屏。');
+  assert.equal(M.superScreenErrorText('text_channel_not_open'), '画面设置通道尚未就绪，请稍后重试。');
+  assert.equal(M.superScreenErrorText('super_screen_capability_required'), '电脑端暂不支持超级屏。');
+  assert.equal(M.superScreenErrorText('super_screen_rejected', 7), '电脑拒绝了超级屏切换（错误码 7）。');
+  assert.equal(M.superScreenErrorText('super_screen_rejected', 0), '电脑拒绝了超级屏切换，请更新后重试。');
+  assert.equal(M.superScreenErrorText('unknown_code'), '超级屏切换未完成：unknown_code');
+  assert.equal(M.superScreenErrorText(null, 5), '电脑拒绝了超级屏切换（错误码 5）。');
+  assert.equal(M.superScreenErrorText(null, null), '');
+});
+
+test('superScreenStatus reflects pending, active, failure and idle states', () => {
+  assert.ok(M.superScreenStatus(displayState({ superScreen: { state: 'pending', enter: true } })).includes('正在进入'));
+  assert.ok(M.superScreenStatus(displayState({ superScreen: { state: 'pending', enter: false } })).includes('正在退出'));
+  assert.equal(M.superScreenStatus(displayState({ superScreen: { state: 'error', error: 'super_screen_pending' } })), '超级屏正在切换，请稍候。');
+  const active = M.superScreenStatus(displayState({ superScreenActive: true,
+    screens: [screen({ id: 7, name: 'Super', screenType: 2 })] }));
+  assert.ok(active.includes('超级屏已启用'));
+  assert.ok(active.includes('Super'));
+  assert.equal(M.superScreenStatus(displayState({ superScreenActive: true })), '超级屏已启用');
+  assert.ok(M.superScreenStatus(displayState({})).includes('当前未启用超级屏'));
 });

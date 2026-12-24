@@ -36,7 +36,7 @@ import { RemoteToolsRail } from './RemoteToolsRail';
 import { adjacentScreen, toolbarScreenLabel } from './RemoteToolbarModel';
 import { remoteLayout } from './RemoteLayoutModel';
 import { PcTitleLayout, pcTitleLayout } from './PcTitleLayout';
-import { ScreenRow, displayStatus, screenMetaText, ScreenSize, DisplayModeOption, DpiOption, resolutionModeOptions, dpiOptions, evaluateFollowLocalDisplay, hasDisplayResolutionOptions, hasDisplayDpiOptions, DisplayModeRequestPayload } from './DisplayModel';
+import { ScreenRow, displayStatus, screenMetaText, ScreenSize, DisplayModeOption, DpiOption, resolutionModeOptions, dpiOptions, evaluateFollowLocalDisplay, hasDisplayResolutionOptions, hasDisplayDpiOptions, DisplayModeRequestPayload, superScreenActive, superScreenPending, superScreenStatus } from './DisplayModel';
 import { WindowSnapshot } from './WindowPolicy';
 import { session, WindowsUnlockReply } from './SessionClient';
 import { MobileInput, RemoteInput } from './MobileInput';
@@ -106,7 +106,7 @@ struct RemoteDesktop {
   @State private requestedLock:boolean=false;
   @State private requestedMute:boolean=false;
 
-
+  
 
   @State private signalText:string='请选择本人 Windows 电脑';  @State private selected:number=0;
   @State private active:boolean=false;
@@ -224,6 +224,8 @@ struct RemoteDesktop {
   @State private monitorRequestError:string='';
   @State private displayModeBusy:boolean=false;
   @State private displayModeStatus:string='';
+  @State private superScreenBusy:boolean=false;
+  @State private superScreenText:string='';
   @State private exitPending:boolean=false;
   @State private exitConfirming:boolean=false;
   @State private preferenceHint:string='操作方式和速度会记在本机，下次连接沿用。';
@@ -1163,6 +1165,7 @@ struct RemoteDesktop {
   private monitorPanelStatus():string {
     const display=this.centerView.display;
     if(this.screenBusy){return '正在发送切屏请求';}
+    if(this.superScreenBusy||superScreenPending(display)){return superScreenStatus(display);}
     if(this.monitorRequestError){return this.monitorRequestError;}
     if(!display?.inventoryReceived||display.displayPending||display.displayError){return this.centerView.displayText;}
     if(display.changeKind==='switch'&&!this.hasFrame){return '正在接收所选显示器画面';}
@@ -1171,10 +1174,10 @@ struct RemoteDesktop {
     return display.switchCommandSupported?'':'当前连接暂不支持切换显示器';
   }
   private monitorSelectionAvailable():boolean {
-    return this.visible&&!this.exitPending&&!this.exitConfirming&&!this.screenBusy&&session.hasEstablishedVideo&&session.controlOpen&&!this.directLockFlow&&!this.lockToken&&!!this.centerView.display?.inventoryReceived&&!!this.centerView.display?.switchCommandSupported&&!this.centerView.display?.displayPending;
+    return this.visible&&!this.exitPending&&!this.exitConfirming&&!this.screenBusy&&!this.superScreenBusy&&session.hasEstablishedVideo&&session.controlOpen&&!this.directLockFlow&&!this.lockToken&&!!this.centerView.display?.inventoryReceived&&!!this.centerView.display?.switchCommandSupported&&!this.centerView.display?.displayPending&&!superScreenPending(this.centerView.display);
   }
   private localViewportSize():ScreenSize {return {width:vp2px(this.viewportW),height:vp2px(this.viewportH)};}
-  private displayModeAvailable():boolean {return this.controlEnabled&&!this.exitPending&&!this.screenBusy&&!this.displayModeBusy&&!!this.centerView.display?.inventoryReceived;}
+  private displayModeAvailable():boolean {return this.controlEnabled&&!this.exitPending&&!this.screenBusy&&!this.displayModeBusy&&!this.superScreenBusy&&!superScreenPending(this.centerView.display)&&!!this.centerView.display?.inventoryReceived;}
   private async applyDisplayMode(request:DisplayModeRequestPayload):Promise<void>{
     if(this.displayModeBusy||!this.displayModeAvailable()){return;}
     this.displayModeBusy=true;
@@ -1218,6 +1221,48 @@ struct RemoteDesktop {
   private chooseDpi(screen:ScreenRow,option:DpiOption):void{
     if(!this.displayModeAvailable()){return;}
     this.applyDisplayMode({screenId:screen.id,dpiScale:option.value});
+  }
+  private superScreenAvailable():boolean {
+    const display=this.centerView.display;
+    return this.controlEnabled&&!this.exitPending&&!this.exitConfirming&&!session.multiMode&&!this.screenBusy&&
+      !this.displayModeBusy&&!this.superScreenBusy&&!!display?.inventoryReceived&&!!display?.switchCommandSupported&&
+      !display?.displayPending&&!superScreenPending(display);
+  }
+  private syncAdvancedDisplay():void {
+    const next=this.advanced.view.controls;
+    if(next&&this.visible){const value=snapshotView(this.centerView);value.display=next;this.centerView=value;}
+  }
+  private async applySuperScreen(enter:boolean):Promise<void>{
+    if(this.superScreenBusy||!this.superScreenAvailable()){return;}
+    const generation=session.generation;
+    this.superScreenBusy=true;
+    this.superScreenText=enter?'正在发送进入超级屏请求…':'正在发送退出超级屏请求…';
+    try{
+      const next=await this.advanced.setSuperScreen(enter);
+      if(!this.visible||session.generation!==generation){return;}
+      if(next){const value=snapshotView(this.centerView);value.display=next;this.centerView=value;}
+      this.superScreenText=this.advanced.view.superScreenText||superScreenStatus(this.centerView.display);
+      if(next&&!next.error){
+        await this.advanced.refresh();this.syncAdvancedDisplay();
+        this.superScreenText=this.advanced.view.superScreenText||this.superScreenText;
+        setTimeout(()=>{if(this.visible&&session.generation===generation){this.advanced.refresh().then(()=>{this.syncAdvancedDisplay();this.superScreenText=this.advanced.view.superScreenText||this.superScreenText;}).catch(()=>{});}},900);
+        setTimeout(()=>{if(this.visible&&session.generation===generation){this.advanced.refresh().then(()=>{this.syncAdvancedDisplay();this.superScreenText=this.advanced.view.superScreenText||this.superScreenText;}).catch(()=>{});}},2600);
+      }
+    }finally{
+      this.superScreenBusy=false;
+    }
+  }
+  private confirmSuperScreen(enter:boolean):void{
+    if(!this.superScreenAvailable()){return;}
+    const key=session.selected;const generation=session.generation;
+    const message=enter?
+      this.desktopName+'\n电脑将新增一块与当前画面尺寸匹配的超级屏并切换远程画面。进入后原有物理屏和分辨率设置保持不变；切换中请勿重复操作。'
+      :this.desktopName+'\n电脑将移除本次会话的超级屏并返回原有显示器。退出后远程画面可能短暂中断；请勿在切换中重复操作。';
+    this.showDialog({title:enter?'进入超级屏？':'退出超级屏？',message:message,
+      primaryButton:{value:'取消',action:()=>{}},
+      secondaryButton:{value:enter?'进入':'退出',action:()=>{
+        if(this.superScreenAvailable()&&session.selected===key&&session.generation===generation){this.applySuperScreen(enter);}
+      }}});
   }
   private stepScreen(step:number):void {    if(this.exitPending||this.exitConfirming||this.screenBusy||!this.monitorSelectionAvailable()){return;}
     const id=adjacentScreen(this.centerView.display,step);
@@ -1770,6 +1815,22 @@ struct RemoteDesktop {
       }
       if(this.displayModeStatus){
         Text(this.displayModeStatus).id('displayModeStatus').fontSize(12).fontColor(UiColor.secondary).width('100%')
+      }
+      if(this.centerView.display?.inventoryReceived){
+        Divider()
+        Row({space:8}){
+          Text('超级屏').fontSize(13).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1)
+          Text(superScreenActive(this.centerView.display)?'已启用':'未启用').fontSize(12)
+            .fontColor(superScreenActive(this.centerView.display)?UiColor.primary:UiColor.secondary)
+        }.width('100%')
+        Text(this.superScreenText||superScreenStatus(this.centerView.display)).id('superScreenStatus')
+          .fontSize(12).fontColor(UiColor.secondary).width('100%')
+        Button(this.superScreenBusy?'正在切换…':(superScreenActive(this.centerView.display)?'退出超级屏':'进入超级屏'),{type:ButtonType.Normal})
+          .id('toggleSuperScreen').width('100%').constraintSize({minHeight:48}).borderRadius(12).fontSize(14)
+          .fontColor(superScreenActive(this.centerView.display)?UiColor.onPrimary:UiColor.text)
+          .backgroundColor(superScreenActive(this.centerView.display)?UiColor.primary:UiColor.neutralSoft)
+          .enabled(this.superScreenAvailable())
+          .onClick(()=>this.confirmSuperScreen(!superScreenActive(this.centerView.display)))
       }
       Text('传输画面尺寸（不更改电脑屏幕分辨率）：在「画质与连接 → 传输画面尺寸」中调节，仅影响视频流编码尺寸，不更改电脑物理分辨率。').fontSize(12).fontColor(UiColor.secondary).width('100%')
       Scroll(){Column({space:8}){
