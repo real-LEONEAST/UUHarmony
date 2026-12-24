@@ -68,6 +68,7 @@ interface TerminalReply {phase?:string;output?:string;sent?:boolean;error?:strin
 @Entry
 @Component
 struct RemoteDesktop {
+  @State private expandedDisplaySettings:number|null=null;
   @State private unlockAvailable:boolean=false;
   @State private unlockEnrolled:boolean=false;
   @State private unlockEnabled:boolean=false;
@@ -1816,14 +1817,14 @@ struct RemoteDesktop {
       if(this.displayModeStatus){
         Text(this.displayModeStatus).id('displayModeStatus').fontSize(12).fontColor(UiColor.secondary).width('100%')
       }
-      if(this.centerView.display?.inventoryReceived){
+      {
         Divider()
         Row({space:8}){
           Text('超级屏').fontSize(13).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1)
           Text(superScreenActive(this.centerView.display)?'已启用':'未启用').fontSize(12)
             .fontColor(superScreenActive(this.centerView.display)?UiColor.primary:UiColor.secondary)
         }.width('100%')
-        Text(this.superScreenText||superScreenStatus(this.centerView.display)).id('superScreenStatus')
+        Text(this.superScreenText||(!this.centerView.display?.inventoryReceived?'电脑未报告可用显示器能力，无法进入超级屏。':superScreenStatus(this.centerView.display))).id('superScreenStatus')
           .fontSize(12).fontColor(UiColor.secondary).width('100%')
         Button(this.superScreenBusy?'正在切换…':(superScreenActive(this.centerView.display)?'退出超级屏':'进入超级屏'),{type:ButtonType.Normal})
           .id('toggleSuperScreen').width('100%').constraintSize({minHeight:48}).borderRadius(12).fontSize(14)
@@ -1858,12 +1859,12 @@ struct RemoteDesktop {
               .accessibilitySelected(this.currentMonitor(screen.id))
               .stateEffect(!this.currentMonitor(screen.id))
               .enabled(this.currentMonitor(screen.id)||this.monitorSelectionAvailable())
-              .onClick(()=>{if(!this.currentMonitor(screen.id)){this.switchScreen(screen.id);}})
+              .onClick(()=>{if(!this.currentMonitor(screen.id)){this.switchScreen(screen.id);}this.expandedDisplaySettings=this.expandedDisplaySettings===screen.id?null:screen.id;})
             if(pcHost.supported&&session.multiMode){
               Button('在独立窗口打开',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).id('detachScreen'+screen.id).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).width('100%').constraintSize({minHeight:48})
                 .enabled(!detached.hasScreen(screen.id)&&!this.screenBusy&&this.controlEnabled).onClick(()=>this.openScreenWindow(screen.id))
             }
-            if(hasDisplayResolutionOptions(screen)||hasDisplayDpiOptions(screen)){
+            if((hasDisplayResolutionOptions(screen)||hasDisplayDpiOptions(screen))&&(this.expandedDisplaySettings===screen.id||this.currentMonitor(screen.id))){
               Divider()
               Text('电脑显示设置（分辨率 / 缩放）').fontSize(13).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%')
               if(hasDisplayResolutionOptions(screen)){
