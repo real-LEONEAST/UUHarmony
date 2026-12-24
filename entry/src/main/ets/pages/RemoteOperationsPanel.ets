@@ -628,8 +628,10 @@ export struct RemoteOperationsPanel {
         Text('进入时先横屏，随后遵守鸿蒙自动旋转开关').fontSize(12).fontColor(UiColor.secondary).width('100%')
       }
       if(this.desktopControls){
-        this.section('多显示器管理')
-        this.action('多显示器','','openMonitors',this.ready,this.onMonitors)
+        // Match the PC control-center terminology.  The display page contains
+        // both physical monitor selection and Super Screen/resolution/DPI.
+        this.section('显示')
+        this.action('显示','显示器、超级屏、分辨率与缩放','openMonitors',this.ready,this.onMonitors)
       }
       this.action(this.viewOnly?'结束本地缩放':'本地缩放','只调整此窗口中的画面','viewportToggle',this.ready&&!this.watch,
         ()=>{if(this.ready&&!this.watch){this.onViewport();}})
