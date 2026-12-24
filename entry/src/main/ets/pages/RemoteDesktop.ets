@@ -106,7 +106,7 @@ struct RemoteDesktop {
   @State private requestedLock:boolean=false;
   @State private requestedMute:boolean=false;
 
-  
+
 
   @State private signalText:string='请选择本人 Windows 电脑';  @State private selected:number=0;
   @State private active:boolean=false;
