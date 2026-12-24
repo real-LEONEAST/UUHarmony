@@ -9,6 +9,15 @@ fn fields(d:&[u8])->Result<Vec<crate::protocol::WireField<'_>>,&'static str>{if 
 fn num(d:&[u8],n:u32)->Option<u64>{fields(d).ok()?.into_iter().find_map(|f|match f.value{WireValue::Varint(v)if f.number==n=>Some(v),_=>None})}
 fn blob(d:&[u8],n:u32)->Option<&[u8]>{fields(d).ok()?.into_iter().find_map(|f|match f.value{WireValue::Bytes(v)if f.number==n=>Some(v),_=>None})}
 fn rect(d:&[u8])->Option<Value>{let lw=num(d,3).or_else(||num(d,5))?;let lh=num(d,4).or_else(||num(d,6))?;let w=num(d,5).filter(|v|*v>0).unwrap_or(lw);let h=num(d,6).filter(|v|*v>0).unwrap_or(lh);if [lw,lh,w,h].iter().any(|v|*v==0||*v>32768){return None}Some(json!({"width":w,"height":h,"logicalWidth":lw,"logicalHeight":lh,"left":num(d,1).unwrap_or(0)as i64,"top":num(d,2).unwrap_or(0)as i64}))}
+// Read-only Screen metadata (Message 7). These helpers never reject a valid packet;
+// unknown or malformed optional fields simply yield null/empty output.
+fn fixed64(d:&[u8],n:u32)->Option<f64>{fields(d).ok()?.into_iter().find_map(|f|match f.value{WireValue::Fixed64(v)if f.number==n=>Some(f64::from_le_bytes(v)),_=>None})}
+fn screen_resolutions(d:&[u8])->Vec<Value>{let mut out=vec![];if let Ok(fs)=fields(d){for f in fs{if let(3,WireValue::Bytes(b))=(f.number,f.value){if out.len()>=256{break}if let Some(r)=rect(b){out.push(r)}}}}out}
+fn parse_screen_type(d:&[u8])->Option<u64>{num(d,5).filter(|v|*v<=2)}
+fn parse_builtin_type(d:&[u8])->Option<u64>{num(d,13).filter(|v|*v<=2)}
+fn screen_dpr(d:&[u8])->Option<f64>{fixed64(d,8).filter(|v|v.is_finite()&&*v>0.0&&*v<=16.0)}
+fn dpi_entry(v:u64)->Option<i64>{let x=v as u32 as i32;(1..=10000).contains(&x).then_some(x as i64)}
+fn parse_dpi_scale(d:&[u8])->Option<Value>{let fs=fields(d).ok()?;let mut current=None;let mut recommended=None;let mut dpis:Vec<i64>=vec![];for f in fs{match(f.number,f.value){(1,WireValue::Varint(v))=>current=dpi_entry(v),(2,WireValue::Varint(v))=>recommended=dpi_entry(v),(3,WireValue::Varint(v))=>{if dpis.len()<64{if let Some(x)=dpi_entry(v){dpis.push(x)}}},(3,WireValue::Bytes(b))=>{let mut off=0;while off<b.len()&&dpis.len()<64{match crate::protocol::varint(b,&mut off){Ok(v)=>{if let Some(x)=dpi_entry(v){dpis.push(x)}},Err(_)=>break}}},_=>{}}}Some(json!({"currentDpi":current,"recommendedDpi":recommended,"dpis":dpis}))}
 struct Change{scale_seq:Option<u64>,registration_seq:Option<u64>,registration_ack:Option<bool>,id:u64,kind:&'static str,generation:u64,capture_generation:u64,sent:bool,reported:bool,frame:bool,matched:bool,target:Option<(u64,u64)>,began:Instant,error:Option<&'static str>}
 struct PrivacyTransition { mode:u64, old:u64, screens:Vec<u64>, began:Instant }
 #[derive(Default)]pub struct AdvancedControls{privacy_transition:Option<PrivacyTransition>,screens:Vec<Value>,current:Option<u64>,capture:Option<u64>,inventory_received:bool,generation:u64,capture_generation:u64,rejected:u64,epoch:u64,sequence:u64,change:Option<Change>,report_error:Option<Value>,capture_config_response:Option<Value>,message_fields:std::collections::BTreeMap<u32,u64>}
@@ -40,7 +49,9 @@ impl AdvancedControls{
  fn parse(&mut self,d:&[u8])->Result<(),&'static str>{for f in fields(d)?{let WireValue::Bytes(p)=f.value else{continue};match f.number{
   7=>{let mut screens=vec![];let mut ids=std::collections::BTreeSet::new();for f in fields(p)?{if let(1,WireValue::Bytes(s))=(f.number,f.value){if screens.len()>=MAX_SCREENS{return Err("screen_inventory_limit")};let id=num(s,1).unwrap_or(0);if id>i32::MAX as u64||!ids.insert(id){return Err("screen_id_invalid_or_duplicate")};let name=blob(s,10).map(std::str::from_utf8).transpose().map_err(|_|"screen_name_utf8")?.unwrap_or("");if name.len()>512||name.chars().any(char::is_control){return Err("screen_name_limit")};
    // init_resolution is the connection snapshot, not the first advertised mode.
-   let initial=self.screens.iter().find(|s|s["id"]==id).and_then(|s|s.get("initial")).filter(|s|s.is_object()).cloned().or_else(||blob(s,6).and_then(rect));let current=blob(s,4).and_then(rect);let geometry=initial.clone().or_else(||current.clone()).ok_or("screen_geometry_missing")?;let track=num(s,12).unwrap_or(0)as i64;if !(-1..MAX_SCREENS as i64).contains(&track){return Err("screen_track_invalid")};screens.push(json!({"id":id,"name":name,"primary":num(s,7).unwrap_or(0)==1,"native":geometry,"initial":initial,"currentResolution":current,"fps":num(s,2),"resolutionType":num(s,11).filter(|v|*v<=4),"profileDimensionsReported":blob(s,4).is_some_and(|r|[3,4,5,6].iter().all(|f|num(r,*f).is_some_and(|v|(1..=32768).contains(&v)))),"videoTrackIndex":track}));}}
+   let initial=self.screens.iter().find(|s|s["id"]==id).and_then(|s|s.get("initial")).filter(|s|s.is_object()).cloned().or_else(||blob(s,6).and_then(rect));let current=blob(s,4).and_then(rect);let geometry=initial.clone().or_else(||current.clone()).ok_or("screen_geometry_missing")?;let track=num(s,12).unwrap_or(0)as i64;if !(-1..MAX_SCREENS as i64).contains(&track){return Err("screen_track_invalid")};
+    let resolutions=screen_resolutions(s);let screen_type=parse_screen_type(s);let dpr=screen_dpr(s);let dpi=blob(s,9).and_then(parse_dpi_scale);let builtin=parse_builtin_type(s);
+    screens.push(json!({"id":id,"name":name,"primary":num(s,7).unwrap_or(0)==1,"native":geometry,"initial":initial,"currentResolution":current,"fps":num(s,2),"resolutionType":num(s,11).filter(|v|*v<=4),"profileDimensionsReported":blob(s,4).is_some_and(|r|[3,4,5,6].iter().all(|f|num(r,*f).is_some_and(|v|(1..=32768).contains(&v)))),"videoTrackIndex":track,"resolutions":resolutions,"screenType":screen_type,"dpr":dpr,"dpiScale":dpi,"builtinScreenType":builtin}));}}
    if screens.is_empty(){return Err("screen_inventory_empty")};let current=num(p,2).unwrap_or(0);if !ids.contains(&current){return Err("screen_current_not_in_inventory")};self.screens=screens;self.current=Some(current);self.inventory_received=true;self.generation+=1;if self.capture.is_some_and(|id|!ids.contains(&id)){self.capture=None;}
   },12=>{fields(p)?;self.report_error=Some(json!({"action":num(p,1),"errorCode":num(p,2).map(|v|v as u32 as i32),"typeValue":num(p,4).map(|v|v as u32 as i32)}));},19=>{fields(p)?;self.capture_config_response=Some(json!({"requestSeq":num(p,1).map(|v|v as i64),"configFlag":num(p,2).map(|v|v as i64),"errorCode":num(p,3).map(|v|v as u32 as i32)}));},8=>{fields(p)?;if num(p,1).unwrap_or(0)==0{let id=num(p,2).unwrap_or(0);if self.screens.iter().any(|s|s["id"]==id){self.capture=Some(id);self.capture_generation+=1;}}},22=>{if let Some(c)=self.change.as_mut(){if c.registration_seq.is_some()&&blob(p,1).and_then(|h|num(h,1))==c.registration_seq{if let Some(r)=blob(p,11){fields(r)?;c.registration_ack=Some(num(r,1).unwrap_or(0)==0);}}}},_=>{}
  }}Ok(())}
@@ -118,5 +129,58 @@ impl AdvancedControls{
  #[test]fn direct_switch_needs_fresh_mapping_and_frame(){let mut a=AdvancedControls::default();inv(&mut a,0,&[(0,1920,1080,0),(7,1600,2560,-1)]);a.prepare_switch(&json!({"id":7,"confirmed":true})).unwrap();a.direct_switch_no_registration();a.mark_sent(true);a.observe_frame(true,true);assert!(a.input_blocked());inv(&mut a,7,&[(0,1920,1080,-1),(7,1600,2560,0)]);assert!(a.input_blocked());a.observe_frame(false,false);assert!(a.input_blocked());a.observe_frame(true,true);assert!(!a.input_blocked());assert!(a.snapshot()["trackRegistrationAck"].is_null());}
  #[test]fn stream_compatible_frame_does_not_claim_exact_size(){let mut a=AdvancedControls::default();inv(&mut a,7,&[(7,1600,2560,0)]);a.begin_stream_scale(7,800,1280);a.mark_sent(true);assert!(a.input_blocked());a.observe_frame(true,false);let status=a.snapshot();assert_eq!(status["streamFrameCompatible"],true);assert_eq!(status["resolutionMatched"],false);assert_eq!(status["displayPending"],false);assert_eq!(status["inputBlocked"],false);}
  #[test]fn display_registration_rejection_and_removed_target_block_input(){let mut a=AdvancedControls::default();inv(&mut a,0,&[(0,2560,1600,0),(7,1600,2560,-1)]);let(seq,_)=a.prepare_switch(&json!({"id":7,"confirmed":true})).unwrap();a.mark_sent(true);let mut h=vec![];crate::wire::int(1,seq+100_000,&mut h);let mut error=vec![];crate::wire::int(1,1,&mut error);let mut rpc=vec![];crate::wire::bytes(1,&h,&mut rpc);crate::wire::bytes(11,&error,&mut rpc);a.observe(&crate::wire::envelope(0,22,&rpc));inv(&mut a,7,&[(0,2560,1600,-1),(7,1600,2560,0)]);a.observe_frame(true,true);assert!(a.input_blocked());assert_eq!(a.snapshot()["displayError"],"video_track_registration_rejected");a.begin_resolution(7,1600,2560);a.mark_sent(true);assert_eq!(a.resolution_target(true).unwrap().0,7);inv(&mut a,0,&[(0,2560,1600,0)]);assert!(a.input_blocked());assert_eq!(a.snapshot()["displayError"],"screen_removed");}
- #[test]fn numeric_reports_are_bounded_and_do_not_record_messages(){let mut a=AdvancedControls::default();let mut report=vec![];crate::wire::int(1,2,&mut report);crate::wire::int(2,(-7i64)as u64,&mut report);crate::wire::int(4,3,&mut report);crate::wire::bytes(3,b"private",&mut report);a.observe(&crate::wire::envelope(0,12,&report));let mut response=vec![];crate::wire::int(1,55,&mut response);crate::wire::int(2,6,&mut response);crate::wire::int(3,(-2i64)as u64,&mut response);a.observe(&crate::wire::envelope(0,19,&response));let status=a.snapshot();assert_eq!(status["reportError"]["errorCode"],-7);assert_eq!(status["captureConfigResponse"]["requestSeq"],55);assert_eq!(status["captureConfigResponse"]["errorCode"],-2);assert!(!status.to_string().contains("private"));}
+  #[test]fn numeric_reports_are_bounded_and_do_not_record_messages(){let mut a=AdvancedControls::default();let mut report=vec![];crate::wire::int(1,2,&mut report);crate::wire::int(2,(-7i64)as u64,&mut report);crate::wire::int(4,3,&mut report);crate::wire::bytes(3,b"private",&mut report);a.observe(&crate::wire::envelope(0,12,&report));let mut response=vec![];crate::wire::int(1,55,&mut response);crate::wire::int(2,6,&mut response);crate::wire::int(3,(-2i64)as u64,&mut response);a.observe(&crate::wire::envelope(0,19,&response));let status=a.snapshot();assert_eq!(status["reportError"]["errorCode"],-7);assert_eq!(status["captureConfigResponse"]["requestSeq"],55);assert_eq!(status["captureConfigResponse"]["errorCode"],-2);assert!(!status.to_string().contains("private"));}
+ #[test]fn screen_readonly_metadata_parses_resolutions_type_dpr_dpi_and_builtin(){
+  use crate::wire::{int,bytes,varint};
+  let mut s=vec![];int(1,7,&mut s);
+  let mut r=vec![];for(f,v)in[(3,1920u64),(4,1080),(5,1920),(6,1080)]{int(f,v,&mut r)}
+  bytes(4,&r,&mut s);bytes(6,&r,&mut s);int(12,0,&mut s);
+  for(w,h)in[(1920u64,1080u64),(1280,720)]{let mut rr=vec![];int(1,0,&mut rr);int(2,0,&mut rr);int(3,w,&mut rr);int(4,h,&mut rr);int(5,w,&mut rr);int(6,h,&mut rr);bytes(3,&rr,&mut s);}
+  int(5,1,&mut s);
+  varint((8u64)<<3|1,&mut s);s.extend_from_slice(&2.0f64.to_le_bytes());
+  let mut ds=vec![];int(1,150,&mut ds);int(2,125,&mut ds);
+  let mut packed=vec![];for v in [100u64,125,150]{varint(v,&mut packed)}bytes(3,&packed,&mut ds);int(3,175,&mut ds);
+  bytes(9,&ds,&mut s);
+  int(13,1,&mut s);
+  let mut p=vec![];bytes(1,&s,&mut p);int(2,7,&mut p);
+  let mut a=AdvancedControls::default();a.observe(&crate::wire::envelope(1,7,&p));
+  let row=&a.snapshot()["screens"][0];
+  assert_eq!(row["resolutions"].as_array().unwrap().len(),2);
+  assert_eq!(row["resolutions"][0]["width"],1920);assert_eq!(row["resolutions"][0]["height"],1080);assert_eq!(row["resolutions"][1]["width"],1280);
+  assert_eq!(row["screenType"],1);assert_eq!(row["dpr"],2.0);
+  assert_eq!(row["dpiScale"]["currentDpi"],150);assert_eq!(row["dpiScale"]["recommendedDpi"],125);
+  let dpis:Vec<i64>=row["dpiScale"]["dpis"].as_array().unwrap().iter().filter_map(Value::as_i64).collect();
+  assert_eq!(dpis,vec![100,125,150,175]);
+  assert_eq!(row["builtinScreenType"],1);assert_eq!(a.snapshot()["rejectedMessages"],0);
+ }
+ #[test]fn screen_readonly_metadata_defaults_and_bounds_without_dropping_packet(){
+  fn meta_screen(ty:Option<u64>,dpr:Option<f64>,ds:Option<&[u8]>,builtin:Option<u64>)->Vec<u8>{
+   use crate::wire::{int,bytes,varint};
+   let mut s=vec![];int(1,7,&mut s);
+   let mut r=vec![];for(f,v)in[(3,1920u64),(4,1080),(5,1920),(6,1080)]{int(f,v,&mut r)}
+   bytes(4,&r,&mut s);bytes(6,&r,&mut s);int(12,0,&mut s);
+   if let Some(t)=ty{int(5,t,&mut s);}
+   if let Some(d)=dpr{varint((8u64)<<3|1,&mut s);s.extend_from_slice(&d.to_le_bytes());}
+   if let Some(b)=ds{bytes(9,b,&mut s);}
+   if let Some(t)=builtin{int(13,t,&mut s);}
+   let mut p=vec![];bytes(1,&s,&mut p);int(2,7,&mut p);p
+  }
+  let mut a=AdvancedControls::default();a.observe(&crate::wire::envelope(1,7,&meta_screen(None,None,None,None)));
+  let row=&a.snapshot()["screens"][0];
+  assert!(row["resolutions"].as_array().unwrap().is_empty());
+  assert!(row["screenType"].is_null());assert!(row["dpr"].is_null());assert!(row["dpiScale"].is_null());assert!(row["builtinScreenType"].is_null());
+  let invalid_dpi:[u8;1]=[0xFF];
+  for d in [0.0f64,-1.0,f64::NAN,f64::INFINITY,99.0]{
+   let mut a=AdvancedControls::default();a.observe(&crate::wire::envelope(1,7,&meta_screen(Some(9),Some(d),Some(invalid_dpi.as_slice()),Some(7))));
+   let row=&a.snapshot()["screens"][0];
+   assert!(row["screenType"].is_null(),"dpr {d}");assert!(row["dpr"].is_null(),"dpr {d}");assert!(row["dpiScale"].is_null(),"dpr {d}");assert!(row["builtinScreenType"].is_null(),"dpr {d}");
+   assert_eq!(a.snapshot()["rejectedMessages"],0);
+  }
+  let empty:[u8;0]=[];
+  let mut a=AdvancedControls::default();a.observe(&crate::wire::envelope(1,7,&meta_screen(Some(2),Some(1.5),Some(empty.as_slice()),Some(0))));
+  let row=&a.snapshot()["screens"][0];
+  assert_eq!(row["screenType"],2);assert_eq!(row["dpr"],1.5);assert_eq!(row["builtinScreenType"],0);
+  assert!(row["dpiScale"].is_object());assert!(row["dpiScale"]["currentDpi"].is_null());assert!(row["dpiScale"]["dpis"].as_array().unwrap().is_empty());
+  assert_eq!(a.snapshot()["rejectedMessages"],0);
+ }
 }
