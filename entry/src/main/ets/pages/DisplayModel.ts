@@ -1,5 +1,10 @@
-export interface ScreenSize {width:number;height:number;logicalWidth?:number;logicalHeight?:number;}
-export interface ScreenRow {id:number;name:string;primary:boolean;native:ScreenSize;initial?:ScreenSize|null;currentResolution?:ScreenSize|null;videoTrackIndex:number;}
+export interface ScreenSize {width:number;height:number;left?:number;top?:number;logicalWidth?:number;logicalHeight?:number;}
+export interface DpiScaleInfo {currentDpi?:number|null;recommendedDpi?:number|null;dpis?:number[];}
+export interface ScreenRow {id:number;name:string;primary:boolean;native:ScreenSize;initial?:ScreenSize|null;currentResolution?:ScreenSize|null;videoTrackIndex:number;resolutions?:ScreenSize[];screenType?:number|null;dpr?:number|null;dpiScale?:DpiScaleInfo|null;builtinScreenType?:number|null;resolutionType?:number|null;}
+export interface DisplayModeOption {key:string;label:string;detail:string;resolutionType:number;width?:number;height?:number;selected:boolean;supported?:boolean;}
+export interface DpiOption {value:number;label:string;recommended:boolean;selected:boolean;}
+export interface FollowLocalEvaluation {supported:boolean;reason?:string;width?:number;height?:number;resolutionType?:number;message?:string;}
+export interface DisplayModeRequestPayload {screenId:number;resolutionType?:number|null;width?:number|null;height?:number|null;dpiScale?:number|null;}
 export interface PrivacyState {supported:boolean;reportedMode?:string;actualState?:string;error?:string;blocker:string;}
 export interface DisplayReportError {action:number|null;errorCode:number|null;typeValue:number|null;}
 export interface CaptureConfigResponse {requestSeq:number|null;configFlag:number|null;errorCode:number|null;}
@@ -60,4 +65,162 @@ export function displayStatus(state:DisplayState|undefined):string {
     return state.videoFrameObserved?'新画面已到达，尺寸尚未达到所选值':'传输尺寸请求已发送，等待新画面';
   }
   return '已收到 '+state.screens.length+' 块显示器，可按名称选择';
+}
+export function screenTypeLabel(screenType?:number|null):string {
+  if(screenType===0){return '物理屏';}
+  if(screenType===1){return '虚拟屏';}
+  if(screenType===2){return '超级屏';}
+  return '';
+}
+export function dpiScaleText(screen:ScreenRow):string {
+  const current=screen?screen.dpiScale?.currentDpi:null;
+  if(typeof current==='number'&&Number.isFinite(current)&&current>0){return Math.round(current)+'%';}
+  const dpr=screen?screen.dpr:null;
+  if(typeof dpr==='number'&&Number.isFinite(dpr)&&dpr>0){return Math.round(dpr*100)+'%';}
+  return '';
+}
+export function uniqueResolutions(screen:ScreenRow):ScreenSize[] {
+  const list:ScreenSize[]|undefined=screen?screen.resolutions:undefined;
+  const out:ScreenSize[]=[];
+  if(!Array.isArray(list)){return out;}
+  const seen:Set<string>=new Set<string>();
+  for(const item of list){
+    if(!item){continue;}
+    const w:number=item.width;
+    const h:number=item.height;
+    if(typeof w!=='number'||typeof h!=='number'){continue;}
+    if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0||Math.floor(w)!==w||Math.floor(h)!==h){continue;}
+    const key:string=w+'x'+h;
+    if(seen.has(key)){continue;}
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+export function screenResolutionCount(screen:ScreenRow):number {
+  return uniqueResolutions(screen).length;
+}
+function positiveInt(value:number|undefined|null):number|null {
+  if(typeof value!=='number'||!Number.isFinite(value)){return null;}
+  if(value<=0||Math.floor(value)!==value){return null;}
+  return value;
+}
+export function sortedResolutions(screen:ScreenRow):ScreenSize[] {
+  const out:ScreenSize[]=uniqueResolutions(screen);
+  out.sort((a:ScreenSize,b:ScreenSize)=>{
+    const areaA:number=a.width*a.height;
+    const areaB:number=b.width*b.height;
+    if(areaA!==areaB){return areaB-areaA;}
+    if(a.width!==b.width){return b.width-a.width;}
+    return b.height-a.height;
+  });
+  return out;
+}
+export function isResolutionSupportedByScreen(screen:ScreenRow,width:number,height:number):boolean {
+  const w=positiveInt(width);
+  const h=positiveInt(height);
+  if(w===null||h===null){return false;}
+  return uniqueResolutions(screen).some((item:ScreenSize)=>item.width===w&&item.height===h);
+}
+export function evaluateFollowLocalDisplay(screen:ScreenRow,localViewport:ScreenSize|null|undefined):FollowLocalEvaluation {
+  const w=localViewport?positiveInt(localViewport.width):null;
+  const h=localViewport?positiveInt(localViewport.height):null;
+  if(w===null||h===null){return {supported:false,reason:'local_size_unknown',message:'尚未获取本机屏幕尺寸，暂无法跟随当前显示屏。'};}
+  if(isResolutionSupportedByScreen(screen,w,h)){return {supported:true,width:w,height:h,resolutionType:2};}
+  return {supported:false,reason:'unsupported_physical_resolution',width:w,height:h,message:`当前物理屏不支持此分辨率（${w}x${h}），建议使用「超级屏」（将在后续阶段接入）。`};
+}
+export function resolutionModeOptions(screen:ScreenRow,localViewport?:ScreenSize|null):DisplayModeOption[] {
+  const out:DisplayModeOption[]=[];
+  const type=screen?screen.resolutionType:null;
+  const current:ScreenSize|null|undefined=screen?screen.currentResolution:null;
+  const localW=localViewport?positiveInt(localViewport.width):null;
+  const localH=localViewport?positiveInt(localViewport.height):null;
+  const localKnown=localW!==null&&localH!==null;
+  let localSupported=false;
+  if(localW!==null&&localH!==null){localSupported=isResolutionSupportedByScreen(screen,localW,localH);}
+  out.push({key:'followLocal',label:'跟随当前显示屏',detail:localKnown?(localSupported?`${localW}x${localH}`:`${localW}x${localH}·可能不支持`):'本机尺寸未知',resolutionType:2,width:localW!==null?localW:undefined,height:localH!==null?localH:undefined,selected:type===2,supported:localSupported});
+  out.push({key:'followRemote',label:'跟随被控端',detail:'由电脑决定',resolutionType:3,selected:type===3});
+  const presets=sortedResolutions(screen);
+  for(const size of presets){
+    const matched=!!current&&current.width===size.width&&current.height===size.height;
+    const selected=matched&&(type===4||type===null||type===undefined);
+    out.push({key:`res${size.width}x${size.height}`,label:`${size.width} × ${size.height}`,detail:selected?'当前':'分辨率',resolutionType:4,width:size.width,height:size.height,selected:selected});
+  }
+  return out;
+}
+export function dpiOptions(screen:ScreenRow):DpiOption[] {
+  const list:number[]|undefined=screen&&screen.dpiScale?screen.dpiScale.dpis:undefined;
+  const current:number|null|undefined=screen&&screen.dpiScale?screen.dpiScale.currentDpi:null;
+  const recommended:number|null|undefined=screen&&screen.dpiScale?screen.dpiScale.recommendedDpi:null;
+  const out:DpiOption[]=[];
+  if(!Array.isArray(list)){return out;}
+  const seen:Set<number>=new Set<number>();
+  const values:number[]=[];
+  for(const item of list){
+    const value=positiveInt(item);
+    if(value===null||value>10000){continue;}
+    if(seen.has(value)){continue;}
+    seen.add(value);
+    values.push(value);
+  }
+  values.sort((a:number,b:number)=>a-b);
+  for(const value of values){
+    const isRecommended=typeof recommended==='number'&&recommended===value;
+    out.push({value:value,label:value+'%'+(isRecommended?'（推荐）':''),recommended:isRecommended,selected:typeof current==='number'&&current===value});
+  }
+  return out;
+}
+export function hasDisplayResolutionOptions(screen:ScreenRow|undefined):boolean {
+  if(!screen){return false;}
+  return uniqueResolutions(screen).length>0;
+}
+export function hasDisplayDpiOptions(screen:ScreenRow|undefined):boolean {
+  if(!screen||!screen.dpiScale){return false;}
+  return dpiOptions(screen).length>0;
+}
+export function validateDisplayModeRequest(req:DisplayModeRequestPayload):string|null {
+  if(!req){return 'invalid_display_mode_request';}
+  const id=req.screenId;
+  if(typeof id!=='number'||!Number.isFinite(id)||Math.floor(id)!==id){return 'invalid_screen_id';}
+  if(id<0||id===-2||id>2147483647){return 'invalid_screen_id';}
+  const type=req.resolutionType;
+  const hasType=type!==undefined&&type!==null;
+  if(hasType){
+    if(typeof type!=='number'||!Number.isFinite(type)||Math.floor(type)!==type){return 'invalid_resolution_type';}
+    if(type!==2&&type!==3&&type!==4){return 'invalid_resolution_type';}
+  }
+  const hasW=req.width!==undefined&&req.width!==null;
+  const hasH=req.height!==undefined&&req.height!==null;
+  const hasDpi=req.dpiScale!==undefined&&req.dpiScale!==null;
+  if(!hasType&&!hasW&&!hasH&&!hasDpi){return 'empty_display_mode_request';}
+  if(hasW||hasH||type===4){
+    const w=hasW?positiveInt(req.width):null;
+    const h=hasH?positiveInt(req.height):null;
+    if(w===null||w>32768){return 'invalid_resolution_width';}
+    if(h===null||h>32768){return 'invalid_resolution_height';}
+  }
+  if(hasDpi){
+    const dpi=positiveInt(req.dpiScale);
+    if(dpi===null||dpi>10000){return 'invalid_dpi_scale';}
+  }
+  return null;
+}
+export function screenMetaText(screen:ScreenRow):string {
+  const parts:string[]=[];
+  const current:ScreenSize|null|undefined=screen?screen.currentResolution:null;
+  const native:ScreenSize|null|undefined=screen?screen.native:null;
+  let w=0;
+  let h=0;
+  if(current&&Number.isFinite(current.width)&&Number.isFinite(current.height)&&current.width>0&&current.height>0){w=current.width;h=current.height;}
+  else if(native&&Number.isFinite(native.width)&&Number.isFinite(native.height)&&native.width>0&&native.height>0){w=native.width;h=native.height;}
+  if(w>0&&h>0){parts.push(`${w} × ${h}`);}
+  if(w>0&&h>0&&h>w){parts.push('竖屏');}
+  const type=screenTypeLabel(screen?screen.screenType:null);
+  if(type){parts.push(type);}
+  if(screen&&screen.primary){parts.push('主屏幕');}
+  const dpi=dpiScaleText(screen);
+  if(dpi){parts.push(dpi);}
+  const count=screen?screenResolutionCount(screen):0;
+  if(count>0){parts.push(count+' 档分辨率');}
+  return parts.join(' · ');
 }

@@ -36,7 +36,7 @@ import { RemoteToolsRail } from './RemoteToolsRail';
 import { adjacentScreen, toolbarScreenLabel } from './RemoteToolbarModel';
 import { remoteLayout } from './RemoteLayoutModel';
 import { PcTitleLayout, pcTitleLayout } from './PcTitleLayout';
-import { ScreenRow, displayStatus } from './DisplayModel';
+import { ScreenRow, displayStatus, screenMetaText, ScreenSize, DisplayModeOption, DpiOption, resolutionModeOptions, dpiOptions, evaluateFollowLocalDisplay, hasDisplayResolutionOptions, hasDisplayDpiOptions, DisplayModeRequestPayload } from './DisplayModel';
 import { WindowSnapshot } from './WindowPolicy';
 import { session, WindowsUnlockReply } from './SessionClient';
 import { MobileInput, RemoteInput } from './MobileInput';
@@ -106,10 +106,9 @@ struct RemoteDesktop {
   @State private requestedLock:boolean=false;
   @State private requestedMute:boolean=false;
 
-  
 
-  @State private signalText:string='请选择本人 Windows 电脑';
-  @State private selected:number=0;
+
+  @State private signalText:string='请选择本人 Windows 电脑';  @State private selected:number=0;
   @State private active:boolean=false;
   @State private controlEnabled:boolean=false;
   @State private frameWidth:number=1280;
@@ -223,6 +222,8 @@ struct RemoteDesktop {
   @State private monitorsOpen:boolean=false;
   @State private screenBusy:boolean=false;
   @State private monitorRequestError:string='';
+  @State private displayModeBusy:boolean=false;
+  @State private displayModeStatus:string='';
   @State private exitPending:boolean=false;
   @State private exitConfirming:boolean=false;
   @State private preferenceHint:string='操作方式和速度会记在本机，下次连接沿用。';
@@ -1172,8 +1173,53 @@ struct RemoteDesktop {
   private monitorSelectionAvailable():boolean {
     return this.visible&&!this.exitPending&&!this.exitConfirming&&!this.screenBusy&&session.hasEstablishedVideo&&session.controlOpen&&!this.directLockFlow&&!this.lockToken&&!!this.centerView.display?.inventoryReceived&&!!this.centerView.display?.switchCommandSupported&&!this.centerView.display?.displayPending;
   }
-  private stepScreen(step:number):void {
-    if(this.exitPending||this.exitConfirming||this.screenBusy||!this.monitorSelectionAvailable()){return;}
+  private localViewportSize():ScreenSize {return {width:vp2px(this.viewportW),height:vp2px(this.viewportH)};}
+  private displayModeAvailable():boolean {return this.controlEnabled&&!this.exitPending&&!this.screenBusy&&!this.displayModeBusy&&!!this.centerView.display?.inventoryReceived;}
+  private async applyDisplayMode(request:DisplayModeRequestPayload):Promise<void>{
+    if(this.displayModeBusy||!this.displayModeAvailable()){return;}
+    this.displayModeBusy=true;
+    try{
+      const ok=await this.advanced.setDisplayMode(request);
+      this.displayModeStatus=this.advanced.view.displayModeText;
+      if(ok){
+        await this.advanced.refresh();
+        const next=this.advanced.view.controls;
+        if(next&&this.visible){const value=snapshotView(this.centerView);value.display=next;this.centerView=value;}
+        setTimeout(()=>{if(this.visible&&this.centerView.display?.inventoryReceived){this.advanced.refresh().then(()=>{const r=this.advanced.view.controls;if(r&&this.visible){const value=snapshotView(this.centerView);value.display=r;this.centerView=value;}}).catch(()=>{});}},900);
+      }
+    }finally{this.displayModeBusy=false;}
+  }
+  private screenTargetSize(screen:ScreenRow):ScreenSize {
+    const current=screen.currentResolution;
+    if(current&&current.width>0&&current.height>0){return {width:Math.round(current.width),height:Math.round(current.height)};}
+    return {width:Math.max(1,Math.round(screen.native.width)),height:Math.max(1,Math.round(screen.native.height))};
+  }
+  private chooseResolutionMode(screen:ScreenRow,option:DisplayModeOption):void{
+    if(!this.displayModeAvailable()){return;}
+    if(option.resolutionType===2){
+      const evaluation=evaluateFollowLocalDisplay(screen,this.localViewportSize());
+      if(!evaluation.supported){
+        this.displayModeStatus=evaluation.message||'当前物理屏不支持此分辨率，建议使用「超级屏」（将在后续阶段接入）。';
+        this.showDialog({title:'当前物理屏不支持该分辨率',message:this.desktopName+'\n'+this.displayModeStatus,primaryButton:{value:'知道了',action:()=>{}}});
+        return;
+      }
+      this.applyDisplayMode({screenId:screen.id,resolutionType:2,width:evaluation.width,height:evaluation.height});
+      return;
+    }
+    if(option.resolutionType===3){
+      const size=this.screenTargetSize(screen);
+      this.applyDisplayMode({screenId:screen.id,resolutionType:3,width:size.width,height:size.height});
+      return;
+    }
+    const width=option.width||0;
+    const height=option.height||0;
+    this.showDialog({title:'切换电脑屏幕分辨率？',message:this.desktopName+'\n将把电脑物理屏幕切换到 '+width+' × '+height+'。这会真实改变电脑屏幕；切回原分辨率后 Windows 缩放（DPI）可能不会自动恢复，请切换后检查缩放或查看最新刷新值。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'确认切换',action:()=>{this.applyDisplayMode({screenId:screen.id,resolutionType:4,width:width,height:height});}}});
+  }
+  private chooseDpi(screen:ScreenRow,option:DpiOption):void{
+    if(!this.displayModeAvailable()){return;}
+    this.applyDisplayMode({screenId:screen.id,dpiScale:option.value});
+  }
+  private stepScreen(step:number):void {    if(this.exitPending||this.exitConfirming||this.screenBusy||!this.monitorSelectionAvailable()){return;}
     const id=adjacentScreen(this.centerView.display,step);
     if(id===undefined){return;}
     this.switchScreen(id);
@@ -1692,12 +1738,40 @@ struct RemoteDesktop {
       onClose:()=>this.toggleTools(false),onDisconnect:()=>this.requestExit()})
   }
   @Builder
+  displayModeButton(option:DisplayModeOption,screen:ScreenRow){
+    Button({type:ButtonType.Normal}){
+      Column({space:2}){
+        Text(option.label).fontSize(12).fontColor(option.selected?UiColor.onPrimary:UiColor.text).width('100%').textAlign(TextAlign.Center).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+        if(option.detail.length>0){
+          Text(option.detail).fontSize(10).fontColor(option.selected?UiColor.onPrimary:UiColor.secondary).width('100%').textAlign(TextAlign.Center).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+        }
+      }.width('100%')
+    }.id('displayMode'+screen.id+option.key).width('31%').height('auto').constraintSize({minHeight:48}).padding(4).borderRadius(10)
+      .backgroundColor(option.selected?UiColor.primary:UiColor.neutralSoft)
+      .accessibilityText(option.label+(option.detail.length>0?'，'+option.detail:''))
+      .accessibilitySelected(option.selected).enabled(this.displayModeAvailable())
+      .onClick(()=>this.chooseResolutionMode(screen,option))
+  }
+  @Builder
+  dpiButton(option:DpiOption,screen:ScreenRow){
+    Button({type:ButtonType.Normal}){
+      Text(option.label).fontSize(12).fontColor(option.selected?UiColor.onPrimary:UiColor.text).width('100%').textAlign(TextAlign.Center).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+    }.id('dpiOption'+screen.id+option.value).width('31%').height('auto').constraintSize({minHeight:44}).padding(4).borderRadius(10)
+      .backgroundColor(option.selected?UiColor.primary:UiColor.neutralSoft)
+      .accessibilityText('缩放 '+option.label).accessibilitySelected(option.selected).enabled(this.displayModeAvailable())
+      .onClick(()=>this.chooseDpi(screen,option))
+  }
+  @Builder
   monitorPanel(){
     Column({space:12}){
       Row(){Text('显示器').fontSize(22).fontWeight(FontWeight.Bold).layoutWeight(1);Button('返回',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).backgroundColor(UiColor.neutralSoft).constraintSize({minHeight:48}).id('closeMonitors').onClick(()=>this.openMonitors(false))}.width('100%')
       if(this.monitorPanelStatus()){
         Text(this.monitorPanelStatus()).id('monitorStatus').fontSize(13).fontColor(UiColor.secondary).width('100%')
       }
+      if(this.displayModeStatus){
+        Text(this.displayModeStatus).id('displayModeStatus').fontSize(12).fontColor(UiColor.secondary).width('100%')
+      }
+      Text('传输画面尺寸（不更改电脑屏幕分辨率）：在「画质与连接 → 传输画面尺寸」中调节，仅影响视频流编码尺寸，不更改电脑物理分辨率。').fontSize(12).fontColor(UiColor.secondary).width('100%')
       Scroll(){Column({space:8}){
         ForEach(this.centerView.display?.screens||[],(screen:ScreenRow,index:number)=>{
           Column({space:4}){
@@ -1706,7 +1780,7 @@ struct RemoteDesktop {
                 Column({space:4}){
                   Text(screen.name||'显示器 '+(index+1)).fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiColor.text)
                     .width('100%').maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
-                  Text(`${screen.native.width} × ${screen.native.height}${screen.native.height>screen.native.width?' · 竖屏':''}${screen.primary?' · 主屏幕':''}`)
+                  Text(screenMetaText(screen))
                     .fontSize(12).fontColor(UiColor.secondary).width('100%')
                 }.layoutWeight(1)
                 Column() {
@@ -1728,8 +1802,28 @@ struct RemoteDesktop {
               Button('在独立窗口打开',{type:ButtonType.Normal}).fontColor(UiColor.text).borderRadius(12).id('detachScreen'+screen.id).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).width('100%').constraintSize({minHeight:48})
                 .enabled(!detached.hasScreen(screen.id)&&!this.screenBusy&&this.controlEnabled).onClick(()=>this.openScreenWindow(screen.id))
             }
+            if(hasDisplayResolutionOptions(screen)||hasDisplayDpiOptions(screen)){
+              Divider()
+              Text('电脑显示设置（分辨率 / 缩放）').fontSize(13).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%')
+              if(hasDisplayResolutionOptions(screen)){
+                Text('切换分辨率会真实改变电脑物理屏幕；切回原分辨率后 Windows 缩放（DPI）可能不会自动恢复。').fontSize(11).fontColor(UiColor.secondary).width('100%')
+                Flex({wrap:FlexWrap.Wrap,justifyContent:FlexAlign.Start}){
+                  ForEach(resolutionModeOptions(screen,this.localViewportSize()),(option:DisplayModeOption)=>{
+                    this.displayModeButton(option,screen)
+                  },(option:DisplayModeOption)=>screen.id+'|'+option.key+'|'+option.resolutionType+'|'+option.selected+'|'+(option.width||0)+'x'+(option.height||0)+'|'+(option.supported?'1':'0')+'|'+((screen.resolutions&&screen.resolutions.length)||0)+'|'+(screen.resolutionType??'')+'|'+(screen.currentResolution?screen.currentResolution.width+'x'+screen.currentResolution.height:''))
+                }.width('100%')
+              }
+              if(hasDisplayDpiOptions(screen)){
+                Text('缩放（DPI，不重启解码器）').fontSize(12).fontColor(UiColor.secondary).width('100%')
+                Flex({wrap:FlexWrap.Wrap,justifyContent:FlexAlign.Start}){
+                  ForEach(dpiOptions(screen),(option:DpiOption)=>{
+                    this.dpiButton(option,screen)
+                  },(option:DpiOption)=>screen.id+'|'+option.value+'|'+option.recommended+'|'+option.selected+'|'+((screen.dpiScale&&screen.dpiScale.dpis)?screen.dpiScale.dpis.length:0)+'|'+(screen.dpiScale?.currentDpi??'')+'|'+(screen.dpiScale?.recommendedDpi??''))
+                }.width('100%')
+              }
+            }
           }.width('100%')
-        },(screen:ScreenRow,index:number)=>screen.id+'|'+(screen.name||index)+'|'+screen.native.width+'x'+screen.native.height+'|'+screen.primary)
+        },(screen:ScreenRow,index:number)=>screen.id+'|'+(screen.name||index)+'|'+screen.native.width+'x'+screen.native.height+'|'+screen.primary+'|'+(screen.screenType??'')+'|'+(screen.currentResolution?screen.currentResolution.width+'x'+screen.currentResolution.height:'')+'|'+(screen.dpiScale?.currentDpi??'')+'|'+(screen.dpr??'')+'|'+((screen.resolutions&&screen.resolutions.length)||0))
         if(pcHost.supported&&session.multiMode){
           Text('可将顶部显示器标签向下拖出，或在这里打开独立窗口。').fontSize(13).fontColor(UiColor.secondary).width('100%')
         }

@@ -591,6 +591,7 @@ async fn setting(p:&mut Peer,e:&Value)->Value{
  if resolution{out["display"]=display_sample(p);}if sent!=total{out["error"]=json!(if saver_failed{"privacy_screensaver_unconfirmed"}else{"control_send_incomplete"})}out
 }
 async fn advanced(p:&mut Peer,e:&Value)->Value{
+ if e["action"]=="set_display_mode"{return set_display_mode(p,e).await;}
  if e["action"]!="switch_screen"{return p.state.advanced.lock().unwrap().command(e)}
  if p.channels[1].ready_state()!=RTCDataChannelState::Open{return error("text_channel_not_open")}
  let _=release_all(p).await;if p.input.held_count()>0||p.touch_active{return error("input_release_incomplete")}
@@ -617,6 +618,18 @@ async fn advanced(p:&mut Peer,e:&Value)->Value{
  let registered=matches!(tokio::time::timeout(Duration::from_secs(2),p.channels[1].send_text_bytes(&bytes::Bytes::from(crate::wire::register_video_track_zero(seq+100_000)))).await,Ok(Ok(_)));
  let sent=stopped&&registered&&matches!(tokio::time::timeout(Duration::from_secs(2),p.channels[1].send_text_bytes(&bytes::Bytes::from(packet))).await,Ok(Ok(_)));
  let mut a=p.state.advanced.lock().unwrap();a.mark_sent(sent);let mut out=a.snapshot();out["seq"]=json!(seq);out["sent"]=json!(sent);out["remoteAck"]=Value::Null;if !sent{out["error"]=json!("display_send_incomplete");}out
+}
+// Display mode (physical resolution / DPI) never restarts the decoder and never forwards screen_id -2.
+async fn set_display_mode(p:&mut Peer,e:&Value)->Value{
+ if p.channels[1].ready_state()!=RTCDataChannelState::Open{return error("text_channel_not_open")}
+ let Some(id)=e["screenId"].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|*v<=i32::MAX as u32) else{return error("invalid_screen_id")};
+ if !p.state.advanced.lock().unwrap().snapshot()["screens"].as_array().is_some_and(|rows|rows.iter().any(|s|s["id"]==id)){return error("screen_not_in_inventory")}
+ let (seq,packet)=match p.state.center.lock().unwrap().set_screen_display_mode(e){Ok(v)=>v,Err(reason)=>return error(reason)};
+ let sent=matches!(tokio::time::timeout(Duration::from_secs(2),p.channels[1].send_text_bytes(&bytes::Bytes::from(packet))).await,Ok(Ok(_)));
+ p.state.center.lock().unwrap().sent(seq,usize::from(sent));
+ let mut out=json!({"seq":seq,"sent":sent,"sentMessages":usize::from(sent),"totalMessages":1,"screenId":id,"remoteAck":Value::Null});
+ if !sent{out["error"]=json!("display_send_incomplete");}
+ out
 }
 async fn query_security(p:&Peer)->bool{
  if p.files_only||p.catalog_only||p.lock_only||!p.state.echo.load(Ordering::Acquire)||p.channels[1].ready_state()!=RTCDataChannelState::Open{return false;}

@@ -15,8 +15,8 @@ pub(crate) const FPS_TIERS: [u64; 4] = [30, 60, 90, 144];
 pub(crate) fn fps_option(fps:u64)->u64 { FPS_TIERS.iter().position(|&rate|rate==fps).map_or(1, |index|index as u64+1) }
 pub(crate) fn tier_at_most(limit:u64)->u64 { FPS_TIERS.iter().rev().copied().find(|&f|f<=limit).unwrap_or(30) }
 #[derive(Clone)]pub struct Setting {pub seq:u64,pub request:Value,pub sent:usize,pub total:usize,pub ack:Option<bool>,pub rpc:bool}
-pub struct Center {codec:u64,cursor_capture:bool,decoder_width:u32,decoder_height:u32,observed_size:Option<(u32,u32)>,decoder_fps:u64,initial_fps:u64,unlock:crate::unlock::UnlockLifecycle,pub next:u64,pub history:VecDeque<Setting>,pub reported:Value,pub sync_count:u64,pub remote_fps:Option<u64>,pub remote_width:Option<u64>,pub remote_height:Option<u64>,pub privacy_support:Option<u64>,pub privacy_current:Option<u64>,privacy_live:bool,pub privacy_owned:bool,pub remote_auto_lock:Option<bool>,pub auto_lock_supported:bool,pub remote_locked:Option<bool>,pub auto_unlock_supported:Option<bool>,metrics_version:u64,media_ended:bool,privacy_reply:Option<u64>,privacy_saver:Option<(u64,Option<bool>)>,privacy_error:Option<&'static str>,privacy_reply_error:Option<i64>,privacy_saver_error:Option<i64>}
-impl Default for Center {fn default()->Self{Self{codec:1,cursor_capture:true,decoder_width:1280,decoder_height:720,observed_size:None,decoder_fps:30,initial_fps:30,unlock:crate::unlock::UnlockLifecycle::default(),next:3_000_000,history:VecDeque::new(),reported:json!({}),sync_count:0,remote_fps:None,remote_width:None,remote_height:None,privacy_support:None,privacy_current:None,privacy_live:false,privacy_owned:false,remote_auto_lock:None,auto_lock_supported:false,remote_locked:None,auto_unlock_supported:None,metrics_version:0,media_ended:false,privacy_reply:None,privacy_saver:None,privacy_error:None,privacy_reply_error:None,privacy_saver_error:None}}}
+pub struct Center {codec:u64,cursor_capture:bool,decoder_width:u32,decoder_height:u32,observed_size:Option<(u32,u32)>,decoder_fps:u64,initial_fps:u64,unlock:crate::unlock::UnlockLifecycle,pub next:u64,pub history:VecDeque<Setting>,pub reported:Value,pub sync_count:u64,pub remote_fps:Option<u64>,pub remote_width:Option<u64>,pub remote_height:Option<u64>,pub privacy_support:Option<u64>,pub privacy_current:Option<u64>,privacy_live:bool,pub privacy_owned:bool,pub remote_auto_lock:Option<bool>,pub auto_lock_supported:bool,pub remote_locked:Option<bool>,pub auto_unlock_supported:Option<bool>,metrics_version:u64,media_ended:bool,privacy_reply:Option<u64>,privacy_saver:Option<(u64,Option<bool>)>,privacy_error:Option<&'static str>,privacy_reply_error:Option<i64>,privacy_saver_error:Option<i64>,display_mode:Option<Value>}
+impl Default for Center {fn default()->Self{Self{codec:1,cursor_capture:true,decoder_width:1280,decoder_height:720,observed_size:None,decoder_fps:30,initial_fps:30,unlock:crate::unlock::UnlockLifecycle::default(),next:3_000_000,history:VecDeque::new(),reported:json!({}),sync_count:0,remote_fps:None,remote_width:None,remote_height:None,privacy_support:None,privacy_current:None,privacy_live:false,privacy_owned:false,remote_auto_lock:None,auto_lock_supported:false,remote_locked:None,auto_unlock_supported:None,metrics_version:0,media_ended:false,privacy_reply:None,privacy_saver:None,privacy_error:None,privacy_reply_error:None,privacy_saver_error:None,display_mode:None}}}
 fn rpc_request(seq:u64,case:u32,payload:&[u8])->Vec<u8>{let mut header=vec![];int(1,seq,&mut header);let mut rpc=vec![];bytes(1,&header,&mut rpc);bytes(case,payload,&mut rpc);crate::wire::envelope(seq,21,&rpc)}
 fn setting_section(data:&[u8])->bool{let Ok(fields)=decode_wire(data)else{return false};fields.iter().any(|f|match(f.number,&f.value){(1,WireValue::Varint(2))=>true,(1,WireValue::Bytes(b))=>{if b.len()>64{return false;}let mut values=vec![];let mut value=0u64;let mut shift=0;for &byte in *b{if shift>=64{return false;}value|=((byte&127)as u64)<<shift;if byte&128==0{values.push(value);value=0;shift=0;}else{shift+=7;}}shift==0&&values.contains(&2)},_=>false})}
 /// Only reuse this exact target's reported current FOLLOW_REMOTE rectangle.
@@ -99,6 +99,34 @@ impl Center {
   self.history.push_back(Setting{seq,request:json!({"kind":"direct_screen_setting","screenId":id,"width":w,"height":h}),sent:0,total:1,ack:None,rpc:true});
   Ok((seq,packet))
  }
+ /// Display-mode change (physical resolution / DPI). Independent of capture_snapshot().
+ /// Requires an explicit screen_id >= 0; never forwards -2 and never restarts the decoder.
+ pub fn set_screen_display_mode(&mut self, req:&Value)->Result<(u64,Vec<u8>),&'static str>{
+  let id=req.get("screenId").and_then(Value::as_u64).filter(|v|*v<=i32::MAX as u64).ok_or("invalid_screen_id")?;
+  let resolution_type=match req.get("resolutionType"){None|Some(Value::Null)=>None,Some(v)=>Some(v.as_u64().filter(|t|matches!(t,2|3|4)).ok_or("invalid_resolution_type")?)};
+  let width=match req.get("width"){None|Some(Value::Null)=>None,Some(v)=>Some(v.as_u64().ok_or("invalid_resolution_width")?)};
+  let height=match req.get("height"){None|Some(Value::Null)=>None,Some(v)=>Some(v.as_u64().ok_or("invalid_resolution_height")?)};
+  let dpi_scale=match req.get("dpiScale"){None|Some(Value::Null)=>None,Some(v)=>Some(v.as_u64().ok_or("invalid_dpi_scale")?)};
+  if resolution_type.is_none()&&width.is_none()&&height.is_none()&&dpi_scale.is_none(){return Err("empty_display_mode_request")}
+  let resolution_change=resolution_type.is_some()||width.is_some()||height.is_some();
+  let (f5,f6,f10)=if resolution_change {
+   let w=width.filter(|v|(1..=32768).contains(v)).ok_or("invalid_resolution_width")?;
+   let h=height.filter(|v|(1..=32768).contains(v)).ok_or("invalid_resolution_height")?;
+   (w,h,resolution_type.unwrap_or(4))
+  } else {(u64::MAX,u64::MAX,1)};
+  let f9=match dpi_scale {Some(d)=>{if !(1..=10000).contains(&d){return Err("invalid_dpi_scale")}d},None=>0};
+  let fps=self.preferred_fps(false);
+  let (quality,bps)=self.stream_quality(false).unwrap_or((5,None));
+  let (sw,sh)=self.observed_size.map(|(w,h)|(u64::from(w),u64::from(h))).unwrap_or((u64::from(self.decoder_width),u64::from(self.decoder_height)));
+  let seq=self.next;self.next+=1;
+  let mut fields=vec![(1,fps_option(fps)),(2,quality),(crate::wire::CURSOR_CAPTURE_FIELD,self.cursor_capture.into()),(4,u64::from(id)),(5,f5),(6,f6),(7,1),(9,f9),(10,f10),(11,0),(12,2),(13,self.codec),(14,sw),(15,sh),(16,0),(17,0),(18,fps)];
+  if let Some(rate)=bps {fields.push((8,rate));}
+  let packet=capture(seq,&fields);
+  if self.history.len()>=32{self.history.pop_front();}
+  self.history.push_back(Setting{seq,request:json!({"kind":"display_mode","screenId":id,"resolutionType":resolution_type,"width":width,"height":height,"dpiScale":dpi_scale}),sent:0,total:1,ack:None,rpc:true});
+  self.display_mode=Some(json!({"seq":seq,"screenId":id,"resolutionType":resolution_type,"width":width,"height":height,"dpiScale":dpi_scale,"ack":Value::Null,"errorCodes":[]}));
+  Ok((seq,packet))
+ }
  pub fn request_ack(&self, seq: u64) -> Option<bool> {
   self.history.iter().find(|s| s.seq == seq).and_then(|s| s.ack)
  }
@@ -178,7 +206,8 @@ impl Center {
   if let Some(setting)=body(data,13).and_then(|s|body(s,4)).filter(|_|!self.privacy_live){if let Some(current)=number(setting,7).filter(|v|[1,2,3].contains(v)){self.privacy_current=Some(current);if current==1{self.privacy_owned=false;}}}
   if let Some(rpc)=body(data,22){if let Some(seq)=body(rpc,1).and_then(|h|number(h,1)){if let Some(reply)=body(rpc,3){if let Some(s)=self.history.iter_mut().find(|s|s.seq==seq&&s.request["kind"]=="privacy"){if decode_wire(reply).is_ok()&&number(reply,2)==s.request["value"].as_u64(){if let Some(current)=number(reply,3).filter(|v|[1,2,3].contains(v)){self.privacy_reply=Some(current);let code=number(reply,1).unwrap_or(0) as i64;self.privacy_reply_error=Some(code);s.ack=Some(code==0);if code!=0{self.privacy_error=Some("privacy_remote_rejected");}else{self.privacy_error=None;self.privacy_current=Some(current);self.privacy_live=true;if current==1{self.privacy_owned=false;}}}}}}}}
 
-  if let Some(rpc)=body(data,22){if let Some(seq)=body(rpc,1).and_then(|h|number(h,1)){if let Some(s)=self.history.iter_mut().find(|s|s.seq==seq&&s.rpc&&s.request["kind"]!="privacy"){if let Some(reply)=body(rpc,2){if let Ok(fields)=decode_wire(reply){let mut ok=true;let mut valid=true;for f in fields{if let(1,WireValue::Bytes(e))=(f.number,f.value){if decode_wire(e).is_err(){valid=false;}if number(e,1).unwrap_or(0)!=0{ok=false;}}}if valid{s.ack=Some(ok);}}}}}}
+  if let Some(rpc)=body(data,22){if let Some(seq)=body(rpc,1).and_then(|h|number(h,1)){let mut display_update=None;if let Some(s)=self.history.iter_mut().find(|s|s.seq==seq&&s.rpc&&s.request["kind"]!="privacy"){if let Some(reply)=body(rpc,2){if let Ok(fields)=decode_wire(reply){let mut ok=true;let mut valid=true;let mut codes:Vec<i64>=vec![];for f in fields{if let(1,WireValue::Bytes(e))=(f.number,f.value){if decode_wire(e).is_err(){valid=false;}let code=number(e,1).unwrap_or(0) as u32 as i32;if code!=0{ok=false;}codes.push(i64::from(code));}}if valid{s.ack=Some(ok);if s.request["kind"]=="display_mode"{display_update=Some((ok,codes));}}}}}
+   if let Some((ok,codes))=display_update{if let Some(dm)=self.display_mode.as_mut(){dm["ack"]=json!(ok);dm["errorCodes"]=json!(codes);}}}}
   if let Some(sync)=body(data,25){
    let mut report=json!({});
    if let Some(raw)=number(sync,1){
@@ -190,7 +219,11 @@ impl Center {
     else if raw==45{report["fpsLiteral"]=json!(raw);}
    }
    for (field,key)in [(2,"quality"),(4,"customBps"),(5,"width"),(6,"height")] {if let Some(n)=number(sync,field){report[key]=json!(n)}}
-   self.reported=report;self.sync_count+=1;
+   // Read-only CaptureSettingSync display fields. Never feeds capture_snapshot.
+   for (field,key)in [(7,"resolutionType"),(8,"dpiScale"),(9,"pixelWidth"),(10,"pixelHeight"),(11,"screenOrientation")]{if let Some(n)=number(sync,field){report[key]=json!(n as u32 as i32)}}
+   self.reported=report.clone();self.sync_count+=1;
+   // Mirror the latest CaptureSettingSync display confirmation for the display-mode panel.
+   if let Some(dm)=self.display_mode.as_mut(){let mut sync=json!({});let mut any=false;for key in ["resolutionType","dpiScale","pixelWidth","pixelHeight","screenOrientation","width","height"]{if let Some(v)=report.get(key){sync[key]=v.clone();any=true;}}dm["syncConfirmed"]=if any{sync}else{Value::Null};}
   }
   if let Some(caps)=body(data,18){if let Ok(fields)=decode_wire(caps){
    // Select the best row in THIS report, not the largest value ever seen in the session.
@@ -202,7 +235,7 @@ impl Center {
    if let Some((fps,w,h))=best {self.remote_fps=Some(fps);self.remote_width=w;self.remote_height=h;}
   }}
  }
- pub fn snapshot(&self)->Value{json!({"autoUnlockAvailable":false,"autoUnlockAttempted":self.unlock.attempted(),"autoUnlockSubmittedCount":self.unlock.submitted_count(),"autoUnlockBlockReason":self.unlock.reason(),"autoUnlockStateReason":self.unlock.state_reason(),"autoUnlockSessionStopReason":self.unlock.stop_reason(),"remoteAutoLock":self.remote_auto_lock,"autoLockSupported":self.auto_lock_supported,"remoteLocked":self.remote_locked,"autoUnlockSupported":self.auto_unlock_supported,"privacyReply":self.privacy_reply,"privacyReplyError":self.privacy_reply_error,"privacySaverError":self.privacy_saver_error,"privacyError":self.privacy_error,"privacySupport":self.privacy_support,"privacyCurrent":self.privacy_current,"privacyOwned":self.privacy_owned,"settings":self.history.iter().map(|s|json!({"seq":s.seq,"request":s.request,"sentMessages":s.sent,"totalMessages":s.total,"sent":s.sent==s.total,"remoteAck":s.ack,"ackSupported":s.rpc})).collect::<Vec<_>>(),"reported":self.reported,"syncCount":self.sync_count,"remoteMaxFps":self.remote_fps,"remoteCapWidth":self.remote_width,"remoteCapHeight":self.remote_height,"initialFps":self.initial_fps,"localSessionFpsLimit":self.decoder_fps})}
+ pub fn snapshot(&self)->Value{json!({"autoUnlockAvailable":false,"autoUnlockAttempted":self.unlock.attempted(),"autoUnlockSubmittedCount":self.unlock.submitted_count(),"autoUnlockBlockReason":self.unlock.reason(),"autoUnlockStateReason":self.unlock.state_reason(),"autoUnlockSessionStopReason":self.unlock.stop_reason(),"remoteAutoLock":self.remote_auto_lock,"autoLockSupported":self.auto_lock_supported,"remoteLocked":self.remote_locked,"autoUnlockSupported":self.auto_unlock_supported,"privacyReply":self.privacy_reply,"privacyReplyError":self.privacy_reply_error,"privacySaverError":self.privacy_saver_error,"privacyError":self.privacy_error,"privacySupport":self.privacy_support,"privacyCurrent":self.privacy_current,"privacyOwned":self.privacy_owned,"settings":self.history.iter().map(|s|json!({"seq":s.seq,"request":s.request,"sentMessages":s.sent,"totalMessages":s.total,"sent":s.sent==s.total,"remoteAck":s.ack,"ackSupported":s.rpc})).collect::<Vec<_>>(),"reported":self.reported,"syncCount":self.sync_count,"remoteMaxFps":self.remote_fps,"remoteCapWidth":self.remote_width,"remoteCapHeight":self.remote_height,"initialFps":self.initial_fps,"localSessionFpsLimit":self.decoder_fps,"displayModeStatus":self.display_mode})}
 }
 #[cfg(test)]
 mod portrait_stream_tests {
@@ -277,9 +310,36 @@ mod portrait_stream_tests {
     assert_eq!((number(setting,1),number(setting,18)),(Some(3),Some(90)));
    }
   }
- }
- #[test]
- fn direct_switch_requires_known_preferences_and_preserves_physical_mode(){
+  }
+  #[test]
+  fn capture_sync_records_readonly_display_fields_without_touching_known_ones(){
+   let mut c=Center::default();let mut sync=vec![];
+   int(1,2,&mut sync);int(2,3,&mut sync);int(5,1920,&mut sync);int(6,1080,&mut sync);
+   int(7,3,&mut sync);int(8,150,&mut sync);int(9,1920,&mut sync);int(10,1080,&mut sync);int(11,1,&mut sync);
+   c.observe(&crate::wire::envelope(0,25,&sync));
+   assert_eq!(c.reported["fps"],60);assert_eq!(c.reported["quality"],3);
+   assert_eq!(c.reported["width"],1920);assert_eq!(c.reported["height"],1080);
+   assert_eq!(c.reported["resolutionType"],3);assert_eq!(c.reported["dpiScale"],150);
+   assert_eq!(c.reported["pixelWidth"],1920);assert_eq!(c.reported["pixelHeight"],1080);
+   assert_eq!(c.reported["screenOrientation"],1);
+   // int32 stored as u32-to-i32 for negative wire values
+   let mut neg=vec![];int(7,(-1i64)as u64,&mut neg);c.observe(&crate::wire::envelope(0,25,&neg));
+   assert_eq!(c.reported["resolutionType"],-1);
+   // a legacy sync without the new fields leaves them absent
+   let mut legacy=vec![];int(1,1,&mut legacy);int(2,2,&mut legacy);
+   c.observe(&crate::wire::envelope(0,25,&legacy));
+   for key in ["resolutionType","dpiScale","pixelWidth","pixelHeight","screenOrientation"]{assert!(c.reported.get(key).is_none(),"{key}");}
+   assert_eq!(c.reported["fps"],30);assert_eq!(c.reported["quality"],2);
+  }
+  #[test]
+  fn capture_snapshot_keeps_readonly_physical_mode_fields(){
+   let c=Center::default();
+   let packet=c.capture_snapshot(1,30,(3,None),1280,720);
+   let setting=body(body(&packet,21).unwrap(),2).unwrap();
+   for (f,v) in [(5,u64::MAX),(6,u64::MAX),(9,0),(14,1280),(15,720)]{assert_eq!(number(setting,f),Some(v));}
+  }
+  #[test]
+  fn direct_switch_requires_known_preferences_and_preserves_physical_mode(){
   let mut c=Center::default();c.set_codec(2);c.set_decoder_size(1280,1280);
   assert_eq!(c.direct_screen_setting(7).err(),Some("direct_switch_fps_unknown"));
   c.reported=json!({"fps":30});assert_eq!(c.direct_screen_setting(7).err(),Some("direct_switch_quality_unknown"));
@@ -538,6 +598,58 @@ pub fn input_allowed(watch:bool,event:&crate::input::InputEvent)->bool{!watch||m
  #[test]fn rtp_wrap_duplicate_reorder_and_gap(){let mut t=Traffic::default();for s in [65534,0,65535,0,2]{t.packet(1,s,100)}assert_eq!(t.loss()["lostEstimate"],1);t.packet(1,1,100);assert_eq!(t.loss()["lostEstimate"],0);assert_eq!(t.bytes,600);assert_eq!(t.loss()["receivedUnique"],5);for i in 3..200{t.packet(1,i,100)}assert_eq!(t.loss()["lossPercent"],0.0);}
 }
 
+#[cfg(test)]mod display_mode_tests{
+ use super::*;
+ fn request(v:Value)->Result<Vec<u8>,&'static str>{let mut c=Center::default();c.set_decoder_size(1920,1080);c.set_decoder_fps(60);c.reported=json!({"fps":60,"quality":3});c.set_screen_display_mode(&v).map(|(_,p)|p)}
+ fn setting(packet:&[u8])->Vec<u8>{body(body(packet,21).unwrap(),2).unwrap().to_vec()}
+ fn response(seq:u64,codes:&[i64])->Vec<u8>{let mut h=vec![];int(1,seq,&mut h);let mut resp=vec![];for &code in codes{let mut e=vec![];int(1,code as u64,&mut e);bytes(1,&e,&mut resp);}let mut rpc=vec![];bytes(1,&h,&mut rpc);bytes(2,&resp,&mut rpc);crate::wire::envelope(0,22,&rpc)}
+ #[test]fn encodes_follow_local_remote_resolution_and_dpi_only(){
+  let p=request(json!({"screenId":7,"resolutionType":2,"width":1600,"height":900})).unwrap();
+  let s=setting(&p);
+  for(f,v)in[(4,7),(5,1600),(6,900),(9,0),(10,2),(1,2),(2,3),(18,60),(14,1920),(15,1080)]{assert_eq!(number(&s,f),Some(v));}
+  let p=request(json!({"screenId":7,"resolutionType":3,"width":1600,"height":900})).unwrap();
+  assert_eq!(number(&setting(&p),10),Some(3));
+  let p=request(json!({"screenId":7,"resolutionType":4,"width":1600,"height":900})).unwrap();
+  assert_eq!(number(&setting(&p),10),Some(4));
+  // width/height without an explicit type defaults to RESOLUTION(4)
+  let p=request(json!({"screenId":7,"width":1920,"height":1080})).unwrap();
+  assert_eq!(number(&setting(&p),10),Some(4));
+  // DPI-only keeps the physical resolution untouched and mode DEFAULT
+  let p=request(json!({"screenId":7,"dpiScale":150})).unwrap();
+  let s=setting(&p);
+  for(f,v)in[(5,u64::MAX),(6,u64::MAX),(9,150),(10,1)]{assert_eq!(number(&s,f),Some(v));}
+ }
+ #[test]fn history_records_display_mode_and_never_uses_minus_two(){
+  let mut c=Center::default();let(seq,p)=c.set_screen_display_mode(&json!({"screenId":7,"resolutionType":4,"width":1600,"height":900})).unwrap();
+  assert_eq!(number(&setting(&p),4),Some(7));
+  let row=c.history.back().unwrap();
+  assert_eq!(row.request["kind"],"display_mode");assert!(row.rpc);assert_eq!(row.request["screenId"],7);assert_eq!(row.request["width"],1600);assert_eq!(row.seq,seq);
+ }
+ #[test]fn rejects_invalid_display_mode_requests(){
+  for bad in [json!({"width":1600,"height":900}),json!({"screenId":-2,"width":1600,"height":900}),json!({"screenId":-1}),json!({"screenId":2147483648u64,"dpiScale":150}),json!({"screenId":7}),json!({"screenId":7,"resolutionType":5,"width":1600,"height":900}),json!({"screenId":7,"width":0,"height":900}),json!({"screenId":7,"width":1600,"height":40000}),json!({"screenId":7,"dpiScale":0}),json!({"screenId":7,"dpiScale":10001}),json!({"screenId":7,"resolutionType":4})]{
+   let mut c=Center::default();assert!(c.set_screen_display_mode(&bad).is_err(),"{bad}");assert!(c.history.is_empty());
+  }
+ }
+ #[test]fn response_error_codes_and_ack_are_preserved(){
+  let mut c=Center::default();let(seq,_)=c.set_screen_display_mode(&json!({"screenId":7,"resolutionType":4,"width":1600,"height":900})).unwrap();c.sent(seq,1);
+  c.observe(&response(seq,&[5]));
+  let status=&c.snapshot()["displayModeStatus"];
+  assert_eq!(status["ack"],false);assert_eq!(status["errorCodes"],json!([5]));assert_eq!(c.request_ack(seq),Some(false));
+  let mut c=Center::default();let(seq2,_)=c.set_screen_display_mode(&json!({"screenId":7,"dpiScale":150})).unwrap();c.sent(seq2,1);
+  c.observe(&response(seq2,&[]));
+  assert_eq!(c.snapshot()["displayModeStatus"]["ack"],true);assert_eq!(c.request_ack(seq2),Some(true));
+ }
+ #[test]fn sync_confirms_display_fields_without_feeding_capture_snapshot(){
+  let mut c=Center::default();c.set_screen_display_mode(&json!({"screenId":7,"dpiScale":150})).unwrap();
+  let mut sync=vec![];int(7,3,&mut sync);int(8,150,&mut sync);int(9,1920,&mut sync);int(10,1080,&mut sync);int(11,1,&mut sync);
+  c.observe(&crate::wire::envelope(0,25,&sync));
+  let conf=&c.snapshot()["displayModeStatus"]["syncConfirmed"];
+  assert_eq!(conf["resolutionType"],3);assert_eq!(conf["dpiScale"],150);assert_eq!(conf["pixelWidth"],1920);assert_eq!(conf["pixelHeight"],1080);assert_eq!(conf["screenOrientation"],1);
+  let packet=c.capture_snapshot(1,30,(3,None),1280,720);
+  let s=body(body(&packet,21).unwrap(),2).unwrap();
+  for(f,v)in[(4,(-2i64)as u64),(5,u64::MAX),(6,u64::MAX),(9,0),(10,1),(14,1280),(15,720)]{assert_eq!(number(s,f),Some(v));}
+ }
+}
 #[cfg(test)]mod system_action_tests {
  use super::*;
  #[test]fn restricted_actions_require_confirmation_and_never_fabricate_ack(){
