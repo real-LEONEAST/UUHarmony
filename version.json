@@ -1,7 +1,7 @@
 {
-  "versionCode": 1002005,
-  "versionName": "1.2.5",
-  "notes": "1. 新增控制端远程光标形态同步（PC 原生 HiDPI 自定义光标与热点缩放，手机触控板/虚拟鼠标远程光标）；2. 修复弱网退格/Delete/Tab 误删与卡键；3. 完善官方按键方案、侧键/手柄/宏/编辑器与登录恢复；4. 支持并发远控、控制权接管与被控端断开；5. 修复菜单点击穿透/拦截，优化断开反馈与视图模式保留，PC 保活通知延后到后台。",
-  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.2.5/UUHarmony-v1.2.5.hap",
+  "versionCode": 1002006,
+  "versionName": "1.2.6",
+  "notes": "1. 新增超级屏切换状态机、DPI 记忆与控制中心显示控制入口；2. 三级显示抽屉收敛为单入口，补充物理屏幕信息与分辨率/DPI 选项；3. PC 全屏单标题栏与悬浮球直开菜单优化；4. 手机端远程光标按视频比例缩放，PC 光标按远端 DPI 归一化并支持方向键长按；5. 码率/画质记忆、ConnectOptions 动态声明 H.265/FPS、4:4:4 拒绝自动回退。",
+  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.2.6/UUHarmony-v1.2.6.hap",
   "store": "https://www.sydxky.cn/detail.php?id=1341"
 }
