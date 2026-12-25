@@ -419,12 +419,32 @@ test('toolbar defaults to always visible, remembers the selected delay and ignor
   const api=load(storage);
   const prefs=new api.RemotePreferences({});
   assert.equal(prefs.loadRailDelay(),0);
-  for(const seconds of [5,10,30,0]){
+  for(const seconds of [5,2,1,0]){
     assert.equal(await prefs.saveRailDelay(seconds),true);
     assert.equal(new api.RemotePreferences({}).loadRailDelay(),seconds);
   }
+  // Legacy 10/15/30s presets converge to the new 5s maximum.
+  for(const legacy of [10,15,30]){
+    storage.putSync('railDelaySeconds',legacy);
+    assert.equal(prefs.loadRailDelay(),5);
+  }
   storage.putSync('railDelaySeconds',-1);
   assert.equal(prefs.loadRailDelay(),0);
+});
+
+test('super screen DPI memory validates the 100..500 range and defaults to none', async () => {
+  const storage=createStore();
+  const api=load(storage);
+  const prefs=new api.RemotePreferences({});
+  assert.equal(prefs.loadSuperScreenDpi(),0);
+  for(const dpi of [100,150,200,500]){
+    assert.equal(await prefs.saveSuperScreenDpi(dpi),true);
+    assert.equal(new api.RemotePreferences({}).loadSuperScreenDpi(),dpi);
+  }
+  assert.equal(await prefs.saveSuperScreenDpi(99),false);
+  assert.equal(await prefs.saveSuperScreenDpi(501),false);
+  storage.putSync('superScreenDpi',80);
+  assert.equal(prefs.loadSuperScreenDpi(),0);
 });
 
 test('keyboard layout defaults and saved choices are independent for portrait, landscape and PC',async()=>{

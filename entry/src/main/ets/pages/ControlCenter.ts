@@ -6,7 +6,7 @@ interface DecoderCaps {available?:boolean;hardware?:boolean;supports720p?:boolea
 export interface DecoderSample {nowMs:number;lastFrameMs:number;decoded:number;rendered:number;received?:number;running:boolean;width?:number;height?:number;renderedEpoch?:number;videoEpoch?:number;renderSlot?:number;generation?:number;codec?:number;queueMs?:number;rtpQueueMs?:number;decoderMs?:number;arrivalToRenderMs?:number;discarded?:number;}
 interface SettingRecord {seq:number;request:SettingRequest;sentMessages:number;totalMessages:number;sent:boolean;remoteAck:boolean|null;ackSupported:boolean;}
 interface RemoteReport {fps?:number;fpsLiteral?:number;quality?:number;width?:number;height?:number;customBps?:number;}
-interface CenterReport {remoteAutoLock?:boolean|null;autoLockSupported?:boolean;remoteLocked?:boolean|null;autoUnlockSupported?:boolean|null;privacyError?:string|null;privacyReplyError?:number|null;privacySaverError?:number|null;privacySupport?:number;privacyCurrent?:number;privacyOwned?:boolean;settings:SettingRecord[];reported:RemoteReport;syncCount:number;remoteMaxFps:number|null;remoteCapWidth:number|null;remoteCapHeight:number|null;initialFps?:number;localSessionFpsLimit:number;}
+interface CenterReport {remoteAutoLock?:boolean|null;autoLockSupported?:boolean;remoteLocked?:boolean|null;autoUnlockSupported?:boolean|null;privacyError?:string|null;privacyReplyError?:number|null;privacySaverError?:number|null;privacySupport?:number;privacyCurrent?:number;privacyOwned?:boolean;settings:SettingRecord[];reported:RemoteReport;syncCount:number;remoteMaxFps:number|null;remoteCapWidth:number|null;remoteCapHeight:number|null;initialFps?:number;localSessionFpsLimit:number;lastCaptureSent?:Object|null;}
 interface LossSample {expected:number;receivedUnique:number;lostEstimate:number;lossPercent:number|null;method:string;}
 export interface ConnectionInfo {method?:string|null;protocol?:string|null;}
 interface LinkSample {bytesIn?:number|null;bytesOut?:number|null;nack?:number|null;pli?:number|null;}
@@ -30,7 +30,7 @@ export class ControlView {
   sessionReset:number=0;
   connectionMethod:string='未知';
   transportProtocol:string='未知';
-  display:DisplayState|undefined=undefined;displayText:string='等待电脑报告显示器信息';
+  display:DisplayState|undefined=undefined;displayText:string='等待电脑报告显示器信息';settingsCount:number=0;
   rows:ControlRow[]=[new ControlRow('quality','画质'),new ControlRow('fps','帧率'),new ControlRow('resolution','分辨率'),new ControlRow('auto_lock','断开后锁屏'),new ControlRow('host_mute','被控端静音'),new ControlRow('privacy','防窥')];
   watch:boolean=false;watchStatus:string='本地操作模式';network:string='实际网络数据：等待会话';capability:string='正在查询本地能力';maxFps:number=30;supports720p:boolean=false;supports1080p:boolean=false;lastInputSent:number=0;
 }
@@ -101,7 +101,7 @@ export class ControlCenter {
       fps=(v.rendered-prior.rendered)*1000/dt;decode=(v.decoded-prior.decoded)*1000/dt;
       if(v.received!==undefined&&prior.received!==undefined&&v.received>=prior.received){receivedFps=(v.received-prior.received)*1000/dt;}
     }
-    this.last=p;this.lastVideo=v;this.view.lastInputSent=p.inputSent;
+    this.last=p;this.lastVideo=v;this.view.lastInputSent=p.inputSent;this.view.settingsCount=p.center.settings.length;
     if(!keepDisplay){this.view.display=p.display;this.view.displayText=displayStatus(p.display);}
     const frame=v.rendered>0;
     const size=frame&&(v.width||0)>0&&(v.height||0)>0?`${v.width} × ${v.height}`:'未知';
@@ -116,9 +116,10 @@ export class ControlCenter {
     this.view.network=[
       `往返时延 ${metric(p.rttMs,' ms',1)} · RTP 丢包估算 ${metric(p.loss.lossPercent,'%',2)}`,
       `传输接收 ${metric(receive,' Mbps',2)} · 发送 ${metric(send,' Mbps',2)}`,
-      `视频载荷 ${metric(payload,' Mbps',2)} · RTP 包 ${p.videoPackets}`,
+      `实时码率 ${metric(payload,' Mbps',2)} · RTP 包 ${p.videoPackets}`,
       `视频重传请求 ${metric(p.link?.nack)} · 关键帧请求 ${metric(p.link?.pli)}`,
       `${codec} · ${size} · 实收 ${metric(receivedFps,' 帧/秒',1)} · 解码 ${metric(decode,' 帧/秒',1)} · 送显 ${metric(fps,' 帧/秒',1)}`,
+      `目标码率 ${c.reported.quality===6&&c.reported.customBps ? '自定义 '+(c.reported.customBps/1000000)+' Mbps' : c.reported.quality===undefined ? '自动' : '档位 '+c.reported.quality}`,
       this.view.fpsStatus,
       `本机 RTP 排队 ${metric(frame?v.rtpQueueMs:undefined,' ms')} · 解码排队 ${metric(frame?v.queueMs:undefined,' ms')}`,
       `解码 ${metric(frame?v.decoderMs:undefined,' ms')} · 帧到达后送显 ${metric(frame?v.arrivalToRenderMs:undefined,' ms')} · 解码队列丢弃 ${metric(frame?v.discarded:undefined)}`,
@@ -136,7 +137,7 @@ export class ControlCenter {
 export const center:ControlCenter=new ControlCenter();
 // Create a fresh ArkUI-observable snapshot; shared model objects are never bound directly.
 export function snapshotView(value:ControlView):ControlView {
-  const out=new ControlView();out.privacyError=value.privacyError;out.privacyErrorCode=value.privacyErrorCode;out.autoLockKnown=value.autoLockKnown;out.remoteAutoLock=value.remoteAutoLock;out.autoLockSupported=value.autoLockSupported;out.remoteLockKnown=value.remoteLockKnown;out.remoteLocked=value.remoteLocked;out.unlockCapabilityKnown=value.unlockCapabilityKnown;out.autoUnlockSupported=value.autoUnlockSupported;out.actualVideo=value.actualVideo;out.fpsStatus=value.fpsStatus;out.privacySupport=value.privacySupport;out.privacyCurrent=value.privacyCurrent;out.privacyOwned=value.privacyOwned;out.sessionReset=value.sessionReset;out.watch=value.watch;out.watchStatus=value.watchStatus;out.network=value.network;out.capability=value.capability;out.maxFps=value.maxFps;out.supports720p=value.supports720p;out.supports1080p=value.supports1080p;out.lastInputSent=value.lastInputSent;
+  const out=new ControlView();out.privacyError=value.privacyError;out.privacyErrorCode=value.privacyErrorCode;out.autoLockKnown=value.autoLockKnown;out.remoteAutoLock=value.remoteAutoLock;out.autoLockSupported=value.autoLockSupported;out.remoteLockKnown=value.remoteLockKnown;out.remoteLocked=value.remoteLocked;out.unlockCapabilityKnown=value.unlockCapabilityKnown;out.autoUnlockSupported=value.autoUnlockSupported;out.actualVideo=value.actualVideo;out.fpsStatus=value.fpsStatus;out.privacySupport=value.privacySupport;out.privacyCurrent=value.privacyCurrent;out.privacyOwned=value.privacyOwned;out.sessionReset=value.sessionReset;out.watch=value.watch;out.watchStatus=value.watchStatus;out.network=value.network;out.capability=value.capability;out.maxFps=value.maxFps;out.supports720p=value.supports720p;out.supports1080p=value.supports1080p;out.lastInputSent=value.lastInputSent;out.settingsCount=value.settingsCount;
   out.display=value.display;out.displayText=value.displayText;
   out.connectionMethod=value.connectionMethod;out.transportProtocol=value.transportProtocol;
   out.rows=[];for(const row of value.rows){const r=new ControlRow(row.kind,row.label);r.local=row.local;r.send=row.send;r.ack=row.ack;r.reported=row.reported;r.seq=row.seq;out.rows.push(r);}return out;

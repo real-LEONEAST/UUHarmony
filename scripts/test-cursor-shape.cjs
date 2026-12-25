@@ -165,6 +165,30 @@ test('scales PC custom cursor size and hotspot for HiDPI displays within 256px c
   assert.equal(capped.focusY, 64);
 });
 
+test('normalizes PC cursors by the remote screen DPI so high-DPI captures keep local size', () => {
+  // Windows sends a 48px/64px PNG at 150%/200%; 100/currentDpi brings it back to
+  // the same ~61px target as a 100% 32px PNG on a 1.9x local display.
+  const at150 = model.pcCustomCursorSize(48, 48, 12, 13, 1.9, 150);
+  assert.equal(at150.width, 61);
+  assert.equal(at150.height, 61);
+  assert.equal(at150.focusX, 15);
+  assert.equal(at150.focusY, 17);
+  const at200 = model.pcCustomCursorSize(64, 64, 16, 16, 1.9, 200);
+  assert.equal(at200.width, 61);
+  assert.equal(at200.focusX, 15);
+  assert.equal(at200.focusY, 15);
+  const at125 = model.pcCustomCursorSize(40, 40, 10, 10, 1.9, 125);
+  assert.equal(at125.width, 61);
+  assert.equal(at125.focusX, 15);
+
+  // 100%, missing and out-of-range DPI keep the legacy local-density behaviour.
+  const legacy = model.pcCustomCursorSize(48, 48, 12, 13, 1.9);
+  assert.deepEqual(model.pcCustomCursorSize(48, 48, 12, 13, 1.9, 100), legacy);
+  assert.deepEqual(model.pcCustomCursorSize(48, 48, 12, 13, 1.9, 40), legacy);
+  assert.deepEqual(model.pcCustomCursorSize(48, 48, 12, 13, 1.9, 600), legacy);
+  assert.equal(legacy.width, 91);
+});
+
 test('gates PC native cursor application strictly', () => {
   assert.equal(model.shouldApplyPcCursor(true, true, true, false, false, false, false, false, false, true, true), true);
   assert.equal(model.shouldApplyPcCursor(false, true, true, false, false, false, false, false, false, true, true), false);

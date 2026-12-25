@@ -145,6 +145,18 @@ function positiveInt(value:number|undefined|null):number|null {
   if(value<=0||Math.floor(value)!==value){return null;}
   return value;
 }
+function isVirtualScreen(screen:ScreenRow|undefined|null):boolean {
+  return !!screen&&(screen.screenType===2||screen.screenType===1);
+}
+function virtualViewportSize(viewport:ScreenSize|null|undefined):ScreenSize|null {
+  if(!viewport){return null;}
+  if(typeof viewport.width!=='number'||typeof viewport.height!=='number'){return null;}
+  if(!Number.isFinite(viewport.width)||!Number.isFinite(viewport.height)){return null;}
+  const width=Math.round(viewport.width);
+  const height=Math.round(viewport.height);
+  if(width<1||height<1||width>32768||height>32768){return null;}
+  return {width:width,height:height};
+}
 export function sortedResolutions(screen:ScreenRow):ScreenSize[] {
   const out:ScreenSize[]=uniqueResolutions(screen);
   out.sort((a:ScreenSize,b:ScreenSize)=>{
@@ -163,6 +175,11 @@ export function isResolutionSupportedByScreen(screen:ScreenRow,width:number,heig
   return uniqueResolutions(screen).some((item:ScreenSize)=>item.width===w&&item.height===h);
 }
 export function evaluateFollowLocalDisplay(screen:ScreenRow,localViewport:ScreenSize|null|undefined):FollowLocalEvaluation {
+  if(isVirtualScreen(screen)){
+    const virtual=virtualViewportSize(localViewport);
+    if(!virtual){return {supported:false,reason:'local_size_unknown',message:'尚未获取本机屏幕尺寸，暂无法跟随当前显示屏。'};}
+    return {supported:true,width:virtual.width,height:virtual.height,resolutionType:2,message:''};
+  }
   const w=localViewport?positiveInt(localViewport.width):null;
   const h=localViewport?positiveInt(localViewport.height):null;
   if(w===null||h===null){return {supported:false,reason:'local_size_unknown',message:'尚未获取本机屏幕尺寸，暂无法跟随当前显示屏。'};}
@@ -173,12 +190,14 @@ export function resolutionModeOptions(screen:ScreenRow,localViewport?:ScreenSize
   const out:DisplayModeOption[]=[];
   const type=screen?screen.resolutionType:null;
   const current:ScreenSize|null|undefined=screen?screen.currentResolution:null;
-  const localW=localViewport?positiveInt(localViewport.width):null;
-  const localH=localViewport?positiveInt(localViewport.height):null;
+  const virtualScreen=isVirtualScreen(screen);
+  const virtual=virtualScreen?virtualViewportSize(localViewport):null;
+  const localW=virtualScreen?(virtual?virtual.width:null):(localViewport?positiveInt(localViewport.width):null);
+  const localH=virtualScreen?(virtual?virtual.height:null):(localViewport?positiveInt(localViewport.height):null);
   const localKnown=localW!==null&&localH!==null;
   let localSupported=false;
-  if(localW!==null&&localH!==null){localSupported=isResolutionSupportedByScreen(screen,localW,localH);}
-  out.push({key:'followLocal',label:'跟随当前显示屏',detail:localKnown?(localSupported?`${localW}x${localH}`:`${localW}x${localH}·可能不支持`):'本机尺寸未知',resolutionType:2,width:localW!==null?localW:undefined,height:localH!==null?localH:undefined,selected:type===2,supported:localSupported});
+  if(localW!==null&&localH!==null){localSupported=virtualScreen||isResolutionSupportedByScreen(screen,localW,localH);}
+  out.push({key:'followLocal',label:'跟随当前显示屏',detail:localKnown?(virtualScreen||localSupported?`${localW}x${localH}`:`${localW}x${localH}·可能不支持`):'本机尺寸未知',resolutionType:2,width:localW!==null?localW:undefined,height:localH!==null?localH:undefined,selected:type===2,supported:localSupported});
   out.push({key:'followRemote',label:'跟随被控端',detail:'由电脑决定',resolutionType:3,selected:type===3});
   const presets=sortedResolutions(screen);
   for(const size of presets){

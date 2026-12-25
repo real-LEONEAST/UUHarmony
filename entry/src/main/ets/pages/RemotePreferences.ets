@@ -175,7 +175,12 @@ export class RemotePreferences {
   loadRailDelay():number {
     try{
       const value=this.getStore().getSync('railDelaySeconds',0);
-      return value===5||value===10||value===30?value:0;
+      if(value===0){return 0;}
+      if(value===1||value===2||value===5){return value;}
+      // Legacy presets were 5/10/30s; converge anything above the current
+      // maximum (5s) so saved 10/15/30 values clamp to the largest new preset.
+      if(typeof value==='number'&&Number.isFinite(value)&&value>5){return 5;}
+      return 0;
     }catch(_){return 0;}
   }
   saveRailDelay(seconds:number):Promise<boolean> {
@@ -189,6 +194,40 @@ export class RemotePreferences {
     });
     this.tail=next;
     return next;
+  }
+  /** Last DPI selected for the super screen (% 100..500); 0 means no saved value. */
+  loadSuperScreenDpi():number {
+    try{
+      const value=this.getStore().getSync('superScreenDpi',0);
+      return typeof value==='number'&&Number.isFinite(value)&&value>=100&&value<=500?Math.round(value):0;
+    }catch(_){return 0;}
+  }
+  saveSuperScreenDpi(dpi:number):Promise<boolean> {
+    const next=this.tail.then(async()=>{
+      if(!(typeof dpi==='number'&&Number.isFinite(dpi)&&dpi>=100&&dpi<=500)){return false;}
+      try{
+        const store=this.getStore();
+        store.putSync('superScreenDpi',Math.round(dpi));
+        await store.flush();
+        return true;
+      }catch(_){return false;}
+    });
+    this.tail=next;
+    return next;
+  }
+  loadVideoQuality():number[] {
+    try { const store=this.getStore(); const q=store.getSync('videoQuality',0); const b=store.getSync('videoCustomBps',0); if(q===6&&typeof b==='number'&&b>=1000000&&b<=500000000){return [6,Math.round(b/1000000)];} if(q===2||q===3||q===4||q===5){return [q,q===2?2:q===3?8:q===4?20:0];} } catch (_) {} return [5,0];
+  }
+  saveVideoQuality(quality:number, bitrateMbps:number):Promise<boolean> {
+    const next=this.tail.then(async()=>{try { const store=this.getStore(); store.putSync('videoQuality',quality); if(quality===6){store.putSync('videoCustomBps',Math.round(bitrateMbps*1000000));} else {store.deleteSync('videoCustomBps');} await store.flush(); return true; } catch (_) { return false; }}); this.tail=next; return next;
+  }
+  loadChroma():number {
+    try { const value=this.getStore().getSync('videoChroma',1); return value===3?3:1; } catch (_) { return 1; }
+  }
+  saveChroma(value:number):Promise<boolean> {
+    const next=value===3?3:1;
+    const job=this.tail.then(async()=>{try{const store=this.getStore();store.putSync('videoChroma',next);await store.flush();return true;}catch(_){return false;}});
+    this.tail=job;return job;
   }
   loadExternalKeyboard(defaultValue:boolean):boolean {
     try {const value=this.getStore().getSync('externalKeyboard',defaultValue);return typeof value==='boolean'?value:defaultValue;} catch (_) {return defaultValue;}

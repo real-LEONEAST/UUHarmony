@@ -7,7 +7,7 @@ import { DisplayState, displayStatus, displayErrorText, DisplayModeRequestPayloa
 export interface ClipboardEvent {action:string;text?:string;version?:number;persistent?:boolean;force?:boolean;richOffer?:boolean;}
 interface DisplayModeEvent {action:string;screenId:number;resolutionType?:number;width?:number;height?:number;dpiScale?:number;}
 interface DisplayModeReply {seq?:number;sent?:boolean;sentMessages?:number;totalMessages?:number;screenId?:number;remoteAck?:boolean|null;error?:string;errorCodes?:number[];}
-interface SuperScreenEvent {action:string;enter:boolean;confirmed:boolean;}
+interface SuperScreenEvent {action:string;enter:boolean;confirmed:boolean;dpiScale?:number;}
 interface SuperScreenReply extends DisplayState {sent?:boolean;seq?:number;}
 export function normalizeClipboardText(text:string):string {return text.replace(/\r\n/g,'\n');}
 export interface ClipboardPushResult {ok:boolean;message:string;}
@@ -86,13 +86,14 @@ export class AdvancedClient {
   }
   // Official EnterSuperScreen(26) / QuitSuperScreen(14). The host inventory
   // decides whether a super screen exists; a sent request is not success.
-  async setSuperScreen(enter:boolean):Promise<DisplayState|undefined>{
+  async setSuperScreen(enter:boolean, dpiScale?:number):Promise<DisplayState|undefined>{
    if(!this.foreground){this.view.superScreenText='会话不在前台，未发送超级屏请求。';this.show();return undefined;}
    const run=this.run;
    this.view.superScreenText=enter?'正在发送进入超级屏请求…':'正在发送退出超级屏请求…';
    this.show();
    try{
     const event:SuperScreenEvent={action:'super_screen',enter:enter,confirmed:true};
+    if(enter&&typeof dpiScale==='number'&&Number.isFinite(dpiScale)&&dpiScale>=1&&dpiScale<=10000){event.dpiScale=dpiScale;}
     const result=JSON.parse(await this.send({op:'peer_advanced',event:event})) as SuperScreenReply;
     if(run!==this.run){return undefined;}
     if(result.error){this.view.superScreenText=superScreenErrorText(result.error);this.show();return undefined;}

@@ -7,7 +7,7 @@ import { RemoteLayout, remoteLayout } from './RemoteLayoutModel';
 // One Stage window; page orientation changes never own or recreate the WebRTC session.
 export interface WindowInsets {left:number;right:number;top:number;bottom:number;}
 export interface WindowSnapshot {
-  width:number;height:number;insets:WindowInsets;keyboardHeight:number;layout:RemoteLayout;
+  width:number;height:number;insets:WindowInsets;keyboardHeight:number;layout:RemoteLayout;fullscreen:boolean;
 }
 export class WindowPolicy {
   private publishGlobal:boolean=false;
@@ -22,6 +22,10 @@ export class WindowPolicy {
   private titleEpoch:number=0;
   private titleRetryTimer:number=-1;
   private titleRetryEpoch:number=0;
+  // SceneBoard can re-show the system decor after the fullscreen exit animation,
+  // so the merged caption is re-asserted and re-measured a couple of times.
+  private titleReassertTimers:number[]=[];
+  private titleRectFailures:number=0;
   private titleListener:((value:window.TitleButtonRect)=>void)|undefined=undefined;
   private titleObserver:((active:boolean,right:number)=>void)|undefined=undefined;
   private screenOwners:Map<number,boolean>=new Map();
@@ -66,7 +70,7 @@ export class WindowPolicy {
       // Ordinary resize and a phone rotating retain the same short edge and do not enqueue it.
       if(before!==this.orientation()){this.queuePolicy();}
     };
-    this.statusChanged=(value:window.WindowStatusType)=>{if(run!==this.generation){return;}const changed=this.status!==value;this.status=value;this.publishSnapshot();if(changed){this.queuePolicy();}};
+    this.statusChanged=(value:window.WindowStatusType)=>{if(run!==this.generation){return;}const changed=this.status!==value;this.status=value;if(changed&&this.titleActive){if(value!==window.WindowStatusType.MAXIMIZE&&value!==window.WindowStatusType.FULL_SCREEN){try{this.main?.setWindowDecorVisible(false);}catch(_){}this.scheduleTitleReassert();}}this.publishSnapshot();if(changed){this.queuePolicy();}};
     this.densityChanged=(value:number)=>{if(run!==this.generation){return;}const before=this.orientation();if(value>0){this.fallbackDensity=value;}this.publishSnapshot();if(before!==this.orientation()){this.queuePolicy();}};
     this.keyboardChanged=(value:number)=>{if(run!==this.generation){return;}this.keyboardPixels=Math.max(0,value);this.publishSnapshot();};
     try{this.main?.on('avoidAreaChange',this.avoidChanged);}catch(_){}
@@ -143,7 +147,8 @@ export class WindowPolicy {
     let keyboard=this.vp(this.keyboardPixels);
     try{const area=this.main?.getWindowAvoidArea(window.AvoidAreaType.TYPE_KEYBOARD);if(area){keyboard=Math.max(keyboard,this.vp(area.bottomRect.height));}}catch(_){}
     return {width:width,height:height,insets:insets,keyboardHeight:keyboard,
-      layout:remoteLayout(Math.max(0,width-insets.left-insets.right),Math.max(0,height-insets.top-insets.bottom))};
+      layout:remoteLayout(Math.max(0,width-insets.left-insets.right),Math.max(0,height-insets.top-insets.bottom)),
+      fullscreen:this.status===window.WindowStatusType.MAXIMIZE||this.status===window.WindowStatusType.FULL_SCREEN};
   }
   observe(listener:(value:WindowSnapshot)=>void):()=>void {
     const id=++this.observerSerial;this.observers.set(id,listener);
@@ -192,8 +197,36 @@ export class WindowPolicy {
     if(!this.titleActive){return;}
     // TitleButtonRect is already in vp and measured from the window's upper right.
     const width=this.vp(this.pixelWidth);
-    if(!Number.isFinite(rect.width)||!Number.isFinite(rect.right)||!Number.isFinite(rect.top)||!Number.isFinite(rect.height)||rect.width<=0||rect.height<=0||rect.right<0||rect.top<0||rect.top+rect.height>48||(width>0&&rect.width+rect.right>width)){hilog.warn(0x0303,'UUTitle','rect global=%{public}d width=%{public}d right=%{public}d top=%{public}d height=%{public}d windowWidth=%{public}d',this.publishGlobal?1:0,rect.width||0,rect.right||0,rect.top||0,rect.height||0,width||0);this.endRemoteTitle();return;}
+    if(!Number.isFinite(rect.width)||!Number.isFinite(rect.right)||!Number.isFinite(rect.top)||!Number.isFinite(rect.height)||rect.width<=0||rect.height<=0||rect.right<0||rect.top<0||rect.top+rect.height>48||(width>0&&rect.width+rect.right>width)){
+      // The rect is briefly invalid while the window animates out of fullscreen;
+      // retry before giving up so titleActive is not reset mid-transition.
+      this.titleRectFailures++;
+      if(this.titleRectFailures<=3){this.scheduleTitleReassert();return;}
+      hilog.warn(0x0303,'UUTitle','rect global=%{public}d width=%{public}d right=%{public}d top=%{public}d height=%{public}d windowWidth=%{public}d',this.publishGlobal?1:0,rect.width||0,rect.right||0,rect.top||0,rect.height||0,width||0);this.endRemoteTitle();return;
+    }
+    this.titleRectFailures=0;
     this.titleRight=Math.ceil(rect.width+rect.right+8);this.titleObserver?.(true,this.titleRight);
+  }
+  private clearTitleReassert():void {
+    for(const timer of this.titleReassertTimers){if(timer>=0){clearTimeout(timer);}}
+    this.titleReassertTimers=[];
+  }
+  private reassertTitleDecor():void {
+    if(!this.titleActive||!this.main){return;}
+    try{this.main.setWindowDecorVisible(false);}catch(_){}
+    try{this.updateTitleRect(this.main.getTitleButtonRect());}catch(_){}
+  }
+  private scheduleTitleReassert():void {
+    const current=this.main;
+    if(!this.titleActive||!current){return;}
+    this.clearTitleReassert();
+    for(const delay of [150,400]){
+      const timer=setTimeout(()=>{
+        if(this.main!==current||!this.titleActive){return;}
+        this.reassertTitleDecor();
+      },delay);
+      this.titleReassertTimers.push(timer);
+    }
   }
   beginScopedRemoteTitle(observer:(active:boolean,right:number)=>void):void {
     this.cancelTitleRetry();const run=++this.titleRetryEpoch;let attempts=0;
@@ -211,11 +244,12 @@ export class WindowPolicy {
     let substage=0;try{
       this.titleActive=true;substage=1;current.setWindowDecorHeight(48);substage=2;current.setWindowTitleMoveEnabled(false);substage=3;current.setDecorButtonStyle({colorMode:this.captionMode()});substage=4;current.setWindowDecorVisible(false);
       const epoch=++this.titleEpoch;this.titleListener=(rect:window.TitleButtonRect)=>{if(this.main===current&&this.titleEpoch===epoch){this.updateTitleRect(rect);}};
-      substage=5;current.on('windowTitleButtonRectChange',this.titleListener);substage=6;this.updateTitleRect(current.getTitleButtonRect());hilog.info(0x0303,'UUTitle','stage=%{public}d global=%{public}d code=0 inset=%{public}d',this.titleActive?3:2,this.publishGlobal?1:0,this.titleRight);
+      substage=5;current.on('windowTitleButtonRectChange',this.titleListener);substage=6;this.updateTitleRect(current.getTitleButtonRect());this.scheduleTitleReassert();hilog.info(0x0303,'UUTitle','stage=%{public}d global=%{public}d code=0 inset=%{public}d',this.titleActive?3:2,this.publishGlobal?1:0,this.titleRight);
     }catch(error){hilog.warn(0x0303,'UUTitle','stage=2 global=%{public}d code=%{public}d substage=%{public}d inset=0',this.publishGlobal?1:0,(error as BusinessError).code||0,substage);this.titleActive=true;this.endRemoteTitle();observer(false,0);}
   }
   endRemoteTitle():void {
     this.titleEpoch++;
+    this.clearTitleReassert();this.titleRectFailures=0;
     const current=this.main;const observer=this.titleObserver;this.titleObserver=undefined;
     const wasActive=this.titleActive;this.titleActive=false;
     if(this.titleListener){try{current?.off('windowTitleButtonRectChange',this.titleListener);}catch(_){}this.titleListener=undefined;}
@@ -224,7 +258,7 @@ export class WindowPolicy {
     this.titleRight=0;observer?.(false,0);
   }
   moveRemoteWindow():void {if(!this.titleActive||!this.main){return;}try{this.main.startMoving().catch(()=>{});}catch(_){}}
-  toggleRemoteWindowSize():void {if(!this.titleActive||!this.main){return;}try{const current=this.main;const status=current.getWindowStatus();(status===window.WindowStatusType.MAXIMIZE||status===window.WindowStatusType.FULL_SCREEN?current.recover():current.maximize(window.MaximizePresentation.EXIT_IMMERSIVE)).catch(()=>{});}catch(_){}}
+  toggleRemoteWindowSize():void {if(!this.main){return;}try{const current=this.main;const status=current.getWindowStatus();const action=status===window.WindowStatusType.MAXIMIZE||status===window.WindowStatusType.FULL_SCREEN?current.recover():current.maximize(window.MaximizePresentation.ENTER_IMMERSIVE);action.then(()=>{if(this.main===current&&this.titleActive){this.scheduleTitleReassert();}}).catch(()=>{});}catch(_){}}
   acquireVideoScreen():number{const id=++this.screenOwnerSerial;this.screenOwners.set(id,false);return id;}
   setVideoScreen(owner:number,active:boolean):void{if(!this.screenOwners.has(owner)||this.screenOwners.get(owner)===active){return;}this.screenOwners.set(owner,active);this.queueScreenPolicy();}
   releaseVideoScreen(owner:number):void{if(this.screenOwners.delete(owner)){this.queueScreenPolicy();}}

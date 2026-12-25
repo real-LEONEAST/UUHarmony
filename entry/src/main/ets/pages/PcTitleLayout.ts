@@ -6,7 +6,7 @@ export function pcTitleLayout(windowWidth:number,buttonInset:number):PcTitleLayo
   result.dragWidth=usable>=700?64:usable>=480?40:24;
   // Controls, icon/name and all inter-item spacing; usable already excludes
   // padding. Everything left over goes to the multi-monitor tabs.
-  const fixed=result.compact?76:176+(result.showName?124:0);
+  const fixed=result.compact?112:232+(result.showName?124:0);
   result.tabsWidth=Math.max(0,usable-fixed-result.dragWidth);
   return result;
 }

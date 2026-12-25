@@ -30,6 +30,9 @@ export function harmonyKeyToVk(code:number):number|undefined {
 // Windows VK classification for atomic edit keys and held modifiers.
 export function isModifierVk(vk:number):boolean {return vk===91||vk===92||(vk>=160&&vk<=165);}
 export function isAtomicEditKey(vk:number):boolean {return vk===8||vk===9||vk===46;}
+// Direction keys must replay a press while the desktop OS sends key-repeat
+// Down events. The first press remains held until the matching Up event.
+export function isRepeatableNavigationKey(vk:number):boolean {return vk===37||vk===38||vk===39||vk===40;}
 
 export type HardwareMouseKind='move'|'down'|'up';
 export type HardwarePointerSource='mouse'|'touch';
@@ -63,7 +66,7 @@ export class HardwareInput {
       // Native already suppresses duplicate presses. Consume OS auto-repeat
       // locally rather than generating artificial key-up transitions.
       if(held!==undefined){
-        if(!this.atomicKeys.has(code)){return true;}
+        if(!this.atomicKeys.has(code)&&!isRepeatableNavigationKey(vk)){return true;}
         if(this.hasPressedModifier()||this.congested()){return true;}
         if(Date.now()-this.lastAtomicRepeatAt<140){return true;}
         if(!this.sink([{action:'kbd_press',key:vk},{action:'kbd_release',key:vk}])){return false;}

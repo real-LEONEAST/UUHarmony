@@ -70,7 +70,11 @@ impl SignalCore {
      if rate>0 {shape.decoders.push(crate::wire::Decoder{fps:rate,codec:codec as u32,width:x,height:y,chroma:1});}
     }
    }
-   shape.codecs=vec![crate::wire::Codec{video_codec:codec as u32,chroma_sampling:1,codec_impl:if codec==1{Some(34)}else{None},bit_depth:8,width:w as u32,height:h as u32}];}else if self.multi_video{return self.fail("primary_decoder_not_ready")}
+   shape.codecs=vec![crate::wire::Codec{video_codec:codec as u32,chroma_sampling:1,codec_impl:if codec==1{Some(34)}else{None},bit_depth:8,width:w as u32,height:h as u32}];
+   if !self.multi_video {
+    let(decoders,codecs)=crate::wire::capability_rows(codec as u32,w as u32,h as u32,fps.max(1));
+    shape.decoders=decoders;shape.codecs=codecs;
+   }}else if self.multi_video{return self.fail("primary_decoder_not_ready")}
   if self.capture_type == crate::port_mapping::CAPTURE_TYPE {
    shape.decoders.clear();
    shape.display_modes.clear();

@@ -54,7 +54,8 @@ struct Capability {
     OH_AVCapability *cap = nullptr;
     bool hardware = false, sizeSupported = false, rgba = false;
     int pixelCode = -1;
-    std::string name, json;
+    int maxWidth = 0, maxHeight = 0;
+    std::string name, json, pixelText;
 };
 Capability QueryCapability(OH_AVCodecCategory category, int codec = 1)
 {
@@ -72,6 +73,9 @@ Capability QueryCapability(OH_AVCodecCategory category, int codec = 1)
     const int wc = OH_AVCapability_GetVideoWidthRange(c.cap, &widths), hc = OH_AVCapability_GetVideoHeightRange(c.cap, &heights);
     const int rc = OH_AVCapability_GetVideoFrameRateRangeForSize(c.cap, s5video::kInitialWidth, s5video::kInitialHeight, &rates);
     const int wac = OH_AVCapability_GetVideoWidthAlignment(c.cap, &wa), hac = OH_AVCapability_GetVideoHeightAlignment(c.cap, &ha);
+    c.pixelText = c.pixelCode == AV_ERR_OK ? IntArray(pixels, pixelCount) : "null";
+    c.maxWidth = wc == AV_ERR_OK ? static_cast<int>(widths.maxVal) : s5video::kMaxViewerDimension;
+    c.maxHeight = hc == AV_ERR_OK ? static_cast<int>(heights.maxVal) : s5video::kMaxViewerDimension;
     auto range = [](int code, const OH_AVRange &r) { return code == AV_ERR_OK ? "[" + std::to_string(r.minVal) + "," + std::to_string(r.maxVal) + "]" : "null"; };
     c.json = "{\"category\":" + Quote(category == HARDWARE ? "hardware" : "software") + ",\"available\":true,\"name\":" + Quote(c.name) +
         ",\"hardware\":" + Bool(c.hardware) + ",\"supports720p\":" + Bool(c.sizeSupported) +
@@ -224,6 +228,7 @@ struct Request {
             ",\"decoderMs\":" + std::to_string(decoderMs.load()) + ",\"decoderMaxMs\":" + std::to_string(decoderMaxMs.load()) +
             ",\"arrivalToRenderMs\":" + std::to_string(arrivalToRenderMs.load()) + ",\"arrivalToRenderMaxMs\":" + std::to_string(arrivalToRenderMaxMs.load()) +
             ",\"width\":" + std::to_string(width.load()) + ",\"height\":" + std::to_string(height.load()) +
+            ",\"maxWidth\":" + std::to_string(configWidth.load()) + ",\"maxHeight\":" + std::to_string(configHeight.load()) +
             ",\"firstAccessUnit\":" + Bool(firstAu.load()) + ",\"firstSps\":" + Bool(firstSps.load()) + ",\"firstPps\":" + Bool(firstPps.load()) +
             ",\"firstIdr\":" + Bool(firstIdr.load()) + ",\"firstDecode\":" + Bool(decoded.load() > 0) + ",\"firstRender\":" + Bool(rendered.load() > 0) +
             ",\"streamProfileIdc\":" + (streamProfile.load() < 0 ? "null" : std::to_string(streamProfile.load())) +
@@ -388,6 +393,11 @@ bool Initialize(Request &r)
             r.attempts += "{\"name\":" + Quote(r.name) + ",\"hardware\":" + Bool(r.hardware) + ",\"pixelPolicy\":" + Quote(r.pixelPolicy) + "}";
         }
         Log("DECODER_SELECTION codec=%d attempt=%u name=%s hardware=%d pixel_policy=%s", codec, attempt, selected->name.c_str(), selected->hardware, rgba ? "system_software_rgba" : "surface_default");
+        const int64_t pixelBudget = multi ? s5video::kMultiPixelsPerDecoder : static_cast<int64_t>(selected->maxWidth) * selected->maxHeight;
+        Log("DECODER_ENVELOPE codec=%d name=%s hardware=%d desired=%dx%d max=%dx%d chosen=%dx%d level=%d pixel_budget=%lld pixel_formats=%s",
+            codec, selected->name.c_str(), selected->hardware, r.desiredSize.width, r.desiredSize.height,
+            selected->maxWidth, selected->maxHeight, envelope.width, envelope.height, envelope.level,
+            static_cast<long long>(pixelBudget), selected->pixelText.c_str());
         r.Phase("create_decoder"); r.codec = OH_VideoDecoder_CreateByName(selected->name.c_str());
         const bool createUnavailable = !r.codec;
         bool configureUnsupported = false;
@@ -882,7 +892,7 @@ napi_value StartRequest(napi_env env, const RequestPtr &r, uint64_t sid, uint32_
 }
 napi_value Play(napi_env env, napi_callback_info info)
 {
-    size_t argc = 2; napi_value argv[2]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    size_t argc = 4; napi_value argv[4]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     {
         std::lock_guard<std::mutex> lock(gRegistryMutex);
         if (gSlots[0] && (gSlots[0]->nativeBlocked.load() || gSlots[0]->running.load())) {
@@ -890,8 +900,11 @@ napi_value Play(napi_env env, napi_callback_info info)
         }
     }
     uint64_t sid = 0;
-    uint32_t codec = 0;
-    if (argc < 1 || argc > 2 || !Surface(env, argv[0], sid) || (argc == 2 && (!Uint32(env, argv[1], codec) || codec > 2))) {
+    uint32_t codec = 0, width = 0, height = 0;
+    if (argc < 1 || argc == 3 || argc > 4 || !Surface(env, argv[0], sid) ||
+        (argc >= 2 && (!Uint32(env, argv[1], codec) || codec > 2)) ||
+        (argc == 4 && (!Uint32(env, argv[2], width) || !Uint32(env, argv[3], height) ||
+                       width > s5video::kMaxViewerDimension || height > s5video::kMaxViewerDimension))) {
         const std::string text = R"({"ready":false,"starting":false,"running":false,"phase":"failed","error":-42,"failureStage":"SurfaceId","firstError":-42,"systemCode":null,"failureKind":"local"})";
         if (auto r = Legacy()) r->SetStatus(text);
         else { std::lock_guard<std::mutex> lock(gRegistryMutex); gLegacyIdleStatus = text; }
@@ -899,7 +912,9 @@ napi_value Play(napi_env env, napi_callback_info info)
     }
     const char *failure = nullptr; const auto r = Reserve(0, true, failure);
     if (!r) { napi_throw_error(env, nullptr, failure); return nullptr; }
-    napi_value result = StartRequest(env, r, sid, codec);
+    // A caller-supplied desired size lets Envelope keep the native screen size
+    // (e.g. 3120x2080) instead of falling back to a smaller preset envelope.
+    napi_value result = StartRequest(env, r, sid, codec, {static_cast<int>(width), static_cast<int>(height)});
     // Legacy callers have no reservation handle to cancel after a failed start.
     if (!result) RequestStop(r, true);
     return result;

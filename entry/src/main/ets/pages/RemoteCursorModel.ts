@@ -155,14 +155,22 @@ export function pcCustomCursorSize(
   hotX: number,
   hotY: number,
   densityPixels: number,
+  remoteDpi?: number,
 ): PcCursorSize {
   const safeW = Math.max(1, Math.min(256, Math.round(width || 32)));
   const safeH = Math.max(1, Math.min(256, Math.round(height || 32)));
-  const rawScale = Number.isFinite(densityPixels) ? Math.max(1, Math.min(4, densityPixels)) : 1;
+  const safeDensity = Number.isFinite(densityPixels) ? Math.max(1, Math.min(4, densityPixels)) : 1;
+  // The remote sends cursor bitmaps already scaled for its Windows DPI, so on a
+  // 150%/200% remote display the PNG is 1.5x/2x larger. Normalize by 100/dpi so
+  // the client draws the same physical cursor size as its own local cursor.
+  const validDpi = typeof remoteDpi === 'number' && Number.isFinite(remoteDpi) && remoteDpi >= 50 && remoteDpi <= 500
+    ? remoteDpi
+    : 100;
+  const dpiFactor = validDpi === 100 ? 1 : 100 / validDpi;
   // HarmonyOS SetCustomCursor does not upscale 32x32 PNGs on HiDPI PC displays even with
   // followSystem=true; scale to the display's vp density while staying within 256x256 px.
   const maxScale = 256 / Math.max(safeW, safeH);
-  const scale = Math.min(rawScale, maxScale);
+  const scale = Math.min(safeDensity * dpiFactor, maxScale);
   const targetW = Math.max(1, Math.min(256, Math.round(safeW * scale)));
   const targetH = Math.max(1, Math.min(256, Math.round(safeH * scale)));
   const scaleX = targetW / safeW;

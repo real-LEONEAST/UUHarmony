@@ -20,8 +20,8 @@ constexpr const auto& high = uu::pc::kShareProfiles[3];
 static_assert(balanced.fps_limit == 45 && high.fps_limit == 60);
 static_assert(HasSize(3120, 2080, 2, 2, 1944, 1296, balanced));
 static_assert(HasSize(2080, 3120, 2, 2, 1296, 1944, balanced));
-static_assert(HasSize(3120, 2080, 2, 2, 2160, 1440, high));
-static_assert(HasSize(3840, 2160, 2, 2, 2560, 1440, high));
+static_assert(HasSize(3120, 2080, 2, 2, 3120, 2080, high));
+static_assert(HasSize(3840, 2160, 2, 2, 3120, 1755, high));
 static_assert(HasSize(1920, 1080, 2, 2, 1920, 1080, high));
 
 int main() {}

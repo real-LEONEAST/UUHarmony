@@ -111,6 +111,13 @@ fn refresh_stream_fps(p:&Peer) {
         status["streamMaxHeight"] = json!(h);
         status["streamWithinBudget"] = json!(seen.then_some(u64::from(actual_w) <= w && u64::from(actual_h) <= h));
     }
+    // Handshake truth: what desktop_shape() advertises to the host (local screen
+    // size vs decoder envelope). Logged every metrics tick via UUS5.
+    let shape = crate::wire::desktop_shape();
+    let decoder_limit = shape.decoders.first().map_or((0u32,0u32), |d|(d.width,d.height));
+    status["desktopShapeSize"] = json!({"width":shape.width,"height":shape.height});
+    status["decoderLimitSize"] = json!({"width":decoder_limit.0,"height":decoder_limit.1});
+    status["desktopShapeCapability"] = json!({"fps":shape.fps,"chroma":shape.chroma,"decoders":shape.decoders,"codecs":shape.codecs});
     status
 }
 use crate::multistream::{portrait_size,portrait_aspect_matches,stream_aspect_matches};
@@ -578,7 +585,7 @@ async fn terminal_privacy(p:&mut Peer,action:&str)->Value{
  let mut out=p.state.terminal_privacy.lock().unwrap().snapshot(support);let security=p.state.center.lock().unwrap().snapshot();if out["privacyProtected"]!=true&&security["privacyError"].is_string(){out["privacyState"]=json!("failed");out["privacyErrorCode"]=security["privacyReplyError"].clone();}if desired==Some(1){out["privacyRestoreConfirmed"]=json!(out["privacyCurrent"]==1&&out["privacyOwned"]==false);}out
 }
 async fn setting(p:&mut Peer,e:&Value)->Value{
- if p.multi_video&&matches!(e["kind"].as_str(),Some("resolution"|"quality"|"fps")){return error("multi_screen_setting_unavailable")}
+ if p.multi_video&&matches!(e["kind"].as_str(),Some("resolution"|"quality"|"fps"|"chroma")){return error("multi_screen_setting_unavailable")}
  if p.lock_only{if let Err(reason)=p.state.center.lock().unwrap().tool_lock_allowed(e){return error(reason)}}
  if e["kind"]=="watch"{let Some(on)=e["enabled"].as_bool()else{return error("invalid_watch")};p.watch=on;if on{p.state.center.lock().unwrap().revoke_unlock();let _=microphone(p,&json!({"action":"stop"})).await;}if on&&p.multi_video{p.state.multi.lock().unwrap().invalidate_owner();}let (attempted,sent)=if on{release_all(p).await}else{(0,0)};if on&&p.multi_video&&p.input.held_count()==0&&!p.touch_active{p.state.multi.lock().unwrap().revoke();}return json!({"watch":on,"localApplied":true,"sentMessages":0,"remoteAck":null,"inputReleaseAttempted":attempted,"inputReleaseSent":sent,"inputUnreleased":p.input.held_count()});}
  if p.channels[0].ready_state()!=RTCDataChannelState::Open{return error("control_not_open")}
@@ -597,7 +604,7 @@ async fn setting(p:&mut Peer,e:&Value)->Value{
  }
  if matches!(e["kind"].as_str(),Some("lock_now"|"reboot"|"shutdown"|"privacy")){if !p.state.echo.load(Ordering::Acquire){return error("control_echo_required")}if e["confirmed"]!=true{return error("explicit_remote_state_confirmation_required")}let restoring_privacy=privacy&&e["value"]==1;if !restoring_privacy{let _=release_all(p).await;if p.input.held_count()>0||p.touch_active{return error("input_release_incomplete")}if p.multi_video{p.state.multi.lock().unwrap().revoke();}}}
  let prepared=p.state.center.lock().unwrap().prepare_for_size(&request,target_fps);let(seq,packets)=match prepared{Ok(p)=>p,Err(e)=>return error(e)};let total=packets.len();let mut sent=0;let mut saver_failed=false;
- let cursor_capture_wire=if matches!(e["kind"].as_str(),Some("resolution"|"quality"|"fps")) {
+ let cursor_capture_wire=if matches!(e["kind"].as_str(),Some("resolution"|"quality"|"fps"|"chroma")) {
   packets.iter().find_map(|packet| {
    crate::file_protocol::blob(packet,21).and_then(|rpc|crate::file_protocol::blob(rpc,2)).map(crate::wire::cursor_capture_field)
   })
@@ -608,7 +615,7 @@ async fn setting(p:&mut Peer,e:&Value)->Value{
   let previous=p.state.center.lock().unwrap().privacy_current;
   p.state.advanced.lock().unwrap().watch_privacy(request["value"].as_u64().unwrap_or(0),previous);
  }
- for bytes in packets{let payload=bytes::Bytes::from(bytes);let stream=matches!(e["kind"].as_str(),Some("resolution"|"quality"|"fps"|"privacy"));let ok=if stream{matches!(tokio::time::timeout(Duration::from_secs(2),p.channels[1].send_text_bytes(&payload)).await,Ok(Ok(_)))}else{matches!(tokio::time::timeout(Duration::from_secs(2),p.channels[0].send(&payload)).await,Ok(Ok(_)))};if !ok{break;}sent+=1;p.state.center.lock().unwrap().sent(seq,sent);
+ for bytes in packets{let payload=bytes::Bytes::from(bytes);let stream=matches!(e["kind"].as_str(),Some("resolution"|"quality"|"fps"|"privacy"|"chroma"));let ok=if stream{matches!(tokio::time::timeout(Duration::from_secs(2),p.channels[1].send_text_bytes(&payload)).await,Ok(Ok(_)))}else{matches!(tokio::time::timeout(Duration::from_secs(2),p.channels[0].send(&payload)).await,Ok(Ok(_)))};if !ok{break;}sent+=1;p.state.center.lock().unwrap().sent(seq,sent);
   if privacy&&request["value"]==2&&sent==1&&total==2{let until=Instant::now()+Duration::from_secs(3);loop{match p.state.center.lock().unwrap().screensaver_response(seq){Some(true)=>break,Some(false)=>{saver_failed=true;break},None=>{}}if Instant::now()>=until{saver_failed=true;break;}tokio::time::sleep(Duration::from_millis(20)).await;}if saver_failed{break;}}
  }
  if watch_display&&sent!=total{p.state.advanced.lock().unwrap().watch_privacy(0,None);}
@@ -621,7 +628,7 @@ async fn setting(p:&mut Peer,e:&Value)->Value{
 async fn advanced(p:&mut Peer,e:&Value)->Value{
  if e["action"]=="set_display_mode"{return set_display_mode(p,e).await;}
  if e["action"]=="super_screen"{return set_super_screen(p,e).await;}
- if e["action"]!="switch_screen"{return p.state.advanced.lock().unwrap().command(e)}
+ if e["action"]!="switch_screen"{if e["action"]=="status"{return display_sample(p)}return p.state.advanced.lock().unwrap().command(e)}
  if p.state.center.lock().unwrap().super_screen_pending(){return error("super_screen_pending")}
  if p.channels[1].ready_state()!=RTCDataChannelState::Open{return error("text_channel_not_open")}
  let _=release_all(p).await;if p.input.held_count()>0||p.touch_active{return error("input_release_incomplete")}
@@ -653,17 +660,33 @@ async fn advanced(p:&mut Peer,e:&Value)->Value{
 // resolution/DPI and from capture_snapshot/f14-f15 scaling. The host owns the
 // resulting screen inventory; success is never inferred from the send alone.
 async fn set_super_screen(p:&mut Peer,e:&Value)->Value{
- if p.channels[1].ready_state()!=RTCDataChannelState::Open{return error("text_channel_not_open")}
+ if p.channels[1].ready_state()!=RTCDataChannelState::Open{eprintln!("super_screen_blocked reason=text_channel_not_open");return error("text_channel_not_open")}
  if e["confirmed"]!=true{return error("explicit_super_screen_confirmation_required")}
  let Some(enter)=e["enter"].as_bool()else{return error("invalid_super_screen_action")};
- if p.state.center.lock().unwrap().super_screen_pending(){return error("super_screen_pending")}
+ if p.state.center.lock().unwrap().super_screen_pending(){eprintln!("super_screen_blocked reason=pending enter={enter}");return error("super_screen_pending")}
  let display=p.state.advanced.lock().unwrap().snapshot();
- if display["displayPending"].as_bool()==Some(true)||display["changeKind"].is_string(){return error("display_change_in_progress")}
+ if display["displayPending"].as_bool()==Some(true){eprintln!("super_screen_blocked reason=display_change_in_progress enter={enter}");return error("display_change_in_progress")}
  let active=display["superScreenActive"].as_bool()==Some(true);
  if enter&&active{return error("super_screen_already_active")}
  if !enter&&!active{return error("super_screen_not_active")}
- let (seq,packet)=p.state.center.lock().unwrap().super_screen_request(enter);
+ let sel_screen=display["selectedScreen"].as_u64()
+  .and_then(|id|display["screens"].as_array().and_then(|rows|rows.iter().find(|s|s["id"].as_u64()==Some(id))))
+  .or_else(||display["screens"].as_array().and_then(|rows|rows.first()));
+ let (w,h,computed_dpi)=if let Some(s)=sel_screen {
+  let r=s.get("currentResolution").filter(|v|v.is_object()).or_else(||s.get("native").filter(|v|v.is_object()));
+  let w=r.and_then(|r|r["width"].as_u64()).and_then(|v|u32::try_from(v).ok()).filter(|&v|v>0).unwrap_or(1920);
+  let h=r.and_then(|r|r["height"].as_u64()).and_then(|v|u32::try_from(v).ok()).filter(|&v|v>0).unwrap_or(1080);
+  let dpi=s.get("dpiScale").and_then(|d|d["currentDpi"].as_u64().or_else(||d["recommendedDpi"].as_u64())).and_then(|v|u32::try_from(v).ok()).filter(|&v|v>0).unwrap_or(100);
+  (w,h,dpi)
+ } else {(1920,1080,100)};
+ // Prefer an explicitly remembered super-screen DPI (client memory) when entering;
+ // it overrides the inventory value but must stay within the wire-accepted range.
+ let dpi=if enter {
+  e["dpiScale"].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|(1..=10000).contains(v)).unwrap_or(computed_dpi)
+ } else {computed_dpi};
+ let (seq,packet)=p.state.center.lock().unwrap().super_screen_request(enter,w,h,dpi);
  let sent=matches!(tokio::time::timeout(Duration::from_secs(2),p.channels[1].send_text_bytes(&bytes::Bytes::from(packet))).await,Ok(Ok(_)));
+ eprintln!("super_screen_sent seq={seq} enter={enter} sent={sent}");
  p.state.center.lock().unwrap().sent(seq,usize::from(sent));
  p.state.center.lock().unwrap().super_screen_sent(seq,sent);
  let mut out=display_sample(p);
@@ -906,7 +929,7 @@ fn call_inner(v:Value, port_mapping:Option<BoundMapping>)->Value{
  Some("peer_multi")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};rt.block_on(multi_command(p,&v["event"]))},
  Some("peer_touch")=>{if w.peer.as_ref().is_some_and(|p|p.multi_video){return error("multi_touch_not_supported")}let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};match rt.block_on(touch_input(p,&v["event"])) {Ok(())=>json!({"sent":true}),Err(e)=>error(e)}},
  Some("peer_release_all")=>{let Worker{rt,peer}=&mut *w;if let Some(p)=peer.as_mut(){if p.multi_video{p.state.multi.lock().unwrap().invalidate_owner();}let (attempted,sent)=rt.block_on(release_all(p));if p.multi_video&&p.input.held_count()==0&&!p.touch_active{p.state.multi.lock().unwrap().revoke();}release_reply(p,attempted,sent)}else{json!({"inputReleaseAttempted":0,"inputReleaseSent":0,"inputUnreleased":0,"pressedMouse":0,"pressedKeys":0})}},
- Some("peer_setting")=>{if w.peer.as_ref().is_some_and(|p|p.multi_video)&&matches!(v["event"]["kind"].as_str(),Some("quality"|"fps"|"resolution")){return error("multi_stream_setting_not_supported")}let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};rt.block_on(setting(p,&v["event"]))},
+ Some("peer_setting")=>{if w.peer.as_ref().is_some_and(|p|p.multi_video)&&matches!(v["event"]["kind"].as_str(),Some("quality"|"fps"|"resolution"|"chroma")){return error("multi_stream_setting_not_supported")}let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};rt.block_on(setting(p,&v["event"]))},
  Some("peer_terminal")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};
   if matches!(v["event"]["action"].as_str(),Some("privacy_enable"|"privacy_status"|"privacy_restore")){return error("terminal_privacy_not_used")}
   if p.channels[4].ready_state()!=RTCDataChannelState::Open||!p.state.echo.load(Ordering::Acquire){return error("terminal_channel_not_ready")}

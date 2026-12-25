@@ -4,7 +4,7 @@ import { usesLocalPointer } from './RemoteInteractionModel';
 export function operationsParent(page: string): string {
   switch (page) {
     case 'privacy': return 'security';
-    case 'bitrate': return 'display';
+    case 'bitrate': case 'resolution': case 'dpi': return 'display';
     case 'hardware': case 'mouse': case 'key_mapping': return 'external';
     case 'apps': case 'power': case 'shortcuts': case 'net': case 'port_mapping': return 'more';
     default: return 'ops';

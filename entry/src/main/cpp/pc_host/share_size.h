@@ -19,7 +19,7 @@ struct ShareProfile {
 
 // IDs are shared with PcHostModel.ets. Zero edges select the native screen size.
 inline constexpr std::array<ShareProfile, 4> kShareProfiles{{
-    {0, 0, 60}, {1920, 1080, 30}, {2304, 1296, 45}, {2560, 1440, 60},
+    {0, 0, 60}, {1920, 1080, 30}, {2304, 1296, 45}, {3120, 2080, 60},
 }};
 
 constexpr ShareSize ScaledShareSize(int width, int height, int width_alignment, int height_alignment,

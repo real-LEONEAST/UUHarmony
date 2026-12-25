@@ -1,4 +1,9 @@
 import { DisplayOption, RemoteDisplayControls } from './RemoteDisplayControls';
+import {
+  activeScreen, dpiOptions, dpiScaleText, DisplayModeOption, DisplayState, DpiOption,
+  hasDisplayDpiOptions, hasDisplayResolutionOptions, resolutionModeOptions, screenMetaText,
+  ScreenRow, ScreenSize, superScreenActive, superScreenStatus
+} from './DisplayModel';
 import { UiColor } from './UiFoundation';
 import { RemoteSystemAction } from './RemoteSystemAction';
 import { preferences } from '@kit.ArkData';
@@ -207,7 +212,6 @@ export struct RemoteOperationsPanel {
   @Prop virtualKeysOn:boolean=false;
   @Prop orientationChoice:number=0;
   onQuality:()=>void=()=>{};
-  onMonitors:()=>void=()=>{};
   onSound:()=>void=()=>{};
   onClipboard:()=>void=()=>{};
   onFiles:()=>void=()=>{};
@@ -222,12 +226,30 @@ export struct RemoteOperationsPanel {
   @Prop multiMode:boolean=false;
   @Prop singleModeAvailable:boolean=false;
   @Prop multiModeAvailable:boolean=false;
+  @Prop remoteFullscreen:boolean=false;
+  onToggleFullscreen:()=>void=()=>{};
   onSingleMode:()=>void=()=>{};
   onMultiMode:()=>void=()=>{};
   @Prop initialPage:string='ops';
+  @Prop display:DisplayState|undefined=undefined;
+  @Prop displayModeBusy:boolean=false;
+  @Prop displayModeStatus:string='';
+  @Prop displayModeAvailable:boolean=false;
+  @Prop superScreenBusy:boolean=false;
+  @Prop superScreenText:string='';
+  @Prop superScreenAvailable:boolean=false;
+  @Prop screenSwitchAvailable:boolean=false;
+  @Prop monitorStatus:string='';
+  @Prop localViewport:ScreenSize|undefined=undefined;
+  onSwitchScreen:(id:number)=>void=()=>{};
+  onChooseResolution:(screen:ScreenRow,option:DisplayModeOption)=>void=()=>{};
+  onChooseDpi:(screen:ScreenRow,option:DpiOption)=>void=()=>{};
+  onConfirmSuperScreen:(enter:boolean)=>void=()=>{};
   @Prop quality:number=5;
   @Prop bitrateMbps:number=20;
   onBitrate:(rate:number)=>void=()=>{};
+  @Prop chroma:number=1;
+  onChroma:(value:number)=>void=()=>{};
   @Prop fps:number=0;
   @Prop fpsStatus:string='';
   @Prop maxFps:number=30;
@@ -283,8 +305,49 @@ export struct RemoteOperationsPanel {
   }
   private title():string {
     if(this.route==='bitrate'){return '自定义码率';}
+    if(this.route==='resolution'){return '分辨率';}
+    if(this.route==='dpi'){return '缩放';}
     if(this.route==='key_mapping'){return '按键映射';}
     return this.route==='port_mapping'?'端口映射':this.route==='privacy'?(this.harmonyDesktop?'隐私屏保':'防窥模式与壁纸'):this.route==='display'?'显示':this.route==='security'?'安全':this.route==='external'?'外设':this.route==='more'?'更多':this.route==='shortcuts'?'系统快捷操作':this.route==='power'?'设备控制':this.route==='hardware'?'外接键盘':this.route==='mouse'?'鼠标':this.route==='net'?'网络状态':'操作';
+  }
+  private screenKey(screen:ScreenRow):string {
+    const cur=screen.currentResolution;
+    const dpi=screen.dpiScale;
+    return screen.id+'|'+(screen.name||'')+'|'+(cur?cur.width+'x'+cur.height:screen.native.width+'x'+screen.native.height)+'|'+(screen.resolutionType??-1)+'|'+(dpi?.currentDpi??-1)+'|'+(dpi?.recommendedDpi??-1)+'|'+(screen.screenType??-1)+'|'+(this.display?.selectedScreen===screen.id?'1':'0');
+  }
+  private currentScreenRows():ScreenRow[] {
+    const screen=activeScreen(this.display);
+    return screen?[screen]:[];
+  }
+  private resolutionValue(screen:ScreenRow):string {
+    if(screen.resolutionType===2){return '跟随当前显示屏';}
+    if(screen.resolutionType===3){return '跟随被控端';}
+    const size=screen.currentResolution;
+    if(size&&size.width>0&&size.height>0){return size.width+'×'+size.height;}
+    return '未报告';
+  }
+  private dpiValue(screen:ScreenRow):string {
+    const text=dpiScaleText(screen);
+    return text.length>0?text:'未报告';
+  }
+  private resolutionHint(screen:ScreenRow):string {
+    return hasDisplayResolutionOptions(screen)?'':'电脑未报告可切换的分辨率。';
+  }
+  private dpiHint(screen:ScreenRow):string {
+    return hasDisplayDpiOptions(screen)?'':'电脑未报告可用的缩放选项。';
+  }
+  private selectScreen(screen:ScreenRow):void {
+    if(this.display?.selectedScreen!==screen.id){this.onSwitchScreen(screen.id);}
+  }
+  private superStatusText():string {
+    if(this.superScreenBusy){return '正在发送超级屏请求…';}
+    if(this.display&&this.display.superScreen&&this.display.superScreen.state!=='pending'){
+      return superScreenStatus(this.display);
+    }
+    if(this.superScreenText.length>0){return this.superScreenText;}
+    if(!this.display||!this.display.inventoryReceived){return '电脑未报告可用显示器能力，无法使用超级屏。';}
+    if(this.multiMode){return '独立窗口模式暂不支持超级屏。';}
+    return superScreenStatus(this.display);
   }
   private inputControlsAllowed(): boolean {
     return canChangePanelInput(this.ready && this.inputReady, this.watch, this.viewOnly);
@@ -533,6 +596,12 @@ export struct RemoteOperationsPanel {
     if (this.mode === TouchMode.Tablet) {
       Text('使用外接鼠标前请切回直接触控。').fontSize(12).fontColor(UiColor.secondary).width('100%')
     }
+    if (this.desktopControls && this.remoteFullscreen) {
+      Button('退出全屏', { type: ButtonType.Normal }).id('exitPcFullscreen').width('100%')
+        .constraintSize({ minHeight: 44 }).borderRadius(12).fontSize(14)
+        .fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft)
+        .onClick(() => this.onToggleFullscreen())
+    }
     GridRow({ columns: this.compact ? 2 : 1 }) {
       GridCol() { this.category('显示', $r('sys.symbol.display'), 'openDisplay', 'display') }
       GridCol() { this.category('安全', $r('sys.symbol.lock'), 'openSecurity', 'security') }
@@ -579,6 +648,153 @@ export struct RemoteOperationsPanel {
       .enabled(this.inputControlsAllowed()).onClick(()=>{if(this.inputControlsAllowed()){this.onMousePosition(dx,dy);}})
   }
   @Builder
+  displayEntry(title:string,value:string,key:string,page:string){
+    Button({type:ButtonType.Normal}){
+      Row({space:8}){
+        Text(title).fontSize(15).fontColor(UiColor.text)
+        Text(value).fontSize(13).fontColor(UiColor.secondary).layoutWeight(1).textAlign(TextAlign.End)
+          .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([UiColor.secondary])
+          .accessibilityLevel('no')
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }.id(key).width('100%').height('auto').constraintSize({minHeight:50}).padding(12).borderRadius(12)
+      .backgroundColor(UiColor.background)
+      .accessibilityText(title+'，'+value)
+      .enabled(this.displayModeAvailable)
+      .onClick(()=>{if(this.displayModeAvailable){this.open(page);}})
+  }
+  @Builder
+  currentScreenCard(screen:ScreenRow){
+    Column({space:8}){
+      Text(screen.name||'当前显示器').fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiColor.text)
+        .width('100%').maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
+      this.displayEntry('分辨率',this.resolutionValue(screen),'openResolution','resolution')
+      this.displayEntry('缩放',this.dpiValue(screen),'openDpi','dpi')
+    }.width('100%').padding(12).borderRadius(14).backgroundColor(UiColor.neutralSoft)
+  }
+  @Builder
+  displayList(){
+    Row({space:8}){
+      Text('多显示屏管理').fontSize(13).fontColor(UiColor.secondary).layoutWeight(1)
+      if(this.desktopControls){
+        Text('Ctrl + Alt + ←/→ 快速切换屏幕').fontSize(11).fontColor(UiColor.secondary)
+          .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+      }
+    }.width('100%').margin({top:10,bottom:3})
+    if(this.monitorStatus.length>0){
+      Text(this.monitorStatus).id('monitorStatus').fontSize(12).fontColor(UiColor.secondary).width('100%')
+    }
+    ForEach(this.display?.screens||[],(screen:ScreenRow,index:number)=>{
+      Button({type:ButtonType.Normal}){
+        Row({space:8}){
+          Column({space:3}){
+            Text(screen.name||'显示器 '+(index+1)).fontSize(15).fontColor(UiColor.text).width('100%')
+              .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
+            Text(screenMetaText(screen)).fontSize(12).fontColor(UiColor.secondary).width('100%')
+              .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+          }.layoutWeight(1)
+          if(this.display?.selectedScreen===screen.id){
+            Text('当前屏幕').fontSize(12).fontColor(UiColor.primary)
+          }else if(this.display?.requestedScreen===screen.id&&this.display?.changeKind==='switch'){
+            Text(this.display?.displayPending?'正在切换':'重试切换').fontSize(12).fontColor(UiColor.secondary)
+          }
+        }.width('100%')
+      }.id('switchScreen'+screen.id).width('100%').height('auto').constraintSize({minHeight:52}).padding(12)
+        .borderRadius(12)
+        .backgroundColor(this.display?.selectedScreen===screen.id?UiColor.primarySoft:UiColor.neutralSoft)
+        .accessibilitySelected(this.display?.selectedScreen===screen.id)
+        .enabled(this.display?.selectedScreen===screen.id||this.screenSwitchAvailable)
+        .onClick(()=>this.selectScreen(screen))
+    },(screen:ScreenRow,index:number)=>index+'|'+this.screenKey(screen))
+    if((this.display?.screens||[]).length===0){
+      Text('电脑未报告可用的显示器').fontSize(12).fontColor(UiColor.secondary).width('100%')
+    }
+  }
+  @Builder
+  superScreenSection(){
+    Row({space:8}){
+      Text('超级屏').fontSize(13).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1)
+      Text(superScreenActive(this.display)?'已启用':'未启用').fontSize(12)
+        .fontColor(superScreenActive(this.display)?UiColor.primary:UiColor.secondary)
+    }.width('100%')
+    Button(this.superScreenBusy?'正在切换…':(superScreenActive(this.display)?'退出超级屏':'切换使用超级屏'),{type:ButtonType.Normal})
+      .id('toggleSuperScreen').width('100%').constraintSize({minHeight:48}).borderRadius(12).fontSize(14)
+      .fontColor(superScreenActive(this.display)?UiColor.onPrimary:UiColor.text)
+      .backgroundColor(superScreenActive(this.display)?UiColor.primary:UiColor.neutralSoft)
+      .enabled(this.superScreenAvailable)
+      .onClick(()=>this.onConfirmSuperScreen(!superScreenActive(this.display)))
+    Text(this.superStatusText()).id('superScreenStatus').fontSize(12).fontColor(UiColor.secondary).width('100%')
+  }
+  @Builder
+  resolutionRow(screen:ScreenRow,option:DisplayModeOption){
+    Button({type:ButtonType.Normal}){
+      Row({space:10}){
+        Column({space:4}){
+          Text(option.label).fontSize(15).fontColor(option.selected?UiColor.primary:UiColor.text).width('100%')
+          if(option.detail.length>0){
+            Text(option.detail).fontSize(12).fontColor(UiColor.secondary).width('100%')
+          }
+        }.layoutWeight(1)
+        if(option.selected){Text('✓').fontSize(16).fontColor(UiColor.primary)}
+      }.width('100%')
+    }.id('resolutionOption'+screen.id+option.key).width('100%').height('auto').constraintSize({minHeight:52}).padding(12)
+      .borderRadius(12).backgroundColor(option.selected?UiColor.primarySoft:UiColor.neutralSoft)
+      .accessibilityText(option.label+(option.detail.length>0?'，'+option.detail:''))
+      .accessibilitySelected(option.selected).enabled(this.displayModeAvailable)
+      .onClick(()=>this.onChooseResolution(screen,option))
+  }
+  @Builder
+  dpiRow(screen:ScreenRow,option:DpiOption){
+    Button({type:ButtonType.Normal}){
+      Row({space:10}){
+        Text(option.label).fontSize(15).fontColor(option.selected?UiColor.primary:UiColor.text).layoutWeight(1)
+        if(option.selected){Text('✓').fontSize(16).fontColor(UiColor.primary)}
+      }.width('100%')
+    }.id('dpiOption'+screen.id+option.value).width('100%').height('auto').constraintSize({minHeight:48}).padding(12)
+      .borderRadius(12).backgroundColor(option.selected?UiColor.primarySoft:UiColor.neutralSoft)
+      .accessibilityText('缩放 '+option.label).accessibilitySelected(option.selected).enabled(this.displayModeAvailable)
+      .onClick(()=>this.onChooseDpi(screen,option))
+  }
+  @Builder
+  resolutionPage(){
+    Text('切换分辨率会真实改变电脑物理屏幕；切回原分辨率后 Windows 缩放（DPI）可能不会自动恢复。')
+      .fontSize(12).fontColor(UiColor.secondary).width('100%')
+    if(this.displayModeStatus.length>0){
+      Text(this.displayModeStatus).id('displayModeStatus').fontSize(12).fontColor(UiColor.secondary).width('100%')
+    }
+    ForEach(this.currentScreenRows(),(screen:ScreenRow)=>{
+      ForEach(resolutionModeOptions(screen,this.localViewport),(option:DisplayModeOption)=>{
+        this.resolutionRow(screen,option)
+      },(option:DisplayModeOption)=>screen.id+'|'+option.key+'|'+option.resolutionType+'|'+option.selected+'|'+(option.width||0)+'x'+(option.height||0)+'|'+(option.supported?'1':'0'))
+      if(!hasDisplayResolutionOptions(screen)){
+        Text(this.resolutionHint(screen)).fontSize(12).fontColor(UiColor.secondary).width('100%')
+      }
+    },(screen:ScreenRow)=>this.screenKey(screen))
+    if(this.currentScreenRows().length===0){
+      Text('等待电脑报告显示器信息').fontSize(12).fontColor(UiColor.secondary).width('100%')
+    }
+    Text('「跟随当前显示屏」会把电脑分辨率调整为本机屏幕尺寸；「跟随被控端」由电脑决定。')
+      .fontSize(12).fontColor(UiColor.secondary).width('100%')
+  }
+  @Builder
+  dpiPage(){
+    Text('缩放（DPI）不会重启解码器，仅调整电脑显示比例。').fontSize(12).fontColor(UiColor.secondary).width('100%')
+    if(this.displayModeStatus.length>0){
+      Text(this.displayModeStatus).id('displayModeStatusDpi').fontSize(12).fontColor(UiColor.secondary).width('100%')
+    }
+    ForEach(this.currentScreenRows(),(screen:ScreenRow)=>{
+      ForEach(dpiOptions(screen),(option:DpiOption)=>{
+        this.dpiRow(screen,option)
+      },(option:DpiOption)=>screen.id+'|'+option.value+'|'+option.recommended+'|'+option.selected)
+      if(!hasDisplayDpiOptions(screen)){
+        Text(this.dpiHint(screen)).fontSize(12).fontColor(UiColor.secondary).width('100%')
+      }
+    },(screen:ScreenRow)=>this.screenKey(screen))
+    if(this.currentScreenRows().length===0){
+      Text('等待电脑报告显示器信息').fontSize(12).fontColor(UiColor.secondary).width('100%')
+    }
+  }
+  @Builder
   contents(){
     if(this.route==='ops'){this.home()}
     if(this.route==='key_mapping'){this.keyMapping()}
@@ -587,6 +803,12 @@ export struct RemoteOperationsPanel {
       Text(this.quality===6?'已选择自定义码率，返回后可切换预设。':this.quality===5?'当前为自动，滑杆起点为 20 Mbps。调整后切换为自定义。':'当前使用预设，调整后切换为自定义。').fontSize(12).fontColor(UiColor.secondary).width('100%')
     }
     if(this.route==='display'){
+      this.displayList()
+      ForEach(this.currentScreenRows(),(screen:ScreenRow)=>{
+        this.currentScreenCard(screen)
+      },(screen:ScreenRow)=>this.screenKey(screen))
+      this.superScreenSection()
+      Divider().color(UiColor.divider).strokeWidth(1)
       if(this.multiMode){Text('请切换到单窗口模式调整码率').fontSize(12).fontColor(UiColor.secondary).width('100%')}
       Text('视频编码（下次连接生效） · 当前：'+(this.actualCodec===2?'H.265':this.actualCodec===1?'H.264':'尚未确定')).fontSize(12).fontColor(UiColor.secondary).width('100%')
       Row({ space: 5 }) {
@@ -594,6 +816,13 @@ export struct RemoteOperationsPanel {
           onSelect: () => this.onCodecPreference(0) })
         DisplayOption({ controlId: 'codecH264', label: 'H.264', selected: this.codecPreference === 1,
           onSelect: () => this.onCodecPreference(1) })
+      }.width('100%')
+      Text('色度抽样（暗色文字清晰度）').fontSize(12).fontColor(UiColor.secondary).width('100%')
+      Row({ space: 5 }) {
+        DisplayOption({ controlId: 'chroma420', label: '4:2:0 (默认)', selected: this.chroma !== 3,
+          available: this.ready && !this.multiMode, onSelect: () => this.onChroma(1) })
+        DisplayOption({ controlId: 'chroma444', label: '4:4:4 (真彩)', selected: this.chroma === 3,
+          available: this.ready && !this.multiMode, onSelect: () => this.onChroma(3) })
       }.width('100%')
       if(this.desktopControls){
         Text(this.multiMode?'独立窗口模式 · 可把显示器拖出为独立窗口。码率、帧率和传输尺寸在单窗口模式调整。':
@@ -627,16 +856,12 @@ export struct RemoteOperationsPanel {
       if(this.orientationChoice===0){
         Text('进入时先横屏，随后遵守鸿蒙自动旋转开关').fontSize(12).fontColor(UiColor.secondary).width('100%')
       }
-      if(this.desktopControls){
-        // Match the PC control-center terminology.  The display page contains
-        // both physical monitor selection and Super Screen/resolution/DPI.
-        this.section('显示')
-        this.action('显示','显示器、超级屏、分辨率与缩放','openMonitors',this.ready,this.onMonitors)
-      }
       this.action(this.viewOnly?'结束本地缩放':'本地缩放','只调整此窗口中的画面','viewportToggle',this.ready&&!this.watch,
         ()=>{if(this.ready&&!this.watch){this.onViewport();}})
       this.action('画面复位','','resetViewport',true,this.onResetView)
     }
+    if(this.route==='resolution'){this.resolutionPage()}
+    if(this.route==='dpi'){this.dpiPage()}
     if(this.route==='security'){
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
@@ -728,7 +953,7 @@ export struct RemoteOperationsPanel {
       if(!this.desktopControls){
         this.section('工具栏自动隐藏')
         Row({space:4}){
-          ForEach([0,5,10,30],(seconds:number)=>{
+          ForEach([0,1,2,5],(seconds:number)=>{
             InputPanelChoice({title:seconds===0?'常显':seconds+' 秒',controlId:'railDelay'+seconds,
               selected:this.railDelay===seconds,segment:true,onSelect:()=>this.onRailDelay(seconds)})
           },(seconds:number)=>seconds.toString())

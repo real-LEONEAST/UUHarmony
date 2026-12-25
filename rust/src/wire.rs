@@ -33,7 +33,7 @@ pub fn bytes(field: u32, value: &[u8], out: &mut Vec<u8>) { varint((u64::from(fi
 pub fn envelope(seq:u64, kind:u32, payload:&[u8]) -> Vec<u8> {
     let mut out=Vec::new(); int(1,seq,&mut out); bytes(kind,payload,&mut out); out
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Decoder { pub fps:u32, pub codec:u32, pub width:u32, pub height:u32, pub chroma:u32 }
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Display { pub id:u32, pub fps:u32, pub r#type:u32, pub hdr:u32 }
@@ -108,7 +108,7 @@ impl Shape {
             if self.capture_type==1 {
                 if let Some(enabled)=self.cursor_capture { int(CURSOR_CAPTURE_FIELD,enabled.into(),&mut params); }
             }
-            if self.capture_type==1 { int(7,self.chroma.into(),&mut params); int(10,2,&mut params); int(11,self.fps.into(),&mut params); }
+            if self.capture_type==1 { int(7,self.chroma.into(),&mut params); int(10,4,&mut params); int(11,self.fps.into(),&mut params); }
             bytes(3,&params,&mut out);
             for d in &self.decoders {
                 let mut cap=Vec::new();
@@ -230,15 +230,53 @@ pub fn offer_copy(sdp:&str)->String {
  #[test]fn sent_offer_uses_real_crlf_and_idempotent_attributes(){let s="v=0\r\na=group:BUNDLE 0 1 2\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=sctp-port:5000\r\n";let out=offer_copy(s);assert!(out.contains("a=x-uuremote-quic\r\na=group:BUNDLE"));assert!(out.contains("a=sctp-port:5000\r\na=max-message-size:524288\r\n"));assert!(!out.contains("\\r\\n"));assert_eq!(offer_copy(&out),out);}
 }
 pub(crate) const CLIENT_VERSION: &str = "4.48.4";
+// Highest declared FPS tier at or below `fps`; unknown values stay at 30.
+pub fn tier_fps(fps:u32)->u32{crate::center::FPS_TIERS.iter().rev().copied().find(|&t|t<=u64::from(fps)).unwrap_or(30) as u32}
+#[cfg(target_env="ohos")]
+pub fn size_fps(w:u32,h:u32)->u32{extern "C"{fn s5_video_fps_for_size(w:u32,h:u32)->u32;} unsafe{s5_video_fps_for_size(w,h)}}
+#[cfg(not(target_env="ohos"))]
+pub fn size_fps(_w:u32,_h:u32)->u32{30}
+// Advertise verified sizes for both codecs (H.264=1, H.265=2) at 4:2:0 only.
+// 4:4:4 is not declared until the decoder proves it can keep up: on the MateBook
+// it froze H.265 at 1080p and the host still clamped the stream. `declared_fps`
+// is the live envelope rate; preset rows are folded into a legal FPS tier.
+pub fn capability_rows_with(_active_codec:u32,width:u32,height:u32,declared_fps:u32,fps_of:fn(u32,u32)->u32)->(Vec<Decoder>,Vec<Codec>){
+ let mut sizes:Vec<(u32,u32)>=vec![(width,height)];
+ for size in [(3840u32,2160u32),(2560,1440),(1920,1080),(1280,720)]{if size!=(width,height){sizes.push(size);}}
+ let mut decoders=Vec::new();
+ for &(w,h) in &sizes{
+  let live=(w,h)==(width,height);
+  let raw=if live{declared_fps.max(1)}else{fps_of(w,h)};
+  if raw==0{continue;}
+  let rate=if live{raw}else{tier_fps(raw)};
+  for codec in [1u32,2u32]{
+   decoders.push(Decoder{fps:rate,codec,width:w,height:h,chroma:1});
+  }
+ }
+ let mut codecs=Vec::new();
+ for codec in [1u32,2u32]{
+  codecs.push(Codec{video_codec:codec,chroma_sampling:1,codec_impl:if codec==1{Some(34)}else{None},bit_depth:8,width,height});
+ }
+ (decoders,codecs)
+}
+pub fn capability_rows(active_codec:u32,width:u32,height:u32,declared_fps:u32)->(Vec<Decoder>,Vec<Codec>){
+ capability_rows_with(active_codec,width,height,declared_fps,size_fps)
+}
 pub fn desktop_shape()->Shape {
  let mut shape:Shape=serde_json::from_str(r#"{"capture_type":1,"platform":3,"client_version":"","width":1280,"height":720,"fps":30,"chroma":1,"decoders":[{"fps":30,"codec":1,"width":1280,"height":720,"chroma":1}],"display_modes":[[1280,720,30]],"displays":[{"id":1,"fps":30,"type":0,"hdr":0}],"codecs":[{"video_codec":1,"chroma_sampling":1,"codec_impl":34,"bit_depth":8,"width":1280,"height":720}],"feature_flag":[[1,6],[2,2],[3,1],[4,2],[6,2],[7,2],[9,1]]}"#).unwrap();
  shape.client_version=CLIENT_VERSION.into();
  // Local physical display and decoder envelope describe different capabilities.
- if let Some((w,h,hz))=*LOCAL_DISPLAY.lock().unwrap(){shape.width=w;shape.height=h;shape.display_modes=vec![[w,h,hz]];for d in &mut shape.displays{d.fps=hz;}}
+ let mut display_hz=0u32;
+ if let Some((w,h,hz))=*LOCAL_DISPLAY.lock().unwrap(){shape.width=w;shape.height=h;display_hz=hz;shape.display_modes=vec![[w,h,hz]];for d in &mut shape.displays{d.fps=hz;}}
  #[cfg(target_env="ohos")] unsafe {
   extern "C"{fn s5_video_limit_width()->u32;fn s5_video_limit_height()->u32;}
   let(w,h)=(s5_video_limit_width(),s5_video_limit_height());
-  if (2..=8192).contains(&w)&&(2..=8192).contains(&h){for d in &mut shape.decoders{d.width=w;d.height=h;}for c in &mut shape.codecs{c.width=w;c.height=h;}}
+  if (2..=8192).contains(&w)&&(2..=8192).contains(&h){
+   let declared=tier_fps(size_fps(w,h).max(display_hz).max(30));
+   shape.fps=declared;
+   let(decoders,codecs)=capability_rows(1,w,h,declared);
+   shape.decoders=decoders;shape.codecs=codecs;
+  }
  }
  shape
 }
@@ -249,4 +287,21 @@ pub fn desktop_shape()->Shape {
 #[cfg(test)]mod handshake_tests{
  use super::*;
  #[test]fn handshake_preserves_compatible_profile_and_remote_mode(){assert_eq!(H264_FMTP,"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f");let options=desktop_shape().connect_options("synthetic",false).unwrap();let fields=decode_wire(&options).unwrap();let cap=fields.iter().find_map(|f|match(f.number,&f.value){(3,WireValue::Bytes(v))=>Some(*v),_=>None}).unwrap();assert!(decode_wire(cap).unwrap().iter().any(|f|f.number==4&&f.value==WireValue::Varint(3)));}
+ #[test]fn capability_rows_declare_h265_h264_420_and_tiered_fps(){
+  let(d,c)=capability_rows_with(1,3120,2080,60,|w,h| match(w,h){(3120,2080)=>240,(1920,1080)=>216,(3840,2160)=>240,_=>0});
+  // 4:4:4 is deliberately not declared until the decoder proves stable.
+  assert!(d.iter().all(|x|x.chroma==1));
+  assert!(d.iter().any(|x|x.codec==2&&x.chroma==1&&x.width==3120&&x.height==2080&&x.fps==60));
+  assert!(d.iter().any(|x|x.codec==1&&x.chroma==1&&x.width==3120&&x.height==2080&&x.fps==60));
+  // Preset rows are folded into legal tiers instead of leaking 216/240.
+  assert!(d.iter().any(|x|x.width==1920&&x.height==1080&&x.fps==144));
+  assert!(d.iter().any(|x|x.width==3840&&x.height==2160&&x.fps==144));
+  assert!(d.iter().all(|x|matches!(x.fps,30|60|90|144)));
+  assert!(d.iter().all(|x|x.width!=1280));
+  for codec in [1u32,2u32]{
+   assert!(c.iter().any(|x|x.video_codec==codec&&x.chroma_sampling==1&&x.width==3120&&x.height==2080));
+  }
+  assert!(c.iter().all(|x|x.chroma_sampling==1));
+  assert_eq!(tier_fps(60),60);assert_eq!(tier_fps(120),90);assert_eq!(tier_fps(216),144);assert_eq!(tier_fps(7),30);
+ }
 }

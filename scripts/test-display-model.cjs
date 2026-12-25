@@ -122,6 +122,49 @@ test('evaluateFollowLocalDisplay reports supported, unknown and unsupported case
   assert.ok(unsupported.message.includes('超级屏'));
 });
 
+test('evaluateFollowLocalDisplay accepts any positive integer size on super and virtual screens', () => {
+  const superScreen = withModes({ screenType: 2 });
+  const virtualScreen = withModes({ screenType: 1 });
+  for (const [target, viewport] of [
+    [superScreen, { width: 3120, height: 2080 }],
+    [superScreen, { width: 2848, height: 1320 }],
+    [virtualScreen, { width: 2848, height: 1320 }],
+    [virtualScreen, { width: 3120, height: 2080 }],
+  ]) {
+    const result = M.evaluateFollowLocalDisplay(target, viewport);
+    assert.equal(result.supported, true, `${viewport.width}x${viewport.height}`);
+    assert.equal(result.width, viewport.width);
+    assert.equal(result.height, viewport.height);
+    assert.equal(result.resolutionType, 2);
+  }
+  // Fractional viewport sizes are rounded to the nearest integer on virtual displays.
+  const rounded = M.evaluateFollowLocalDisplay(superScreen, { width: 2847.6, height: 1319.5 });
+  assert.equal(rounded.supported, true);
+  assert.equal(rounded.width, 2848);
+  assert.equal(rounded.height, 1320);
+  // Out-of-range sizes stay unknown even on virtual displays.
+  for (const viewport of [{ width: 0, height: 1080 }, { width: 32769, height: 1080 }, { width: NaN, height: 1080 }]) {
+    assert.equal(M.evaluateFollowLocalDisplay(superScreen, viewport).supported, false);
+  }
+  // A physical screen still rejects a size missing from its resolution list.
+  assert.equal(M.evaluateFollowLocalDisplay(withModes({ screenType: 0 }), { width: 2848, height: 1320 }).supported, false);
+  assert.equal(M.evaluateFollowLocalDisplay(withModes({}), { width: 3120, height: 2080 }).supported, false);
+});
+
+test('resolutionModeOptions marks follow-local supported for super and virtual screens', () => {
+  for (const screenType of [2, 1]) {
+    const option = M.resolutionModeOptions(withModes({ screenType }), { width: 3120, height: 2080 })[0];
+    assert.equal(option.key, 'followLocal');
+    assert.equal(option.supported, true);
+    assert.equal(option.detail, '3120x2080');
+    assert.equal(option.width, 3120);
+    assert.equal(option.height, 2080);
+  }
+  const physical = M.resolutionModeOptions(withModes({ screenType: 0 }), { width: 3120, height: 2080 })[0];
+  assert.equal(physical.supported, false);
+  assert.equal(physical.detail, '3120x2080·可能不支持');
+});
+
 test('resolutionModeOptions offers follow-local, follow-remote and sorted presets', () => {
   const s = withModes({ resolutionType: 4, currentResolution: { width: 1920, height: 1080 } });
   const options = M.resolutionModeOptions(s, { width: 1920, height: 1080 });

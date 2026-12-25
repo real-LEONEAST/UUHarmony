@@ -43,7 +43,7 @@ export class RemoteCursorController {
     return this.cachedDensity > 0 ? this.cachedDensity : 1;
   }
 
-  apply(windowId: number, shape: CursorShapeData | undefined, activeScreenId: number | undefined, force: boolean = false): void {
+  apply(windowId: number, shape: CursorShapeData | undefined, activeScreenId: number | undefined, force: boolean = false, remoteDpi?: number): void {
     if (windowId <= 0) {
       return;
     }
@@ -51,11 +51,16 @@ export class RemoteCursorController {
       this.restoreDefault(windowId, force);
       return;
     }
+    // Windows scales cursor PNGs by its display DPI; normalizing by 100/dpi keeps
+    // the client cursor at the local physical size on 125%..500% remote screens.
+    const dpi = typeof remoteDpi === 'number' && Number.isFinite(remoteDpi) && remoteDpi >= 50 && remoteDpi <= 500
+      ? remoteDpi
+      : 100;
     // Windows 4.52.0.7792 sends cursorType=32512 (IDC_ARROW) even for resize PNGs,
     // so prefer the real PNG bitmap via setCustomCursor whenever available.
     if (shape.pngBase64 && !this.customCursorFailed) {
       const density = this.densityPixels();
-      const cacheKey = shape.hash + '@' + Math.round(density * 100);
+      const cacheKey = shape.hash + '@' + Math.round(density * 100) + '@' + Math.round(dpi);
       const key = windowId + ':png:' + cacheKey;
       if (!force && this.appliedKey === key) {
         return;
@@ -68,7 +73,7 @@ export class RemoteCursorController {
         return;
       }
       const run = ++this.epoch;
-      this.decodeShape(shape, cacheKey, density).then((entry: CachedPixelMap | undefined) => {
+      this.decodeShape(shape, cacheKey, density, dpi).then((entry: CachedPixelMap | undefined) => {
         if (run !== this.epoch) {
           return;
         }
@@ -207,7 +212,7 @@ export class RemoteCursorController {
     }
   }
 
-  private decodeShape(shape: CursorShapeData, cacheKey: string, density: number): Promise<CachedPixelMap | undefined> {
+  private decodeShape(shape: CursorShapeData, cacheKey: string, density: number, remoteDpi: number): Promise<CachedPixelMap | undefined> {
     const existing = this.cache.get(cacheKey);
     if (existing) {
       return Promise.resolve(existing);
@@ -216,7 +221,7 @@ export class RemoteCursorController {
     if (pending) {
       return pending;
     }
-    const task = this.decodePng(shape, density).then((entry: CachedPixelMap | undefined) => {
+    const task = this.decodePng(shape, density, remoteDpi).then((entry: CachedPixelMap | undefined) => {
       this.inflight.delete(cacheKey);
       if (entry) {
         this.storeCache(cacheKey, entry);
@@ -230,7 +235,7 @@ export class RemoteCursorController {
     return task;
   }
 
-  private async decodePng(shape: CursorShapeData, density: number): Promise<CachedPixelMap | undefined> {
+  private async decodePng(shape: CursorShapeData, density: number, remoteDpi: number): Promise<CachedPixelMap | undefined> {
     if (!shape.pngBase64) {
       return undefined;
     }
@@ -239,7 +244,7 @@ export class RemoteCursorController {
       const bytes = this.decoder.decodeSync(shape.pngBase64);
       const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       source = image.createImageSource(buffer);
-      const target = pcCustomCursorSize(shape.width, shape.height, shape.hotX, shape.hotY, density);
+      const target = pcCustomCursorSize(shape.width, shape.height, shape.hotX, shape.hotY, density, remoteDpi);
       const pixelMap = await source.createPixelMap({
         editable: false,
         desiredSize: { width: target.width, height: target.height },

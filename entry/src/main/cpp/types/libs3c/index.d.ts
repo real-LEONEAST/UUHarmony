@@ -90,7 +90,7 @@ export interface VideoState {
   reusable?: boolean;
 }
 // Promise completes after native worker cleanup, not when decoder becomes ready.
-export const startVideo: (surfaceId: string, codec?: number) => Promise<string>;
+export const startVideo: (surfaceId: string, codec?: number, width?: number, height?: number) => Promise<string>;
 export const videoStatus: () => string;
 // Graceful EOS drain is bounded to 1000ms, then cleanup on the worker thread.
 export const stopVideo: () => void;

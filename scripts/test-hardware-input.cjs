@@ -11,7 +11,7 @@ const arkCode = name => source(name)
   .replace(/^export /gm, '');
 
 const code = stripTypeScriptTypes(arkCode('MobileInput.ts') + '\n' + arkCode('HardwareInputModel.ts') + `
-  ({ harmonyKeyToVk, isModifierVk, isAtomicEditKey, HardwareInput });
+  ({ harmonyKeyToVk, isModifierVk, isAtomicEditKey, isRepeatableNavigationKey, HardwareInput });
 `);
 
 function load() {
@@ -30,6 +30,7 @@ const DELETE = 2071;
 const KEY_A = 2017;
 const CTRL_LEFT = 2072;
 const ALT_LEFT = 2045;
+const DPAD_RIGHT = 2015;
 const same = (actual, expected) => assert.equal(JSON.stringify(actual), JSON.stringify(expected));
 
 function recorder(accept = true) {
@@ -90,6 +91,20 @@ test('held Backspace auto-repeat throttles at 140ms and skips congested ticks', 
   advance(200);
   assert.equal(input.key(BACKSPACE, true), true);
   assert.equal(batches.length, 3, 'repeat resumes once congestion clears');
+});
+
+test('held direction key replays OS repeat and releases only on Up', () => {
+  const { api, advance } = load();
+  const { batches, sink } = recorder();
+  const input = hardware(api, sink);
+  assert.equal(api.isRepeatableNavigationKey(39), true);
+  assert.equal(input.key(DPAD_RIGHT, true), true);
+  advance(140);
+  assert.equal(input.key(DPAD_RIGHT, true), true);
+  same(batches, [[{ action: 'kbd_press', key: 39 }], [{ action: 'kbd_press', key: 39 }, { action: 'kbd_release', key: 39 }]]);
+  assert.equal(input.key(DPAD_RIGHT, false), true);
+  same(batches.at(-1), [{ action: 'kbd_release', key: 39 }]);
+  assert.equal(input.pressedCount(), 0);
 });
 
 test('cancel releases non-atomic keys but never re-releases an atomic edit key', () => {

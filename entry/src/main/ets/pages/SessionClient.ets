@@ -40,7 +40,7 @@ interface Request { id:number;url:string;headers:Record<string,string>;body:stri
 interface RoomLeaveResponse { code:number; }
 interface PendingPointer {event:RemoteInput;arrivedAt:number;}
 interface Reply { assistFallback?:boolean; signal?:Status; actions?:Action[]; peerConfig?:Object; peerEvent?:Object; request?:Request; leaveRequest?:Request; error?:string; joinHttp?:number;joinCode?:number;joinReason?:string;joinPassed?:boolean;selectionValid?:boolean; harmonyHost?:boolean; cursorTarget?:string; }
-interface VideoState {ready?:boolean;codec?:number;running?:boolean;released?:boolean;rendered?:number;decoded?:number;submitted?:number;width?:number;height?:number;error?:number;phase?:string;failureStage?:string|null;systemCode?:number|null;failureKind?:string|null;firstAccessUnit?:boolean;firstSps?:boolean;firstPps?:boolean;firstIdr?:boolean;codecName?:string;hardware?:boolean;reusable?:boolean;}
+interface VideoState {ready?:boolean;codec?:number;running?:boolean;released?:boolean;rendered?:number;decoded?:number;submitted?:number;width?:number;height?:number;error?:number;phase?:string;failureStage?:string|null;systemCode?:number|null;failureKind?:string|null;firstAccessUnit?:boolean;firstSps?:boolean;firstPps?:boolean;firstIdr?:boolean;codecName?:string;hardware?:boolean;reusable?:boolean;maxWidth?:number;maxHeight?:number;}
 interface PortraitFrameStatus {screenId:number;width:number;height:number;seq:number;sent:boolean;ack:boolean|null;error:string|null;renderWidth?:number|null;renderHeight?:number|null;exactOutput?:boolean|null;withinBudget?:boolean|null;aspectCompatible?:boolean|null;}
 interface LegacyCaptureCounters {epoch:number;packets:number;padding:number;payloadBytes:number;completeAus:number;accepted:number;queueRejected:number;noPicture:number;profileRejected:number;timestampRejected:number;oversizeRejected:number;otherNalRejected:number;metadataRejected:number;reassemblyPli:number;}
 interface PeerReply {iceCheckingAt?:number;iceConnectedAt?:number;portMapping?:PortMappingStatus;portMappings?:PortMappingStatus[];stopped?:boolean;sent?:boolean;connectionInfo?:ConnectionInfo|null;rtpDiagnostics?:RtpDiagnostics;legacyCapture?:LegacyCaptureCounters|null;portraitSettings?:PortraitFrameStatus[];touchSupport?:number;touchQueryExhausted?:boolean;fileChannelOpen?:boolean;controlOpen?:boolean;echoReceived?:boolean;echoSent?:boolean;videoRequested?:boolean;mediaPackets?:number;accessUnits?:number;inputSent?:number;mediaError?:boolean; offer?:string; candidates?:Object[]; error?:string; iceState?:string;dtlsState?:string;connectionState?:string;answered?:boolean;closed?:boolean;weakReleased?:boolean;tracksObserved?:number;dataChannelsOpen?:number; }
@@ -341,13 +341,13 @@ class SessionClient {
   async joinFilesConfirmed(deviceKey:string):Promise<void>{if(this.busy||this.closing||this.detailOwner||!this.foreground||deviceKey!==this.selected){return;}this.filesOnly=true;await this.joinConfirmed(deviceKey);}
   private fileDiagnostic:string='';
   async filesCommand(command:AdvancedCommand):Promise<string>{if(!this.filesOnly||!['peer_files_prepare','peer_files_status','peer_files_read'].includes(command.op)){return '{"error":"files_session_required"}';}const raw=await this.advancedCommand(command);if(command.op!=='peer_files_read'){try{const state=JSON.parse(raw) as FileDiagnostic;const summary='state='+(state.state||'')+' error='+(state.error||'')+' sent='+(state.sentMessages||0)+' acks='+(state.correlatedAcks||0)+' entries='+(state.entries?.length||0);if(summary!==this.fileDiagnostic){this.fileDiagnostic=summary;hilog.info(0x0303,'UUFiles','%{public}s',summary);}}catch(_){}}return raw;}
-  private viewerWidth:number=1280;private viewerHeight:number=720;private viewerRefresh:number=30;
+  private viewerWidth:number=1280;private viewerHeight:number=720;private viewerRefresh:number=30;private viewerKnown:boolean=false;
   private videoPreferences:RemotePreferences|undefined;
   private pendingViewerFps:number=0;
   setVideoPreferences(value:RemotePreferences):void{this.videoPreferences=value;}
   setViewerDisplay(width:number,height:number,refresh:number):void {
     if(width>=2&&width<=16384&&height>=2&&height<=16384){
-      this.viewerWidth=Math.floor(width);this.viewerHeight=Math.floor(height);
+      this.viewerWidth=Math.floor(width);this.viewerHeight=Math.floor(height);this.viewerKnown=true;
       this.viewerRefresh=refresh>=1&&refresh<=1000?Math.round(refresh):30;
     }
   }
@@ -458,7 +458,7 @@ class SessionClient {
   pauseInput(value:boolean):void{this.inputPaused=value;if(value){this.releaseInputs();}}
   async setting(request:SettingRequest,rememberFps:boolean=true):Promise<string>{
     if(request.kind==='fps'&&rememberFps){this.pendingViewerFps=0;}
-    if(this.multi&&['resolution','quality','fps'].includes(request.kind)){return '{"error":"multi_screen_setting_unavailable"}';}
+    if(this.multi&&['resolution','quality','fps','chroma'].includes(request.kind)){return '{"error":"multi_screen_setting_unavailable"}';}
     if(this.filesOnly||this.catalogOnly||!this.detailSettingAllowed(request)){return '{"error":"detail_read_only_session"}';}
     if(!this.busy||!this.controlOpen||this.closing){return JSON.stringify({error:"control_not_open"});}
     if(["lock_now","reboot","shutdown","privacy"].includes(request.kind)&&(!this.foreground||!this.windowActive)){return '{"error":"active_foreground_session_required"}';}
@@ -523,6 +523,14 @@ class SessionClient {
     }
     center.sample(p,v,this.frameWidth,this.frameHeight,!!multi);
     this.restoreViewerFps(p,v);
+    // Compact one-line rate/ack probe so real-time bitrate is computable from hilog.
+    let acks='';
+    const rows=p.center.settings;
+    for(let i=Math.max(0,rows.length-4);i<rows.length;i++){
+      const s=rows[i];acks+=(acks.length>0?',':'')+s.request.kind+':'+(s.remoteAck===true?'1':s.remoteAck===false?'0':'-');
+    }
+    const cap=p.center.lastCaptureSent===undefined?null:p.center.lastCaptureSent;
+    hilog.info(0x0303,'UUS5','video_stats=rtp:%{public}d pkt:%{public}d loss:%{public}s cap:%{public}s acks:%{public}s',p.videoRtpBytesApprox||0,p.videoPackets||0,p.loss.lossPercent===null?'-':p.loss.lossPercent.toFixed(2),JSON.stringify(cap),acks);
     hilog.info(0x0303,'UUS5','metrics=%{public}s',JSON.stringify(p));
     hilog.info(0x0303,'UUS5','decoded_sample=%{public}s',JSON.stringify(v));
   }
@@ -599,12 +607,16 @@ class SessionClient {
     if(!this.surface||this.surfaceWidth<=0||this.surfaceHeight<=0){this.preparingFailure='video/surface_ready_timeout code=-100 kind=local';return false;}
     this.markTiming('decoderStart');
     const version=this.surfaceVersion;this.videoSettled=false;
-    try{this.videoTask=startVideo(this.surface,this.decoderPreference()).then((raw:string)=>{this.videoSettled=true;const state=JSON.parse(raw) as VideoState;hilog.info(0x0303,'UUP0','video_release phase=%{public}s error=%{public}d first_failure=%{public}s code=%{public}d',state.phase||'released',state.error||0,state.failureStage||'none',state.systemCode||0);return raw;}).catch(()=>{this.videoSettled=true;return '{"error":-101,"failureStage":"napi_worker","failureKind":"local"}';});}
+    // Ask the decoder for the native local screen size so the advertised
+    // envelope matches it; a zero size keeps the previous preset behaviour.
+    const desiredW=this.viewerKnown?this.viewerWidth:0,desiredH=this.viewerKnown?this.viewerHeight:0;
+    hilog.info(0x0303,'UUP0','decoder_desired viewerKnown=%{public}d viewer=%{public}dx%{public}d desired=%{public}dx%{public}d codecPref=%{public}d',this.viewerKnown?1:0,this.viewerWidth,this.viewerHeight,desiredW,desiredH,this.decoderPreference());
+    try{this.videoTask=startVideo(this.surface,this.decoderPreference(),desiredW,desiredH).then((raw:string)=>{this.videoSettled=true;const state=JSON.parse(raw) as VideoState;hilog.info(0x0303,'UUP0','video_release phase=%{public}s error=%{public}d first_failure=%{public}s code=%{public}d',state.phase||'released',state.error||0,state.failureStage||'none',state.systemCode||0);return raw;}).catch(()=>{this.videoSettled=true;return '{"error":-101,"failureStage":"napi_worker","failureKind":"local"}';});}
     catch(_){this.videoSettled=true;this.preparingFailure='video/napi_start code=-101 kind=local';return false;}
     const until=Date.now()+10000;
     while(run===this.epoch&&Date.now()<until){
       if(version!==this.surfaceVersion){this.preparingFailure='video/surface_generation_changed code=-102 kind=local';return false;}
-      const v=this.readVideo();if(v.error||v.released){this.preparingFailure=this.videoFailure(v,'native_released');return false;}if(v.ready){if(v.codec!==1&&v.codec!==2){this.preparingFailure='video/codec_unconfirmed';return false;}this.roomCodec=v.codec;return true;}
+      const v=this.readVideo();if(v.error||v.released){this.preparingFailure=this.videoFailure(v,'native_released');return false;}if(v.ready){if(v.codec!==1&&v.codec!==2){this.preparingFailure='video/codec_unconfirmed';return false;}hilog.info(0x0303,'UUP0','decoder_ready codec=%{public}d max=%{public}dx%{public}d coded=%{public}dx%{public}d desired=%{public}dx%{public}d codecName=%{public}s',v.codec||0,v.maxWidth||0,v.maxHeight||0,v.width||0,v.height||0,desiredW,desiredH,v.codecName||'?');this.roomCodec=v.codec;return true;}
       await new Promise<void>((resolve:()=>void)=>setTimeout(resolve,40));
     }
     if(run===this.epoch){const v=this.readVideo();this.preparingFailure=this.videoFailure(v,'initialize_timeout')+' deadline=10s';}return false;

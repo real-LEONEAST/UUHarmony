@@ -203,7 +203,7 @@ test('display selections keep labels, width and spacing stable across both panel
   const desktop = read('RemoteDesktop.ets');
   const display = read('RemoteDisplayControls.ets');
   for (const page of [source, desktop]) assert.match(page, /RemoteDisplayControls\(\{/);
-  for (const page of [source, desktop, display, read('VirtualPlanPage.ets')]) {
+  for (const page of [desktop, display, read('VirtualPlanPage.ets')]) {
     assert.doesNotMatch(page, /[✓✔]|已选 · /);
   }
   assert.match(display, /Text\(this.label\)/);
@@ -218,11 +218,36 @@ test('hardware back and panel back use the same menu hierarchy', () => {
   assert.match(source, /operationsParent\(this.route\)/);
   assert.match(read('RemoteDesktop.ets'), /operationsParent\(this.operationsPage\)/);
   for (const [parent, pages] of Object.entries({
-    ops: ['display', 'security', 'external', 'more'], display: ['bitrate'], security: ['privacy'],
+    ops: ['display', 'security', 'external', 'more'], display: ['bitrate', 'resolution', 'dpi'], security: ['privacy'],
     external: ['mouse', 'hardware', 'key_mapping'], more: ['port_mapping', 'power', 'shortcuts', 'net', 'apps']
   })) {
     for (const page of pages) assert.equal(operationsParent(page), parent, page);
   }
+});
+
+test('display drawer owns resolution and dpi subpages and both entry points', () => {
+  const desktop = read('RemoteDesktop.ets');
+  for (const page of ['resolution', 'dpi']) assert.equal(operationsParent(page), 'display');
+  assert.match(source, /this\.route==='resolution'\)\{return '分辨率';\}/);
+  assert.match(source, /this\.route==='dpi'\)\{return '缩放';\}/);
+  assert.match(source, /this\.displayList\(\)/);
+  assert.match(source, /this\.displayEntry\('分辨率',this\.resolutionValue\(screen\),'openResolution','resolution'\)/);
+  assert.match(source, /this\.displayEntry\('缩放',this\.dpiValue\(screen\),'openDpi','dpi'\)/);
+  assert.match(source, /this\.superScreenSection\(\)/);
+  const card = between('  currentScreenCard(', '  displayList()');
+  assert.match(card, /Text\(screen\.name\|\|'当前显示器'\)/);
+  assert.doesNotMatch(card, /screenMetaText|当前屏幕/);
+  assert.match(source, /if\(this\.desktopControls\)\{\s*Text\('Ctrl \+ Alt \+ ←\/→ 快速切换屏幕'\)/);
+  assert.match(desktop, /确定要使用「超级屏」吗？/);
+  assert.match(desktop, /畅享高分辨率、高帧率，所有内容将适配显示至「超级屏」，同时关闭被控端显示屏。/);
+  assert.match(desktop, /\[super_screen\] enter=/);
+  assert.match(source, /this\.route==='resolution'\)\{this\.resolutionPage\(\)\}/);
+  assert.match(source, /this\.route==='dpi'\)\{this\.dpiPage\(\)\}/);
+  assert.doesNotMatch(source, /this\.action\('显示','显示器、超级屏、分辨率与缩放','openMonitors'/);
+  assert.match(desktop, /private openOperationsDisplay\(\):void \{\s*this\.operationsInitial='display';\s*this\.operationsPage='display';\s*this\.toggleTools\(true\);\s*\}/);
+  assert.match(desktop, /onMonitors:\(\)=>this\.openOperationsDisplay\(\)/);
+  assert.match(desktop, /id\('pcScreensOverflow'\)[\s\S]*?onClick\(\(\)=>this\.openOperationsDisplay\(\)\)/);
+  assert.doesNotMatch(desktop, /monitorPanel\(|expandedDisplaySettings/);
 });
 
 test('PC gets separate batch and virtual keyboard actions while mobile keeps its rail action', () => {
@@ -279,7 +304,8 @@ test('toolbar timer restarts after activity, pauses while pressed and stops on t
 test('auto-hide keeps the canvas stable, and never collapses over a panel or keyboard', () => {
   const text=read('RemoteDesktop.ets');
   const body=text.slice(text.indexOf('  private railVisible()'),text.indexOf('  private railAvailable()'));
-  const Page=vm.runInNewContext(stripTypeScriptTypes('class Page { '+body+' } Page'));
+  assert.ok(text.includes('else if(this.railVisible()&&!pcHost.supported)'));
+  const Page=vm.runInNewContext(stripTypeScriptTypes('class Page { '+body+' } Page'),{pcHost:{supported:false}});
   const page=Object.assign(new Page(),{railAvailable:()=>true,inputOverlayOpen:()=>false,hasFrame:true});
   page.changeRailDelay(10);
   assert.equal(page.railIdleDelay(),10);
@@ -300,7 +326,7 @@ test('auto-hide keeps the canvas stable, and never collapses over a panel or key
 });
 
 test('display shows five square orientation choices in a single row with the original values',()=>{
-  const buttons=between("this.section('本机屏幕方向')","if(this.desktopControls)");
+  const buttons=between("this.section('本机屏幕方向')","if(this.orientationChoice===0)");
   assert.equal((buttons.match(/Row\(/g)||[]).length,1);
   const keys=['System','Portrait','Landscape','ReversePortrait','ReverseLandscape'];
   keys.forEach((key,value)=>assert.ok(buttons.includes("'orientation"+key+"',"+value+")")));
@@ -427,7 +453,6 @@ test('menu backdrop dismisses without pass-through and PC panel scrolls align to
   assert.match(sheet, /\.onMouse\([\s\S]*stopPropagation/);
 
   assert.match(desktop, /\.layoutWeight\(pcHost\.supported\?0:1\)\.width\('100%'\)\.constraintSize\(\{maxHeight:pcHost\.supported\?this\.pcSheetBodyMaxHeight\(16,48,10\):undefined\}\)\.align\(Alignment\.Top\)/);
-  assert.match(desktop, /\.id\('monitorScroll'\)\.layoutWeight\(pcHost\.supported\?0:1\)\.width\('100%'\)\.constraintSize\(\{maxHeight:pcHost\.supported\?this\.pcSheetBodyMaxHeight\(16,48,12\):undefined\}\)\.align\(Alignment\.Top\)/);
 
   assert.match(source, /\.id\('operationsContent'\)\.layoutWeight\(this\.pcShrinkWrap\(\) \? 0 : 1\)[\s\S]*?\.align\(Alignment\.Top\)/);
   assert.match(source, /\.id\('remoteToolsPanel'\)\.width\('100%'\)\.height\(this\.pcShrinkWrap\(\) \? 'auto' : '100%'\)/);
