@@ -276,7 +276,7 @@ struct DetachedView {
             }, (shortcut: DetachedScreenShortcut) => shortcut.lease + '/' + shortcut.label)
           }.height(42).padding({ left: 12, right: 12 })
         }.width('100%').height(42).scrollable(ScrollDirection.Horizontal).align(Alignment.Start)
-          .scrollBar(BarState.Auto).backgroundColor(UiColor.surface)
+          .scrollBar(BarState.Off).backgroundColor(UiColor.surface)
       }
 
       Stack() {

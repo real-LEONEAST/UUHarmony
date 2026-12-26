@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { chooseTransferFolder, saveTransferLocation, transferFolderLabel, transferLocations } from '../pc/PcTransferLocations';
-import { UiColor, UiFont } from './UiFoundation';
+import { UiColor, UiSpace, UiFont } from './UiFoundation';
 
 @Component
 export struct PcTransferSettings {
@@ -45,10 +45,12 @@ export struct PcTransferSettings {
       Text(title).fontSize(UiFont.body).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%')
       Text(label).fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')
         .maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis})
-      Row({space: 8}) {
-        Button('选择文件夹').enabled(enabled && !this.busy).onClick(() => { this.change(key, true); })
-        Button(key === 'receive' ? '恢复默认' : '清除选择').enabled(enabled && !this.busy &&
-          (key === 'receive' ? !!this.receive : !!this.source)).onClick(() => { this.change(key, false); })
+      Row({space: UiSpace.gapSm}) {
+        Button('选择文件夹').accessibilityText('选择' + title).enabled(enabled && !this.busy).onClick(() => { this.change(key, true); })
+        Button(key === 'receive' ? '恢复默认' : '清除选择')
+          .accessibilityText(key === 'receive' ? '恢复默认接收文件夹' : '清除发送文件夹选择')
+          .enabled(enabled && !this.busy &&
+            (key === 'receive' ? !!this.receive : !!this.source)).onClick(() => { this.change(key, false); })
       }.width('100%')
     }.width('100%')
   }
@@ -62,9 +64,9 @@ export struct PcTransferSettings {
       Divider()
       this.location('发送文件夹', this.source ? transferFolderLabel(this.source) : '在传输窗口选择文件夹',
         'source', true)
-      Row({space: 8}) {
+      Row({space: UiSpace.gapSm}) {
         Text('从图库选择照片和视频').fontSize(UiFont.body).fontColor(UiColor.text).layoutWeight(1)
-        Toggle({type: ToggleType.Switch, isOn: this.gallery}).enabled(!this.busy)
+        Toggle({type: ToggleType.Switch, isOn: this.gallery}).accessibilityText('从图库选择照片和视频').enabled(!this.busy)
           .onChange((value: boolean) => { if (value !== this.gallery) { this.change('gallery', false, value); } })
       }.width('100%')
       if (this.gallery) {

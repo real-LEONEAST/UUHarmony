@@ -35,9 +35,29 @@
  function refresh(){if(reading)reader.textContent=plain();}
  function measure(){if(!live||screen.clientWidth<16||screen.clientHeight<16)return;const d=fit.proposeDimensions();if(!d)return;const cols=Math.max(2,Math.min(240,d.cols)),rows=Math.max(2,Math.min(100,d.rows));if(cols!==term.cols||rows!==term.rows){term.resize(cols,rows);sizeVersion++;}}
  new ResizeObserver(()=>measure()).observe(screen);
+ const darkMode=window.matchMedia('(prefers-color-scheme: dark)');
+ function terminalTheme(){
+  const css=getComputedStyle(document.documentElement);
+  const colors=darkMode.matches ? {
+   cursor:'#93b8ff',black:'#a1adbc',red:'#ff908a',green:'#80d9b2',yellow:'#f3ca83',
+   blue:'#93b8ff',magenta:'#d5a9ff',cyan:'#73d9e3',white:'#d5e8dc',brightBlack:'#b1bdce',
+   brightRed:'#ffadb8',brightGreen:'#a8edc2',brightYellow:'#ffe4a2',brightBlue:'#b9d2ff',
+   brightMagenta:'#e7c6ff',brightCyan:'#aff4f7',brightWhite:'#edf2fa'
+  } : {
+   cursor:'#0b57d0',black:'#252b33',red:'#b3261e',green:'#137333',yellow:'#8a6100',
+   blue:'#174ea6',magenta:'#8e24aa',cyan:'#006974',white:'#59636e',brightBlack:'#6b7280',
+   brightRed:'#c5221f',brightGreen:'#188038',brightYellow:'#8c6800',brightBlue:'#1967d2',
+   brightMagenta:'#9334e6',brightCyan:'#007b83',brightWhite:'#252b33'
+  };
+  colors.background=css.getPropertyValue('--terminal-background').trim();
+  colors.foreground=css.getPropertyValue('--terminal-text').trim();
+  colors.cursorAccent=colors.background;
+  return colors;
+ }
+ darkMode.addEventListener('change',()=>{if(term)term.options.theme=terminalTheme();});
  function create(cols,rows){
   if(term)term.dispose();generation++;document.getElementById('terminal').textContent='';
-  term=new Terminal({cols,rows,scrollback:1000,fontSize:13,fontFamily:'monospace',cursorBlink:true,screenReaderMode:true,convertEol:false,allowProposedApi:false,disableStdin:true,linkHandler:{activate(){},hover(){},leave(){}},theme:{background:'#ffffff',foreground:'#252b33',cursor:'#0b57d0',black:'#252b33',red:'#b3261e',green:'#137333',yellow:'#8a6100',blue:'#174ea6',magenta:'#8e24aa',cyan:'#006974',white:'#59636e',brightBlack:'#6b7280',brightRed:'#c5221f',brightGreen:'#188038',brightYellow:'#8c6800',brightBlue:'#1967d2',brightMagenta:'#9334e6',brightCyan:'#007b83',brightWhite:'#252b33'}});
+  term=new Terminal({cols,rows,scrollback:1000,fontSize:13,fontFamily:'monospace',cursorBlink:true,screenReaderMode:true,convertEol:false,allowProposedApi:false,disableStdin:true,linkHandler:{activate(){},hover(){},leave(){}},theme:terminalTheme()});
   fit=new FitAddon.FitAddon();serializer=new SerializeAddon.SerializeAddon();term.loadAddon(fit);term.loadAddon(serializer);term.open(document.getElementById('terminal'));term.textarea.setAttribute('inputmode','none');
   term.parser.registerOscHandler(52,()=>true); // Never accept remote clipboard writes/reads.
   term.onData(enqueue);

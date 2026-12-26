@@ -210,7 +210,11 @@ test('compact plates are translucent independently of the centered icons and tou
   assert.match(view, /this\.panelLayout\.areas\.map\([\s\S]+\.responseRegion\(this\.hitRegions\(\)\)/);
   assert.match(view, /Stack\(\{ alignContent: Alignment.Center \}\) \{\s*this\.plate\(this\.isWheel\(area\.zone\)\)\s*this\.glyph\(area\.zone\)/);
   assert.match(view, /Rect\(\)\.width\(21 \* this\.panelScale\(\)\)\.height\(25 \* this\.panelScale\(\)\)/);
-  assert.match(view, /GLYPH_FILL: string = '#8CFFFFFF'/);
+  assert.match(view, /GLYPH_FILL: ResourceColor = UiColor\.mouseFill/);
+  for (const theme of ['base', 'dark']) {
+    const colors = JSON.parse(fs.readFileSync(path.join(pages, '../../resources', theme, 'element/color.json'), 'utf8')).color;
+    assert.equal(colors.find(c => c.name === 'ui_mouse_fill').value, '#8CFFFFFF');
+  }
   assert.match(view, /\.fill\(GLYPH_FILL\)\.stroke\(GLYPH_OUTLINE\)/);
   assert.doesNotMatch(view, /\b(?:Path|Text)\(/);
 });

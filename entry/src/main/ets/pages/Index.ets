@@ -1,4 +1,5 @@
 import { UiColor, UiFont, UiSpace, UiActionButton, UiSecondaryButton } from './UiFoundation';
+import { showUiThemeDialog } from './UiThemeDialog';
 import { client, AuthClient, AuthView, emptyView } from './AuthClient';
 import { accounts } from './AccountRegistry';
 import { takeLoginSlot } from './AccountIntent';
@@ -127,7 +128,7 @@ struct Index {
     // The original active account was never changed, so it remains current.
     if(this.visible){this.getUIContext().getRouter().back();}
   }
-  private refreshQr():void{if(this.view.canResume){AlertDialog.show({title:'刷新登录二维码？',message:'会替换当前未过期二维码，请勿在官方UU中继续确认旧二维码。',primaryButton:{value:'保留当前',action:()=>{}},secondaryButton:{value:'刷新',action:()=>this.newQr()}});}else{this.newQr();}}
+  private refreshQr():void{if(this.view.canResume){showUiThemeDialog(this.getUIContext(),{title:'刷新登录二维码？',message:'会替换当前未过期二维码，请勿在官方UU中继续确认旧二维码。',buttons:[{tone:'cancel',value:'保留当前',action:()=>{}},{tone:'primary',value:'刷新',action:()=>this.newQr()}]});}else{this.newQr();}}
   private async newQr():Promise<void>{this.loginPending=true;const target=this.loginClient();await target.cancel();await target.start('begin');}
   // Deadlines come from the auth snapshot; the local tick only renders the countdown.
   private syncSmsTimers(v:AuthView):void {
@@ -159,7 +160,7 @@ struct Index {
   }
   private primaryAction():void {if(this.view.state==='storage_error'||this.view.canResume){this.loginPending=true;this.loginClient().resume();}else{this.refreshQr();}}
   private confirmResetLogin():void {
-    AlertDialog.show({title:'清除旧登录',message:'本机保存的登录凭据或设备身份已无法恢复。清除后需要重新扫码或短信登录，云端账号数据不受影响。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'清除并重新登录',action:()=>{this.resetLogin();}}});
+    showUiThemeDialog(this.getUIContext(),{title:'清除旧登录',message:'本机保存的登录凭据或设备身份已无法恢复。清除后需要重新扫码或短信登录，云端账号数据不受影响。',buttons:[{tone:'cancel',value:'取消',action:()=>{}},{tone:'danger',value:'清除并重新登录',action:()=>{this.resetLogin();}}]});
   }
   private async resetLogin():Promise<void>{this.loginPending=false;await accounts.resetLocalLogin(this.loginClient().slot);}
   build(){
@@ -179,7 +180,7 @@ struct Index {
           Text('账号已登录，但还没取到本账号最新的设备列表，本次登录尚未完成。').fontSize(UiFont.caption).fontColor(UiColor.secondary).lineHeight(19).width('100%')
           Text(this.view.message).id('smsDeviceStatus').fontSize(UiFont.body).fontColor(UiColor.text).textAlign(TextAlign.Center).lineHeight(24).width('100%')
           UiActionButton({label:'重试加载设备列表',available:!this.view.pending,onAction:()=>{this.retrySmsDevices();}}).id('smsRetryDevices')
-          UiSecondaryButton({label:'退出登录并改回扫码',available:!this.view.pending,onAction:()=>{accounts.logout(this.loginClient().slot);}}).id('smsPendingLogout')
+          UiSecondaryButton({label:'退出登录并改回扫码',danger:true,available:!this.view.pending,onAction:()=>{accounts.logout(this.loginClient().slot);}}).id('smsPendingLogout')
         }.padding(UiSpace.card).width('100%').backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
         }else if(this.smsMode()){
         Column({space:12}){
@@ -242,7 +243,7 @@ struct Index {
         }.width('100%').constraintSize({minHeight:310}).justifyContent(FlexAlign.Center)
         Text(this.view.message).id('authStatus').fontSize(UiFont.body).fontColor(UiColor.text).textAlign(TextAlign.Center).lineHeight(24).constraintSize({minHeight:48})
         UiActionButton({label:this.primaryLabel(),available:!this.view.pending,onAction:()=>this.primaryAction()}).id('loginButton')
-        if(this.view.state==='storage_error'){UiSecondaryButton({label:'清除旧登录并重新登录',available:!this.view.pending,onAction:()=>this.confirmResetLogin()}).id('loginReset')}
+        if(this.view.state==='storage_error'){UiSecondaryButton({label:'清除旧登录并重新登录',danger:true,available:!this.view.pending,onAction:()=>this.confirmResetLogin()}).id('loginReset')}
         if(this.view.canResume){UiSecondaryButton({label:'更换二维码',available:!this.view.pending,onAction:()=>this.refreshQr()}).id('refreshLoginQr')}
         // Default remains QR scanning; the alternative appears only when available.
         if(smsEntryVisible(this.view.smsSupported,this.view.loggedIn)){UiSecondaryButton({label:'使用短信验证码登录',available:!this.view.pending,onAction:()=>{this.loginClient().smsBegin();}}).id('smsEntry')}

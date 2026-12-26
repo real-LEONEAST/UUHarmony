@@ -1,7 +1,7 @@
 import { preferences } from '@kit.ArkData';
 import { session } from './SessionClient';
 import { APP_STORE, PinnedApp, readPinnedApps, saveApps, scanApps, readAppIcon, delay } from './AppCatalog';
-import { UiColor } from './UiFoundation';
+import { UiColor, UiPageHeader } from './UiFoundation';
 import { activeDataOwner } from './AccountDataScope';
 interface PickerRoute {deviceKey:string;deviceName:string;}
 @Entry
@@ -64,7 +64,10 @@ struct AppPicker {
   }
   build(){
     Column({space:12}){
-      Row(){Button('取消').fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).onClick(()=>this.getUIContext().getRouter().back());Text('添加应用').fontColor(UiColor.text).fontSize(20).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center).layoutWeight(1);Button('完成').fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary).enabled(this.loaded).onClick(()=>this.save())}.width('100%')
+      Row({space:8}){
+        UiPageHeader({title:'添加应用',backText:'取消',onBack:()=>this.getUIContext().getRouter().back()}).layoutWeight(1)
+        Button('完成').fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary).enabled(this.loaded).onClick(()=>this.save())
+      }.width('100%')
       TextInput({text:this.search,placeholder:'查找应用'}).fontColor(UiColor.text).placeholderColor(UiColor.secondary).caretColor(UiColor.primary).backgroundColor(UiColor.surface).onChange((s:string)=>{this.search=s;})
       if(this.message){Text(this.message).fontColor(UiColor.secondary)}
       List(){ForEach(this.apps.filter((a:PinnedApp)=>a.name.toLowerCase().includes(this.search.toLowerCase())),(a:PinnedApp)=>{

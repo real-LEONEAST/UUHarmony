@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { UiColor } from './UiFoundation';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TouchEventKind, TouchPoint } from './MobileTouch';
 import { VirtualMouseControls, VirtualMousePanelArea, VirtualMousePanelLayout,
   VirtualMouseZone, virtualMousePanelLayout, virtualMousePlateOpacity, virtualMouseZoneAt } from './VirtualMouseControls';
 
-const PLATE_COLOR: string = '#101A2C';
-const GLYPH_OUTLINE: string = '#F4F8FF';
-const GLYPH_FILL: string = '#8CFFFFFF';
-const BUTTON_MARK: string = '#2C79EE';
+const PLATE_COLOR: ResourceColor = UiColor.mousePlate;
+const GLYPH_OUTLINE: ResourceColor = UiColor.mouseOutline;
+const GLYPH_FILL: ResourceColor = UiColor.mouseFill;
+const BUTTON_MARK: ResourceColor = UiColor.mouseMark;
 
 export function traceVirtualMouseMiddle(down: boolean, queued: boolean): void {
   hilog.info(0x0303, 'UUVirtualMouse', 'middle button=4 phase=%{public}s queued=%{public}d',

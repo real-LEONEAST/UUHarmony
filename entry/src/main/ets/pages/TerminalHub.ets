@@ -2,7 +2,7 @@
 import { client } from './AuthClient';
 import { session } from './SessionClient';
 import { deviceCards } from './DeviceListModel';
-import { UiColor } from './UiFoundation';
+import { UiColor, UiFont, UiSpace, UiPageHeader, UiPageScaffold } from './UiFoundation';
 interface TerminalHubRoute {deviceKey:string;deviceName:string;}
 @Entry @Component
 struct TerminalHub {
@@ -23,11 +23,11 @@ struct TerminalHub {
    if(!await session.select(card.key,card.name,()=>this.current(run))||!this.current(run)){return;}await this.getUIContext().getRouter().pushUrl({url:'pages/Terminal',params:{deviceKey:card.key,confirmed:true,initialTool:'terminal',agent:agent}});
   }catch(_){if(this.current(run)){this.status='暂时无法打开普通终端。';}}finally{this.busy=false;}
  }
- build(){Column({space:16}){
-  Row(){Button('返回').fontColor(UiColor.primary).backgroundColor(Color.Transparent).onClick(()=>this.getUIContext().getRouter().back());Text('终端').fontSize(25).fontWeight(FontWeight.Bold).fontColor(UiColor.text).layoutWeight(1)}.width('100%')
-  Text(this.name).fontSize(16).fontColor(UiColor.secondary).width('100%')
-  Button({type:ButtonType.Normal}){Column({space:8}){Text('普通终端').fontSize(19).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%');Text('连接官方 UU 终端；退出时可选择保留会话。').fontSize(13).fontColor(UiColor.secondary).width('100%')}.padding(20)}.id('terminalOrdinary').width('100%').height('auto').backgroundColor(UiColor.surface).borderRadius(16).enabled(!this.busy&&!this.connectionBusy).onClick(()=>this.ordinary())
-  Button({type:ButtonType.Normal}){Column({space:8}){Text('Codex').fontSize(19).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%');Text('使用电脑已有 Codex CLI，直接操作其会话恢复、菜单与审批。').fontSize(13).fontColor(UiColor.secondary).width('100%')}.padding(20)}.id('terminalCodex').width('100%').height('auto').backgroundColor(UiColor.surface).borderRadius(16).enabled(!this.busy&&!this.connectionBusy).onClick(()=>this.codex())
-  Blank();Text(this.status).fontSize(12).fontColor(UiColor.secondary).width('100%')
- }.width('100%').height('100%').padding({top:this.safeTop+10,bottom:this.safeBottom+12,left:18,right:18}).backgroundColor(UiColor.background).expandSafeArea([SafeAreaType.SYSTEM],[SafeAreaEdge.TOP,SafeAreaEdge.BOTTOM])}
+ build(){Column({space:UiSpace.panel}){
+  UiPageHeader({title:'终端',onBack:()=>this.getUIContext().getRouter().back()})
+  Text(this.name).fontSize(UiFont.body).fontColor(UiColor.secondary).width('100%')
+  Button({type:ButtonType.Normal}){Column({space:UiSpace.gapSm}){Text('普通终端').fontSize(UiFont.heading).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%');Text('连接官方 UU 终端；退出时可选择保留会话。').fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')}.padding(UiSpace.card)}.id('terminalOrdinary').accessibilityText('打开普通终端').accessibilityDescription('退出时可选择保留会话').width('100%').height('auto').backgroundColor(UiColor.surface).borderRadius(UiSpace.radius).enabled(!this.busy&&!this.connectionBusy).onClick(()=>this.ordinary())
+  Button({type:ButtonType.Normal}){Column({space:UiSpace.gapSm}){Text('Codex').fontSize(UiFont.heading).fontWeight(FontWeight.Medium).fontColor(UiColor.text).width('100%');Text('使用电脑已有 Codex CLI，直接操作其会话恢复、菜单与审批。').fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')}.padding(UiSpace.card)}.id('terminalCodex').accessibilityText('打开 Codex 终端').accessibilityDescription('使用电脑已有的 Codex CLI').width('100%').height('auto').backgroundColor(UiColor.surface).borderRadius(UiSpace.radius).enabled(!this.busy&&!this.connectionBusy).onClick(()=>this.codex())
+  Blank();Text(this.status).fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width('100%')
+ }.width('100%').height('100%').padding(UiPageScaffold.padding(this.safeTop,this.safeBottom,UiSpace.pageInset,10)).backgroundColor(UiColor.background).expandSafeArea([SafeAreaType.SYSTEM],[SafeAreaEdge.TOP,SafeAreaEdge.BOTTOM])}
 }

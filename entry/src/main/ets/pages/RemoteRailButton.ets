@@ -1,3 +1,4 @@
+import { UiColor, UiFont } from './UiFoundation';
 import { RailBox, RailPoint, railFraction, RAIL_DOT, RAIL_HIT } from './RemotePresentationModel';
 
 @Component
@@ -23,10 +24,10 @@ export struct RemoteRailButton {
   }
   build(){
     Button({type:ButtonType.Circle}){
-      SymbolGlyph($r('sys.symbol.line_3_horizontal')).fontSize(16).fontColor([Color.White]).accessibilityLevel('no')
+      SymbolGlyph($r('sys.symbol.line_3_horizontal')).fontSize(UiFont.body).fontColor([UiColor.onMedia]).accessibilityLevel('no')
     }.id('restoreRemoteRail').accessibilityText('展开远控工具栏').accessibilityDescription('拖动可调整位置')
       .focusOnTouch(false).width(RAIL_DOT).height(RAIL_DOT).padding(0)
-      .backgroundColor('#99313A48').borderRadius(RAIL_DOT/2).border({width:1,color:'#66FFFFFF',radius:RAIL_DOT/2})
+      .backgroundColor(UiColor.railFill).border({width:1,color:UiColor.railStroke}).borderRadius(RAIL_DOT/2)
       .responseRegion({x:(RAIL_DOT-RAIL_HIT)/2,y:(RAIL_DOT-RAIL_HIT)/2,width:RAIL_HIT,height:RAIL_HIT})
       .position({left:this.pending?this.travel.x+this.pending.x*this.travel.width:this.anchor.x,
         top:this.pending?this.travel.y+this.pending.y*this.travel.height:this.anchor.y})

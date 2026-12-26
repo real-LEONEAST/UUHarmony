@@ -4,7 +4,8 @@ import { client } from './AuthClient';
 import { deviceCards } from './DeviceListModel';
 import { PortMappingStatus, session } from './SessionClient';
 import { PortMappingOptions, mappingRule, mappingEndpoint, readMappingRule } from './PortMappingRules';
-import { UiColor } from './UiFoundation';
+import { UiColor, UiFont, UiSpace, UiPageHeader, UiPageScaffold } from './UiFoundation';
+import { showUiThemeDialog } from './UiThemeDialog';
 import { pcHost } from '../pc/PcHostService';
 
 interface PortMappingRoute { deviceKey:string; deviceName:string; }
@@ -22,13 +23,10 @@ struct PortMapping {
   }
   onBackPress():boolean {this.getUIContext().getRouter().back();return true;}
   build(){
-    Column({space:18}){
-      Row({space:12}){
-        Button('返回').fontColor(UiColor.primary).backgroundColor(UiColor.surface).onClick(()=>this.getUIContext().getRouter().back())
-        Text('端口映射').fontSize(24).fontWeight(FontWeight.Bold).fontColor(UiColor.text).layoutWeight(1)
-      }.width('100%').constraintSize({maxWidth:680})
+    Column({space:UiSpace.pageInset}){
+      UiPageHeader({title:'端口映射',onBack:()=>this.onBackPress()}).constraintSize(UiPageScaffold.content(680))
       PortMappingPanel({deviceKey:this.deviceKey,deviceName:this.deviceName}).layoutWeight(1)
-    }.width('100%').height('100%').padding({top:this.safeTop+12,bottom:this.safeBottom+12,left:24,right:24})
+    }.width('100%').height('100%').padding(UiPageScaffold.padding(this.safeTop,this.safeBottom,UiSpace.page))
     .backgroundColor(UiColor.background).expandSafeArea([SafeAreaType.SYSTEM],[SafeAreaEdge.TOP,SafeAreaEdge.BOTTOM])
   }
 }
@@ -149,33 +147,33 @@ export struct PortMappingPanel {
   }
   build(){
     Scroll(){Column({space:14}){
-      Row({space:12}){Text(this.deviceName+' · TCP 映射规则').layoutWeight(1).fontSize(18).fontColor(UiColor.text)
-        Button('新增规则').id('addPortMappingRule').enabled(this.accessible&&!this.working).onClick(()=>this.editRule())
+      Row({space:UiSpace.gap}){Text(this.deviceName+' · TCP 映射规则').layoutWeight(1).fontSize(UiFont.heading).fontColor(UiColor.text)
+        Button('新增规则').id('addPortMappingRule').accessibilityText('新增端口映射规则').enabled(this.accessible&&!this.working).onClick(()=>this.editRule())
       }.width('100%')
-      Text(this.borrowed?'每条规则可独立启停；关闭此面板不会停止映射。':'可同时转发多个本地端口；离开此页会停止本次独立映射会话，规则仍保留。').width('100%').fontSize(13).fontColor(UiColor.secondary)
+      Text(this.borrowed?'每条规则可独立启停；关闭此面板不会停止映射。':'可同时转发多个本地端口；离开此页会停止本次独立映射会话，规则仍保留。').width('100%').fontSize(UiFont.caption).fontColor(UiColor.secondary)
       if(this.editing>=0){
-        Column({space:8}){
-          Text(this.editing===0?'新增规则':'编辑规则').width('100%').fontSize(16).fontColor(UiColor.text)
-          TextInput({text:this.localPort,placeholder:'本地 TCP 端口'}).id('portMappingLocalPort').type(InputType.Number).maxLength(5).onChange((v:string)=>{this.localPort=v;})
-          TextInput({text:this.remoteHost,placeholder:'远端地址'}).id('portMappingRemoteHost').maxLength(255).onChange((v:string)=>{this.remoteHost=v;})
-          TextInput({text:this.remotePort,placeholder:'远端 TCP 端口'}).id('portMappingRemotePort').type(InputType.Number).maxLength(5).onChange((v:string)=>{this.remotePort=v;})
-          Row({space:12}){Button('保存规则').enabled(!this.working).onClick(()=>this.saveRule());Button('取消').enabled(!this.working).onClick(()=>{this.editing=-1;})}
-        }.width('100%').padding(16).backgroundColor(UiColor.surface).borderRadius(14)
+        Column({space:UiSpace.gapSm}){
+          Text(this.editing===0?'新增规则':'编辑规则').width('100%').fontSize(UiFont.body).fontColor(UiColor.text)
+          TextInput({text:this.localPort,placeholder:'本地 TCP 端口'}).id('portMappingLocalPort').accessibilityText('本地 TCP 端口').type(InputType.Number).maxLength(5).onChange((v:string)=>{this.localPort=v;})
+          TextInput({text:this.remoteHost,placeholder:'远端地址'}).id('portMappingRemoteHost').accessibilityText('远端地址').maxLength(255).onChange((v:string)=>{this.remoteHost=v;})
+          TextInput({text:this.remotePort,placeholder:'远端 TCP 端口'}).id('portMappingRemotePort').accessibilityText('远端 TCP 端口').type(InputType.Number).maxLength(5).onChange((v:string)=>{this.remotePort=v;})
+          Row({space:UiSpace.gap}){Button('保存规则').accessibilityText('保存端口映射规则').enabled(!this.working).onClick(()=>this.saveRule());Button('取消').accessibilityText('取消编辑规则').enabled(!this.working).onClick(()=>{this.editing=-1;})}
+        }.width('100%').padding(UiSpace.panel).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
       }
-      if(this.message){Text(this.message).width('100%').fontColor(UiColor.error).fontSize(13)}
+      if(this.message){Text(this.message).width('100%').fontColor(UiColor.error).fontSize(UiFont.caption)}
       if(!this.rules.length&&this.editing<0){Text('暂无映射规则').fontColor(UiColor.secondary)}
       ForEach(this.rules,(rule:PortMappingOptions)=>{
-        Column({space:8}){
-          Text(mappingEndpoint(rule)).width('100%').wordBreak(WordBreak.BREAK_ALL).fontColor(UiColor.text).fontSize(16)
-          Text(this.stateText(rule.ruleId)).width('100%').fontColor(UiColor.secondary).fontSize(13)
-          if(this.status(rule.ruleId).lastError){Text(this.status(rule.ruleId).lastError).fontColor(UiColor.error).fontSize(12).width('100%')}
-          Row({space:8}){
-            Button(this.active(rule.ruleId)?'停止':'启动').enabled(this.accessible&&!this.working&&this.editing<0&&(this.active(rule.ruleId)||!this.blocked)).onClick(()=>this.toggle(rule))
-            Button('编辑').enabled(this.accessible&&!this.working&&!this.active(rule.ruleId)).onClick(()=>this.editRule(rule))
-            Button('删除').enabled(this.accessible&&!this.working&&!this.active(rule.ruleId)).onClick(()=>AlertDialog.show({title:'删除这条规则？',message:mappingEndpoint(rule),primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'删除',action:()=>{this.removeRule(rule);}}}))
+        Column({space:UiSpace.gapSm}){
+          Text(mappingEndpoint(rule)).width('100%').wordBreak(WordBreak.BREAK_ALL).fontColor(UiColor.text).fontSize(UiFont.body)
+          Text(this.stateText(rule.ruleId)).width('100%').fontColor(UiColor.secondary).fontSize(UiFont.caption)
+          if(this.status(rule.ruleId).lastError){Text(this.status(rule.ruleId).lastError).fontColor(UiColor.error).fontSize(UiFont.captionSm).width('100%')}
+          Row({space:UiSpace.gapSm}){
+            Button(this.active(rule.ruleId)?'停止':'启动').accessibilityText((this.active(rule.ruleId)?'停止映射，':'启动映射，')+mappingEndpoint(rule)).enabled(this.accessible&&!this.working&&this.editing<0&&(this.active(rule.ruleId)||!this.blocked)).onClick(()=>this.toggle(rule))
+            Button('编辑').accessibilityText('编辑映射，'+mappingEndpoint(rule)).enabled(this.accessible&&!this.working&&!this.active(rule.ruleId)).onClick(()=>this.editRule(rule))
+            Button('删除').accessibilityText('删除映射，'+mappingEndpoint(rule)).fontColor(UiColor.error).backgroundColor(UiColor.errorSoft).enabled(this.accessible&&!this.working&&!this.active(rule.ruleId)).onClick(()=>showUiThemeDialog(this.getUIContext(),{title:'删除这条规则？',message:mappingEndpoint(rule),buttons:[{tone:'cancel',value:'取消',action:()=>{}},{tone:'danger',value:'删除',action:()=>{this.removeRule(rule);}}]}))
           }
-        }.width('100%').padding(16).backgroundColor(UiColor.surface).borderRadius(14)
+        }.width('100%').padding(UiSpace.panel).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
       },(rule:PortMappingOptions)=>String(rule.ruleId)+'/'+mappingEndpoint(rule))
-    }.width('100%').constraintSize({maxWidth:680})}.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
+    }.width('100%').constraintSize(UiPageScaffold.content(680))}.width('100%').align(UiPageScaffold.scrollAlign).scrollBar(BarState.Off)
   }
 }

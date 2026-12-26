@@ -32,9 +32,9 @@ export struct VirtualKeyControl {
  private tint():ResourceColor{
   if(!this.active()){return UiColor.neutralSoft;}
   if(this.held||this.locked){return UiColor.primary;}
-  return '#AA353535';
+  return UiColor.keyFill;
  }
- private ink():ResourceColor{return this.active()?Color.White:UiColor.secondary;}
+ private ink():ResourceColor{return !this.active()?UiColor.secondary:this.held||this.locked?UiColor.onPrimary:UiColor.onMedia;}
  private touch(event:TouchEvent):void{
   event.stopPropagation();const runtime=this.runtime;if(!runtime||!this.active()){return;}
   this.observeContacts(event);
@@ -69,7 +69,7 @@ export struct VirtualKeyControl {
   }.width(this.controlSize).height(this.controlSize)
    .borderRadius(this.controlSize/2)
    .clip(true)
-   .border({width:this.held||this.locked||this.highlight?2:1,color:this.held||this.locked||this.highlight?UiColor.primary:this.active()?'#BBFFFFFF':UiColor.divider,style:this.control.enabled?BorderStyle.Solid:BorderStyle.Dashed})
+   .border({width:this.held||this.locked||this.highlight?2:1,color:this.held||this.locked||this.highlight?UiColor.primary:this.active()?UiColor.keyStroke:UiColor.divider,style:this.control.enabled?BorderStyle.Solid:BorderStyle.Dashed})
    .backgroundColor(this.tint())
    .opacity(Math.max(0.32,this.control.opacity))
    .scale({x:this.held?0.94:1,y:this.held?0.94:1})

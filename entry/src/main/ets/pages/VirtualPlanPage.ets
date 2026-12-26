@@ -3,7 +3,8 @@ import { common } from '@kit.AbilityKit';
 import { picker, fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { client, AuthView } from './AuthClient';
-import { UiColor, UiSpace } from './UiFoundation';
+import { UiColor, UiFont, UiPageHeader, UiSpace, UiPageScaffold } from './UiFoundation';
+import { showUiThemeDialog } from './UiThemeDialog';
 import { OfficialKeyLibrary, LibraryRow } from './OfficialKeyLibrary';
 import { VirtualPlan, VirtualControl, VirtualControlKind, VirtualSourceType, VirtualMacroStep, VirtualDirection, VirtualWheel, defaultVirtualExtra } from './VirtualKeyModel';
 import { adaptUuPlan, isBoundedVirtualJson } from './UuPlanAdapter';
@@ -97,7 +98,7 @@ struct VirtualPlanPage {
  private downloaded(row:LibraryRow):StoredVirtualPlan|undefined{return this.local.find((item:StoredVirtualPlan)=>item.plan.source==='official'&&item.identity===row.identity);}
  private libraryHint():string{if(this.tab==='official'){if(this.official.length){return '展示 '+this.official.length+' 个官方方案'+(this.version?' · '+this.version:'');}return '读取目录后按需获取官方方案';}if(!this.local.length){return '还没有方案，可新建、导入或保存官方方案';}return this.local.length+' 个本机方案 · 启用状态在远控面板切换';}
  private confirmDeletePlan(item:StoredVirtualPlan):void{
-  AlertDialog.show({title:'删除方案',message:'确定删除“'+this.displayName(item)+'”？删除后需要重新下载或导入。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'删除',action:()=>{this.deletePlan(item);}}});
+  showUiThemeDialog(this.getUIContext(),{title:'删除方案',message:'确定删除“'+this.displayName(item)+'”？删除后需要重新下载或导入。',buttons:[{tone:'cancel',value:'取消',action:()=>{}},{tone:'danger',value:'删除',action:()=>{this.deletePlan(item);}}]});
  }
  private async deletePlan(item:StoredVirtualPlan):Promise<void>{
   if(this.busy||!this.store){return;}this.busy=true;const run=this.epoch;
@@ -110,7 +111,7 @@ struct VirtualPlanPage {
   const names=unavailable.map((control:VirtualControl):string=>(control.name||'未命名按键').slice(0,40)).join('、');
   const camera=item.plan.camera?.enabled?'此方案使用手动相对视角：拖动画面转动视角，不自动判断游戏锁鼠状态。':'';
   const disabled=names?'以下按键暂不可用：'+names+'。':'';
-  AlertDialog.show({title:'确认操控方案',message:camera+disabled+'是否使用此方案？',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'继续使用',action:()=>{this.choose(item);}}});
+  showUiThemeDialog(this.getUIContext(),{title:'确认操控方案',message:camera+disabled+'是否使用此方案？',buttons:[{tone:'cancel',value:'取消',action:()=>{}},{tone:'primary',value:'继续使用',action:()=>{this.choose(item);}}]});
  }
  private async choose(item:StoredVirtualPlan):Promise<void>{
   if(this.busy||!this.store||!item.plan.canActivate){return;}this.busy=true;const run=this.epoch;
@@ -190,7 +191,7 @@ struct VirtualPlanPage {
  }
  private setWheelDirection(direction:string):void{if(!this.editor||!this.selected){return;}const c=this.findSelected();if(!c||!c.wheel){return;}this.message=this.editor.setWheel(c.id,this.extraSensitivity,direction,c.wheel.continuous)?'滚轮方向已更新':'滚轮方向无效';this.syncEditor();}
  private confirmRemoveControl():void{if(!this.editor){return;}const c=this.findSelected();if(!c){return;}const name=c.name||c.label||'该控件';
-  AlertDialog.show({title:'删除控件',message:'确定从方案中删除“'+name+'”？此操作可在顶部撤销。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'删除',action:()=>{if(!this.editor){return;}this.editor.remove(c.id);this.selected='';this.syncEditor();}}});
+  showUiThemeDialog(this.getUIContext(),{title:'删除控件',message:'确定从方案中删除“'+name+'”？此操作可在顶部撤销。',buttons:[{tone:'cancel',value:'取消',action:()=>{}},{tone:'danger',value:'删除',action:()=>{if(!this.editor){return;}this.editor.remove(c.id);this.selected='';this.syncEditor();}}]});
  }
  private duplicateControl():void{if(!this.editor||!this.selected){return;}this.message=this.editor.copy(this.selected)?'已复制控件':'无法复制控件';this.syncEditor();}
  private controlName(kind:string):string{if(kind==='mouse'){return '鼠标左键';}if(kind==='direction'){return '3D视角';}if(kind==='combo'){return '组合键';}if(kind==='wheel'){return '滚轮';}if(kind==='folder_list'){return '列表功能夹';}if(kind==='folder_round'){return '轮盘功能夹';}if(kind==='macro'){return '宏按键';}if(kind==='function'){return '快速缩放';}if(kind==='gamepad'){return '手柄A';}return '单键';}
@@ -250,7 +251,7 @@ struct VirtualPlanPage {
  private async saveEditor():Promise<void>{if(!this.editor||!this.editing||!this.store){return;}const plan=this.editor.snapshot();const run=this.epoch;const ok=await this.store.save(this.editing,plan);if(run!==this.epoch){return;}this.message=ok?'已保存方案':'保存失败，草稿仍保留';if(ok){if(virtualSelection.matches(this.editing.id)){virtualSelection.set(plan,this.editing.id);}this.editorBaseline=JSON.stringify(plan);this.backToLibrary();await this.refresh();}}
  private confirmDuplicate(item:StoredVirtualPlan):void{this.duplicate(item);}
  private async duplicate(item:StoredVirtualPlan):Promise<void>{if(this.busy||!this.store){return;}const raw=await this.store.source(item);if(!raw){this.message='原文摘要校验失败，无法复制';return;}const plan=publicVirtualPlan(item.plan);if(!plan){this.message='方案不能复制';return;}plan.name=this.uniqueName((item.name+' 副本').slice(0,80));this.busy=true;const run=this.epoch;try{const created=await this.store.create(raw,plan,item.sourceVersion,item.identity||'');if(run!==this.epoch){return;}this.message=created?'已保存副本 '+plan.name:'复制未完成';await this.refresh();}finally{if(run===this.epoch){this.busy=false;}}}
- private confirmUpdate(item:StoredVirtualPlan):void{if(!item.identity){this.message='仅官方下载的方案可以更新';return;}AlertDialog.show({title:'更新官方方案',message:'将按官方标识重新下载并更新本机副本，已有草稿改动会保留。是否继续？',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'更新',action:()=>{this.updateOfficial(item);}}});}
+ private confirmUpdate(item:StoredVirtualPlan):void{if(!item.identity){this.message='仅官方下载的方案可以更新';return;}showUiThemeDialog(this.getUIContext(),{title:'更新官方方案',message:'将按官方标识重新下载并更新本机副本，已有草稿改动会保留。是否继续？',buttons:[{tone:'cancel',value:'取消',action:()=>{}},{tone:'primary',value:'更新',action:()=>{this.updateOfficial(item);}}]});}
  private async updateOfficial(item:StoredVirtualPlan):Promise<void>{if(this.busy||!this.store){return;}const row=this.official.find((value:LibraryRow)=>value.identity===item.identity);if(!row){this.message='请先在官方方案中读取目录，再执行更新';return;}await this.download(row,false);}
  private previewKey:string='';private previewCache:VirtualLayout={complete:false,items:[]};
  private preview():VirtualLayout{
@@ -258,8 +259,9 @@ struct VirtualPlanPage {
   if(key!==this.previewKey){const digits=roots.filter((control:VirtualControl)=>['1','2','3','4'].includes(control.label));const align=!!this.editor&&this.editor.snapshot().source==='builtin'&&digits.length===4&&digits.every((control:VirtualControl)=>Math.abs(control.x-digits[0].x)<0.002&&Math.abs(control.radius-digits[0].radius)<0.1);const requests:VirtualPlacementRequest[]=roots.map((control:VirtualControl):VirtualPlacementRequest=>({id:control.id,x:control.x*this.canvasW,y:control.y*this.canvasH,size:Math.max(40,Math.min(160,control.radius*2)),group:align&&digits.includes(control)?'builtin-digits':''}));this.previewCache=layoutVirtualControls(requests,this.canvasW,this.canvasH);this.previewKey=key;}return this.previewCache;
  }
  private previewPosition(c:VirtualControl):VirtualPlacement{return this.preview().items.find((item:VirtualPlacement)=>item.id===c.id)||{id:c.id,x:0,y:0,size:32};}
- private controlFill(c:VirtualControl):ResourceColor{return c.id===this.selected?UiColor.primary:c.enabled?'#775A6D85':'#554B5560';}
- private controlStroke(c:VirtualControl):ResourceColor{return c.id===this.selected?UiColor.primary:c.enabled?'#AADDDEEE':UiColor.divider;}
+ private controlInk(c:VirtualControl):ResourceColor{return c.id===this.selected?UiColor.onPrimary:UiColor.onMedia;}
+ private controlFill(c:VirtualControl):ResourceColor{return c.id===this.selected?UiColor.primary:c.enabled?UiColor.planKeyFill:UiColor.planKeyDisabled;}
+ private controlStroke(c:VirtualControl):ResourceColor{return c.id===this.selected?UiColor.primary:c.enabled?UiColor.planKeyStroke:UiColor.divider;}
  private controlDraftLabel(c:VirtualControl):string{if(c.kind==='direction'){return '';}if(c.kind==='macro'){return '宏 '+c.macro.length;}if(c.kind==='key'||c.kind==='combo'||c.kind==='mouse'||c.kind==='gamepad'){const value=formatVirtualBinding(c.actions);if(value.length){return value;}}return c.name||c.label;}
  private controlTouch(c:VirtualControl,e:TouchEvent):void{
   e.stopPropagation();if(!this.editor){return;}if(e.type===TouchType.Down&&e.changedTouches.length){const t=e.changedTouches[0];this.dragId=t.id;this.dragX=t.windowX;this.dragY=t.windowY;this.dragStartX=c.x;this.dragStartY=c.y;this.selectControl(c);}
@@ -272,53 +274,55 @@ struct VirtualPlanPage {
  @Builder
  private header(){
   Row({space:6}){
-   Button('‹',{type:ButtonType.Normal}).id('virtualPlanBack').width(42).height(42).fontSize(26).padding(0).borderRadius(UiSpace.buttonRadius).clip(true).backgroundColor(UiColor.surface).fontColor(UiColor.text).onClick(()=>{if(!this.onBackPress()){this.getUIContext().getRouter().back();}})
+   UiPageHeader({title:this.tab==='edit'?'按键编辑':'操控方案',backId:'virtualPlanBack',
+    onBack:()=>{if(!this.onBackPress()){this.getUIContext().getRouter().back();}}}).layoutWeight(1)
    if(this.tab==='edit'){
-    Text('按键编辑').fontSize(19).fontColor(UiColor.text).fontWeight(FontWeight.Bold)
-    Blank()
-    Button(this.toolbarOpen?'收起':'展开',{type:ButtonType.Normal}).id('virtualToolbarToggle').height(40).fontSize(13).padding({left:10,right:10}).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>{this.toolbarOpen=!this.toolbarOpen;})
-    Button('保存',{type:ButtonType.Normal}).id('virtualEditSave').width(58).height(40).padding(0).borderRadius(UiSpace.buttonRadius).clip(true).fontSize(13).fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary).onClick(()=>this.saveEditor())
+    Button(this.toolbarOpen?'收起':'展开',{type:ButtonType.Normal}).id('virtualToolbarToggle').accessibilityText(this.toolbarOpen?'收起工具栏':'展开工具栏').height(40).fontSize(UiFont.caption).padding({left:10,right:10}).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>{this.toolbarOpen=!this.toolbarOpen;})
+    Button('保存',{type:ButtonType.Normal}).id('virtualEditSave').accessibilityText('保存操控方案').width(58).height(40).padding(0).borderRadius(UiSpace.buttonRadius).clip(true).fontSize(UiFont.caption).fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary).onClick(()=>this.saveEditor())
    }else{
-    Text('操控方案').fontSize(20).fontColor(UiColor.text).fontWeight(FontWeight.Bold).layoutWeight(1)
-    Button('＋',{type:ButtonType.Normal}).id('virtualCreateMenu').width(42).height(42).padding(0).fontSize(22).borderRadius(UiSpace.buttonRadius).clip(true).backgroundColor(UiColor.surface).fontColor(UiColor.text).onClick(()=>this.newPlan())
+    Button({type:ButtonType.Normal}){
+     SymbolGlyph($r('sys.symbol.plus')).fontSize('20vp').fontColor([UiColor.text]).accessibilityLevel('no')
+    }.id('virtualCreateMenu').accessibilityText('新建方案').width(44).height(44).padding(0).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.surface).onClick(()=>this.newPlan())
    }
   }.width('100%').height(48).constraintSize({minHeight:48,maxHeight:48}).flexShrink(0)
  }
  @Builder
  private tabChip(label:string,value:string){
-  Button({type:ButtonType.Normal}){Row({space:5}){Text(label).fontSize(14).fontWeight(this.tab===value?FontWeight.Bold:FontWeight.Normal).fontColor(this.tab===value?UiColor.primary:UiColor.secondary);if(this.tab===value){Circle().width(6).height(6).fill(UiColor.primary)}}}
-  .layoutWeight(1).height(40).borderRadius(UiSpace.buttonRadius).backgroundColor(this.tab===value?UiColor.primarySoft:UiColor.background).onClick(()=>{this.tab=value;this.search='';this.moreId='';this.inspectId='';})
+  Button({type:ButtonType.Normal}){Row({space:5}){Text(label).fontSize(UiFont.bodySm).fontWeight(this.tab===value?FontWeight.Bold:FontWeight.Normal).fontColor(this.tab===value?UiColor.primary:UiColor.secondary);if(this.tab===value){Circle().width(6).height(6).fill(UiColor.primary)}}}
+  .layoutWeight(1).height(40).borderRadius(UiSpace.buttonRadius).backgroundColor(this.tab===value?UiColor.primarySoft:UiColor.background).accessibilityText(label).accessibilitySelected(this.tab===value).onClick(()=>{this.tab=value;this.search='';this.moreId='';this.inspectId='';})
  }
  @Builder
  private filterChip(label:string,value:string){
-  Button({type:ButtonType.Normal}){Text(label).fontSize(12).fontColor(this.filter===value?UiColor.onPrimary:UiColor.text)}
-  .height(30).padding({left:12,right:12}).borderRadius(15).backgroundColor(this.filter===value?UiColor.primary:UiColor.neutralSoft).onClick(()=>{this.filter=value;})
+  Button({type:ButtonType.Normal}){Text(label).fontSize(UiFont.captionSm).fontColor(this.filter===value?UiColor.onPrimary:UiColor.text)}
+  .height(30).padding({left:UiSpace.gap,right:UiSpace.gap}).borderRadius(UiSpace.buttonRadius).backgroundColor(this.filter===value?UiColor.primary:UiColor.neutralSoft).accessibilityText(label).accessibilitySelected(this.filter===value).onClick(()=>{this.filter=value;})
  }
  @Builder
- private miniButton(label:string,id:string,primary:boolean,available:boolean,action:()=>void){
+ private miniButton(label:string,id:string,primary:boolean,available:boolean,action:()=>void,danger:boolean=false){
   Button({type:ButtonType.Normal}){
-   Text(label).fontSize(13).fontColor(available?(primary?UiColor.onPrimary:UiColor.primary):UiColor.secondary).maxLines(1)
-  }.id(id).height(40).constraintSize({minWidth:64}).padding({left:12,right:12}).borderRadius(UiSpace.buttonRadius).clip(true)
-  .backgroundColor(available?(primary?UiColor.primary:UiColor.primarySoft):UiColor.neutralSoft).enabled(available).onClick(action)
+   Text(label).fontSize(UiFont.caption).fontColor(available?(danger?UiColor.error:primary?UiColor.onPrimary:UiColor.primary):UiColor.secondary).maxLines(1)
+  }.id(id).height(40).constraintSize({minWidth:64}).padding({left:UiSpace.gap,right:UiSpace.gap}).borderRadius(UiSpace.buttonRadius).clip(true)
+  .backgroundColor(available?(danger?UiColor.errorSoft:primary?UiColor.primary:UiColor.primarySoft):UiColor.neutralSoft).enabled(available).accessibilityText(label).onClick(action)
  }
  @Builder
  private localCard(item:StoredVirtualPlan){
-  Column({space:8}){
+  Column({space:UiSpace.gapSm}){
    Row({space:10}){
-    Text(this.controlGlyph(item.plan.source==='builtin'?'key':'folder_list')).fontSize(20).fontColor(UiColor.primary).textAlign(TextAlign.Center).width(44).height(44).backgroundColor(UiColor.primarySoft).borderRadius(12).clip(true)
+    Text(this.controlGlyph(item.plan.source==='builtin'?'key':'folder_list')).accessibilityLevel('no').fontSize(UiFont.section).fontColor(UiColor.primary).textAlign(TextAlign.Center).width(44).height(44).backgroundColor(UiColor.primarySoft).borderRadius(UiSpace.controlRadius).clip(true)
     Column({space:3}){
-     Row({space:6}){Text(this.displayName(item)).fontSize(15).fontWeight(FontWeight.Medium).fontColor(UiColor.text).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1);if(this.selectedId===item.id){Row({space:3}){Text('√').fontSize(10).fontColor(UiColor.primary);Text('当前').fontSize(10).fontColor(UiColor.primary)}.padding({left:6,right:6,top:2,bottom:2}).backgroundColor(UiColor.primarySoft).borderRadius(8)}}
+     Row({space:6}){Text(this.displayName(item)).fontSize(UiFont.item).fontWeight(FontWeight.Medium).fontColor(UiColor.text).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1);if(this.selectedId===item.id){Row({space:3}){SymbolGlyph($r('sys.symbol.checkmark')).fontSize('11vp').fontColor([UiColor.primary]).accessibilityLevel('no');Text('当前').fontSize(UiFont.label).fontColor(UiColor.primary)}.padding({left:6,right:6,top:2,bottom:2}).backgroundColor(UiColor.primarySoft).borderRadius(UiSpace.chipRadius)}}
      Text(this.sourceLabel(item.plan.source)+' · '+item.plan.controls.length+' 个控件'+(item.edited?' · 已编辑':''))
-      .fontSize(11).fontColor(UiColor.secondary).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%')
-     if(!item.plan.canActivate){Text('方案不可激活，请查看兼容报告').fontSize(11).fontColor(UiColor.warning).width('100%')}
+      .fontSize(UiFont.label).fontColor(UiColor.secondary).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%')
+     if(!item.plan.canActivate){Text('方案不可激活，请查看兼容报告').fontSize(UiFont.label).fontColor(UiColor.warning).width('100%')}
     }.layoutWeight(1)
-    Button('⋯',{type:ButtonType.Normal}).id('virtualMore-'+item.id).width(40).height(40).padding(0).fontSize(18).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>{this.moreId=this.moreId===item.id?'':item.id;this.inspectId='';})
+    Button({type:ButtonType.Normal}){
+       SymbolGlyph($r('sys.symbol.more')).fontSize('18vp').fontColor([UiColor.text]).accessibilityLevel('no')
+     }.id('virtualMore-'+item.id).width(40).height(40).padding(0).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.neutralSoft).accessibilityText((this.moreId===item.id?'收起':'展开')+this.displayName(item)+'的更多操作').onClick(()=>{this.moreId=this.moreId===item.id?'':item.id;this.inspectId='';})
    }.width('100%')
    Row({space:6}){
     this.miniButton(this.selectedId===item.id?'已选':'使用','virtualUse-'+item.id,this.selectedId!==item.id,item.plan.canActivate&&this.selectedId!==item.id,()=>this.confirmSelection(item))
     this.miniButton('编辑副本','virtualEdit-'+item.id,false,!this.busy,()=>this.edit(item))
     Blank()
-    Text(this.selectedId===item.id?'已选为当前方案':'未选中').fontSize(11).fontColor(UiColor.secondary)
+    Text(this.selectedId===item.id?'已选为当前方案':'未选中').fontSize(UiFont.label).fontColor(UiColor.secondary)
    }.width('100%')
    if(this.moreId===item.id){
     Column({space:6}){
@@ -327,30 +331,30 @@ struct VirtualPlanPage {
       this.miniButton('更新','virtualUpdate-'+item.id,false,!this.busy&&item.plan.source==='official',()=>this.confirmUpdate(item))
       this.miniButton('兼容报告','virtualInspect-'+item.id,false,true,()=>{this.inspectId=this.inspectId===item.id?'':item.id;})
       this.miniButton('导出','virtualExport-'+item.id,false,!this.busy,()=>this.exportFile(item))
-      this.miniButton('删除','virtualDelete-'+item.id,false,!this.busy,()=>this.confirmDeletePlan(item))
+      this.miniButton('删除','virtualDelete-'+item.id,false,!this.busy,()=>this.confirmDeletePlan(item),true)
       this.miniButton('关闭','virtualMoreClose-'+item.id,false,true,()=>{this.moreId='';})
      }.width('100%')
-     if(!item.identity&&item.plan.source!=='official'){Text('本机或导入方案没有官方标识，不能在线更新').fontSize(11).fontColor(UiColor.secondary).width('100%')}
+     if(!item.identity&&item.plan.source!=='official'){Text('本机或导入方案没有官方标识，不能在线更新').fontSize(UiFont.label).fontColor(UiColor.secondary).width('100%')}
     }.width('100%').padding({top:4})
    }
    if(this.inspectId===item.id){
     Column({space:3}){
-     Text(this.sourceLabel(item.plan.source)+(item.sourceVersion?' · '+item.sourceVersion:'')+'\n原文摘要 '+item.rawSha256).fontSize(11).fontColor(UiColor.secondary).width('100%')
-     ForEach(item.plan.issues,(issue:string)=>{Text(virtualIssueText(issue)).fontSize(11).fontColor(UiColor.secondary).width('100%')},(issue:string,index:number)=>issue+'-'+index.toString())
-     ForEach(item.plan.controls.filter((control:VirtualControl)=>control.issues.length>0),(control:VirtualControl)=>{Text((control.name||control.label)+'：'+control.issues.map((issue:string)=>virtualIssueText(issue)).join('、')).fontSize(11).fontColor(UiColor.secondary).width('100%')},(control:VirtualControl)=>control.id)
-     if(!item.plan.issues.length&&!item.plan.controls.some((control:VirtualControl)=>control.issues.length>0)){Text('未发现兼容性问题').fontSize(11).fontColor(UiColor.success).width('100%')}
-    }.width('100%').padding(8).backgroundColor(UiColor.neutralSoft).borderRadius(10)
+     Text(this.sourceLabel(item.plan.source)+(item.sourceVersion?' · '+item.sourceVersion:'')+'\n原文摘要 '+item.rawSha256).fontSize(UiFont.label).fontColor(UiColor.secondary).width('100%')
+     ForEach(item.plan.issues,(issue:string)=>{Text(virtualIssueText(issue)).fontSize(UiFont.label).fontColor(UiColor.secondary).width('100%')},(issue:string,index:number)=>issue+'-'+index.toString())
+     ForEach(item.plan.controls.filter((control:VirtualControl)=>control.issues.length>0),(control:VirtualControl)=>{Text((control.name||control.label)+'：'+control.issues.map((issue:string)=>virtualIssueText(issue)).join('、')).fontSize(UiFont.label).fontColor(UiColor.secondary).width('100%')},(control:VirtualControl)=>control.id)
+     if(!item.plan.issues.length&&!item.plan.controls.some((control:VirtualControl)=>control.issues.length>0)){Text('未发现兼容性问题').fontSize(UiFont.label).fontColor(UiColor.success).width('100%')}
+    }.width('100%').padding(UiSpace.gapSm).backgroundColor(UiColor.neutralSoft).borderRadius(UiSpace.chipRadius)
    }
-  }.width('100%').padding(12).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
-  .border({width:this.selectedId===item.id?2:1,color:this.selectedId===item.id?UiColor.primary:UiColor.divider})
+  }.width('100%').padding(UiSpace.gap).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
+  .border({width:this.selectedId===item.id?2:0,color:UiColor.primary})
   .clip(true)
  }
  @Builder
  private officialCard(row:LibraryRow){
-  Column({space:8}){
+  Column({space:UiSpace.gapSm}){
    Row({space:10}){
-    Text('▦').fontSize(20).fontColor(UiColor.primary).textAlign(TextAlign.Center).width(44).height(44).backgroundColor(UiColor.primarySoft).borderRadius(12).clip(true)
-    Column({space:3}){Text(row.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor(UiColor.text).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%');Text('官方方案'+(this.downloaded(row)?' · 我的方案已有':'')).fontSize(11).fontColor(UiColor.secondary).width('100%')}.layoutWeight(1)
+    Text('▦').accessibilityLevel('no').fontSize(UiFont.section).fontColor(UiColor.primary).textAlign(TextAlign.Center).width(44).height(44).backgroundColor(UiColor.primarySoft).borderRadius(UiSpace.controlRadius).clip(true)
+    Column({space:3}){Text(row.name).fontSize(UiFont.item).fontWeight(FontWeight.Medium).fontColor(UiColor.text).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%');Text('官方方案'+(this.downloaded(row)?' · 我的方案已有':'')).fontSize(UiFont.label).fontColor(UiColor.secondary).width('100%')}.layoutWeight(1)
    }.width('100%')
    Row({space:6}){
     if(this.downloaded(row)){
@@ -360,20 +364,20 @@ struct VirtualPlanPage {
      this.miniButton('试用','virtualTrial-'+row.index,false,!this.busy,()=>this.download(row,true))
     }
     Blank()
-    Text(this.downloaded(row)?'已保存':'未保存').fontSize(11).fontColor(UiColor.secondary)
+    Text(this.downloaded(row)?'已保存':'未保存').fontSize(UiFont.label).fontColor(UiColor.secondary)
    }.width('100%')
-  }.width('100%').padding(12).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius).border({width:1,color:UiColor.divider}).clip(true)
+  }.width('100%').padding(UiSpace.gap).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius).clip(true)
  }
  @Builder
  private management(){
-  Row({space:8}){
+  Row({space:UiSpace.gapSm}){
    this.tabChip('我的方案','mine')
    this.tabChip('官方方案','official')
   }.width('100%').height(40).constraintSize({minHeight:40,maxHeight:40}).flexShrink(0)
-  Row({space:8}){
-   TextInput({text:this.search,placeholder:this.tab==='official'?'搜索官方方案':'搜索我的方案'}).id('virtualOfficialSearch').layoutWeight(1).height(40).fontSize(13).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.surface).onChange((value:string)=>{this.search=value;})
-   if(this.search.length){Button('清除',{type:ButtonType.Normal}).height(40).fontSize(12).padding({left:10,right:10}).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>{this.search='';})}
-   if(this.tab==='official'){Button('读取目录',{type:ButtonType.Normal}).id('virtualLoadCatalog').height(40).fontSize(12).padding({left:12,right:12}).borderRadius(UiSpace.buttonRadius).clip(true).backgroundColor(UiColor.primarySoft).fontColor(UiColor.primary).enabled(!this.busy&&this.scopeValue!=='unavailable').onClick(()=>this.listOfficial())}
+  Row({space:UiSpace.gapSm}){
+   TextInput({text:this.search,placeholder:this.tab==='official'?'搜索官方方案':'搜索我的方案'}).id('virtualOfficialSearch').accessibilityText(this.tab==='official'?'搜索官方方案':'搜索我的方案').layoutWeight(1).height(40).fontSize(UiFont.caption).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.surface).onChange((value:string)=>{this.search=value;})
+   if(this.search.length){Button('清除',{type:ButtonType.Normal}).accessibilityText('清除搜索内容').height(40).fontSize(UiFont.captionSm).padding({left:10,right:10}).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>{this.search='';})}
+   if(this.tab==='official'){Button('读取目录',{type:ButtonType.Normal}).id('virtualLoadCatalog').accessibilityText('读取官方方案目录').height(40).fontSize(UiFont.captionSm).padding({left:UiSpace.gap,right:UiSpace.gap}).borderRadius(UiSpace.buttonRadius).clip(true).backgroundColor(UiColor.primarySoft).fontColor(UiColor.primary).enabled(!this.busy&&this.scopeValue!=='unavailable').onClick(()=>this.listOfficial())}
   }.width('100%').height(40).constraintSize({minHeight:40,maxHeight:40}).flexShrink(0)
   Row({space:6}){
    if(this.tab==='mine'){
@@ -389,31 +393,31 @@ struct VirtualPlanPage {
    Scroll(){Row({space:6}){this.filterChip('全部','all');this.filterChip('官方','official');this.filterChip('本机','local');this.filterChip('导入','import')}}.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').height(32).constraintSize({minHeight:32,maxHeight:32})
   }
   Scroll(){
-   Column({space:8}){
-    Text(this.libraryHint()).fontSize(11).fontColor(UiColor.secondary).width('100%')
+   Column({space:UiSpace.gapSm}){
+    Text(this.libraryHint()).fontSize(UiFont.label).fontColor(UiColor.secondary).width('100%')
     if(this.tab==='mine'){
-     if(!this.visibleLocal().length){Text(this.local.length?'没有符合条件的方案':'还没有方案，点击新建、导入或保存官方方案').fontSize(13).fontColor(UiColor.secondary).padding(16).width('100%').textAlign(TextAlign.Center)}
+     if(!this.visibleLocal().length){Text(this.local.length?'没有符合条件的方案':'还没有方案，点击新建、导入或保存官方方案').fontSize(UiFont.caption).fontColor(UiColor.secondary).padding(UiSpace.panel).width('100%').textAlign(TextAlign.Center)}
      GridRow({columns:this.pageW>720?2:1,gutter:{x:10,y:8}}){
       ForEach(this.visibleLocal(),(item:StoredVirtualPlan)=>{GridCol(){this.localCard(item)}},(item:StoredVirtualPlan)=>item.id)
      }.width('100%')
     }else{
-     if(!this.visibleOfficial().length){Text(this.official.length?'没有匹配的官方方案':'点击读取目录，按需获取官方方案').fontSize(13).fontColor(UiColor.secondary).padding(16).width('100%').textAlign(TextAlign.Center)}
+     if(!this.visibleOfficial().length){Text(this.official.length?'没有匹配的官方方案':'点击读取目录，按需获取官方方案').fontSize(UiFont.caption).fontColor(UiColor.secondary).padding(UiSpace.panel).width('100%').textAlign(TextAlign.Center)}
      GridRow({columns:this.pageW>720?2:1,gutter:{x:10,y:8}}){
       ForEach(this.visibleOfficial(),(row:LibraryRow)=>{GridCol(){this.officialCard(row)}},(row:LibraryRow)=>row.identity+'|'+row.index.toString())
      }.width('100%')
     }
    }.width('100%').justifyContent(FlexAlign.Start)
-  }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Auto)
+  }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
  }
  @Builder
  private categoryChip(label:string,index:number){
-  Button({type:ButtonType.Normal}){Text(label).fontSize(12).fontColor(this.addCategory===index?UiColor.onPrimary:UiColor.text)}
-  .height(30).padding({left:12,right:12}).borderRadius(15).backgroundColor(this.addCategory===index?UiColor.primary:UiColor.neutralSoft).onClick(()=>{this.addCategory=index;})
+  Button({type:ButtonType.Normal}){Text(label).fontSize(UiFont.captionSm).fontColor(this.addCategory===index?UiColor.onPrimary:UiColor.text)}
+  .height(30).padding({left:UiSpace.gap,right:UiSpace.gap}).borderRadius(UiSpace.buttonRadius).backgroundColor(this.addCategory===index?UiColor.primary:UiColor.neutralSoft).accessibilityText(label).accessibilitySelected(this.addCategory===index).onClick(()=>{this.addCategory=index;})
  }
  @Builder
  private paletteItem(label:string,kind:string){
-  Button({type:ButtonType.Normal}){Text(label).fontSize(12).fontColor(UiColor.primary).maxLines(1)}
-  .height(36).padding({left:12,right:12}).borderRadius(UiSpace.buttonRadius).clip(true).backgroundColor(UiColor.primarySoft).margin({right:6,bottom:6}).onClick(()=>this.addControl(kind))
+  Button({type:ButtonType.Normal}){Text(label).fontSize(UiFont.captionSm).fontColor(UiColor.primary).maxLines(1)}
+  .height(36).padding({left:UiSpace.gap,right:UiSpace.gap}).borderRadius(UiSpace.buttonRadius).clip(true).backgroundColor(UiColor.primarySoft).margin({right:6,bottom:6}).accessibilityText('添加'+label).onClick(()=>this.addControl(kind))
  }
  @Builder
  private addPalette(){
@@ -427,11 +431,15 @@ struct VirtualPlanPage {
  }
  @Builder
  private editorToolbar(){
-  Column({space:8}){
+  Column({space:UiSpace.gapSm}){
    Row({space:6}){
-    TextInput({text:this.planName,placeholder:'方案名称'}).id('virtualPlanName').layoutWeight(1).height(38).fontSize(13).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.background).onChange((value:string)=>{this.planName=value;this.editor?.rename(value);})
-    Button('↶',{type:ButtonType.Normal}).id('virtualEditUndo').width(40).height(38).padding(0).fontSize(18).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>{this.editor?.undo();this.syncEditor();})
-    Button('↷',{type:ButtonType.Normal}).id('virtualEditRedo').width(40).height(38).padding(0).fontSize(18).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>{this.editor?.redo();this.syncEditor();})
+    TextInput({text:this.planName,placeholder:'方案名称'}).id('virtualPlanName').accessibilityText('操控方案名称').layoutWeight(1).height(38).fontSize(UiFont.caption).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.background).onChange((value:string)=>{this.planName=value;this.editor?.rename(value);})
+    Button({type:ButtonType.Normal}){
+       SymbolGlyph($r('sys.symbol.undo')).fontSize('18vp').fontColor([UiColor.text]).accessibilityLevel('no')
+     }.id('virtualEditUndo').width(40).height(38).padding(0).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.neutralSoft).accessibilityText('撤销').onClick(()=>{this.editor?.undo();this.syncEditor();})
+    Button({type:ButtonType.Normal}){
+       SymbolGlyph($r('sys.symbol.redo')).fontSize('18vp').fontColor([UiColor.text]).accessibilityLevel('no')
+     }.id('virtualEditRedo').width(40).height(38).padding(0).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.neutralSoft).accessibilityText('重做').onClick(()=>{this.editor?.redo();this.syncEditor();})
    }.width('100%')
    if(this.toolbarOpen){
     Row({space:6}){
@@ -439,7 +447,7 @@ struct VirtualPlanPage {
      this.miniButton('载入草稿','virtualDraftLoad',false,true,()=>this.loadDraft())
      this.miniButton('视角设置','virtualCameraSettings',false,this.hasCamera(),()=>{this.showCamera=!this.showCamera;})
      Blank()
-     Text(this.controls.length+' 个控件').fontSize(11).fontColor(UiColor.secondary)
+     Text(this.controls.length+' 个控件').fontSize(UiFont.label).fontColor(UiColor.secondary)
     }.width('100%')
     Scroll(){Row({space:6}){this.categoryChip('按键',0);this.categoryChip('指针',1);this.categoryChip('视角',2);this.categoryChip('功能',3);this.categoryChip('容器',4)}}.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').height(32)
     this.addPalette()
@@ -450,14 +458,14 @@ struct VirtualPlanPage {
  private previewControl(control:VirtualControl){
   Stack({alignContent:Alignment.Center}){
    if(control.kind==='direction'){
-    Text('▲').fontSize(9).fontColor(Color.White).position({left:this.previewPosition(control).size/2-4,top:3})
-    Text('◀').fontSize(9).fontColor(Color.White).position({left:4,top:this.previewPosition(control).size/2-6})
-    Text('▼').fontSize(9).fontColor(Color.White).position({left:this.previewPosition(control).size/2-4,top:this.previewPosition(control).size-13})
-    Text('▶').fontSize(9).fontColor(Color.White).position({left:this.previewPosition(control).size-11,top:this.previewPosition(control).size/2-6})
-    Text('●').fontSize(12).fontColor(Color.White)
+    Text('▲').fontSize(9).fontColor(this.controlInk(control)).position({left:this.previewPosition(control).size/2-4,top:3})
+    Text('◀').fontSize(9).fontColor(this.controlInk(control)).position({left:4,top:this.previewPosition(control).size/2-6})
+    Text('▼').fontSize(9).fontColor(this.controlInk(control)).position({left:this.previewPosition(control).size/2-4,top:this.previewPosition(control).size-13})
+    Text('▶').fontSize(9).fontColor(this.controlInk(control)).position({left:this.previewPosition(control).size-11,top:this.previewPosition(control).size/2-6})
+    Text('●').fontSize(UiFont.captionSm).fontColor(this.controlInk(control))
    }else{
-    Text(this.controlGlyph(control.kind)).fontSize(14).fontColor(Color.White)
-    if(this.controlDraftLabel(control).length){Text(this.controlDraftLabel(control)).fontSize(9).fontColor(Color.White).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).width(this.previewPosition(control).size-8).textAlign(TextAlign.Center).position({left:4,top:this.previewPosition(control).size-14})}
+    Text(this.controlGlyph(control.kind)).fontSize(UiFont.bodySm).fontColor(this.controlInk(control))
+    if(this.controlDraftLabel(control).length){Text(this.controlDraftLabel(control)).fontSize(9).fontColor(this.controlInk(control)).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).width(this.previewPosition(control).size-8).textAlign(TextAlign.Center).position({left:4,top:this.previewPosition(control).size-14})}
    }
    if(control.extra.pressAndLock){Text('锁').fontSize(8).fontColor(UiColor.warning).position({left:4,top:2})}
    if(!control.enabled){Text('禁用').fontSize(8).fontColor(UiColor.error).position({left:4,top:2})}
@@ -476,100 +484,113 @@ struct VirtualPlanPage {
  private editorCanvas(){
   Stack({alignContent:Alignment.TopStart}){
    if(this.preview().complete){ForEach(this.controls.filter((control:VirtualControl)=>!control.ownerId),(control:VirtualControl)=>{this.previewControl(control)},(control:VirtualControl)=>control.id)}
-   else{Text(this.mainPage()?'窗口太小，无法安全预览所有按键':'横屏后可完整预览按键').fontSize(13).fontColor(Color.White).padding(10)}
-   Button('＋',{type:ButtonType.Normal}).id('virtualAddControl').width(40).height(40).fontSize(22).padding(0).borderRadius(20).clip(true).backgroundColor(UiColor.primary).fontColor(UiColor.onPrimary).position({right:8,top:8}).onClick(()=>{this.toolbarOpen=true;})
+   else{Text(this.mainPage()?'窗口太小，无法安全预览所有按键':'横屏后可完整预览按键').fontSize(UiFont.caption).fontColor(UiColor.onMedia).padding(10)}
+   Button({type:ButtonType.Normal}){
+       SymbolGlyph($r('sys.symbol.plus')).fontSize('22vp').fontColor([UiColor.onPrimary]).accessibilityLevel('no')
+     }.id('virtualAddControl').width(40).height(40).padding(0).borderRadius('50%').clip(true).backgroundColor(UiColor.primary).position({right:8,top:8}).accessibilityText('添加控件').onClick(()=>{this.toolbarOpen=true;})
    if(this.editFolder){
     Column({space:6}){
-     Row({space:6}){Text('功能夹内容').fontSize(12).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1);Button('返回',{type:ButtonType.Normal}).height(30).fontSize(11).padding({left:8,right:8}).borderRadius(9).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>{this.editFolder='';})}
+     Row({space:6}){
+      Button({type:ButtonType.Normal}){
+       SymbolGlyph($r('sys.symbol.chevron_left')).fontSize('16vp').fontColor([UiColor.text]).accessibilityLevel('no')
+      }.width(30).height(30).padding(0).borderRadius(UiSpace.chipRadius).backgroundColor(UiColor.neutralSoft).accessibilityText('返回').onClick(()=>{this.editFolder='';})
+      Text('功能夹内容').fontSize(UiFont.captionSm).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1)
+     }
      Scroll(){Column({space:4}){
-      if(!this.folderChildren().length){Text('功能夹为空，可在上方容器分类中添加按键').fontSize(11).fontColor(UiColor.secondary).width('100%')}
-      ForEach(this.folderChildren(),(child:VirtualControl)=>{Button({type:ButtonType.Normal}){Row({space:6}){Text(this.controlGlyph(child.kind)).fontSize(12).fontColor(UiColor.primary);Text(child.name||child.label).fontSize(12).fontColor(UiColor.text).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)}}.width('100%').height(34).padding({left:8,right:8}).borderRadius(9).backgroundColor(child.id===this.selected?UiColor.primarySoft:UiColor.background).onClick(()=>this.selectControl(child))},(child:VirtualControl)=>child.id)
-     }.width('100%')}.layoutWeight(1).width('100%')
-    }.width(150).height(Math.max(96,this.canvasH-16)).padding(8).position({left:8,top:8}).backgroundColor(UiColor.surface).borderRadius(12).clip(true)
+      if(!this.folderChildren().length){Text('功能夹为空，可在上方容器分类中添加按键').fontSize(UiFont.label).fontColor(UiColor.secondary).width('100%')}
+      ForEach(this.folderChildren(),(child:VirtualControl)=>{Button({type:ButtonType.Normal}){Row({space:6}){Text(this.controlGlyph(child.kind)).fontSize(UiFont.captionSm).fontColor(UiColor.primary);Text(child.name||child.label).fontSize(UiFont.captionSm).fontColor(UiColor.text).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)}}.width('100%').height(34).padding({left:UiSpace.gapSm,right:UiSpace.gapSm}).borderRadius(UiSpace.chipRadius).backgroundColor(child.id===this.selected?UiColor.primarySoft:UiColor.background).accessibilityText(child.name||child.label).accessibilitySelected(child.id===this.selected).onClick(()=>this.selectControl(child))},(child:VirtualControl)=>child.id)
+     }.width('100%')}.layoutWeight(1).width('100%').scrollBar(BarState.Off)
+    }.width(150).height(Math.max(96,this.canvasH-16)).padding(UiSpace.gapSm).position({left:8,top:8}).backgroundColor(UiColor.surface).borderRadius(UiSpace.controlRadius).clip(true)
    }
-  }.id('virtualEditCanvas').width('100%').layoutWeight(1).constraintSize({minHeight:150}).backgroundColor('#304967').clip(true).onAreaChange((_old:Area,area:Area)=>{this.canvasW=Number(area.width);this.canvasH=Number(area.height);})
+  }.id('virtualEditCanvas').width('100%').layoutWeight(1).constraintSize({minHeight:150}).backgroundColor(UiColor.planCanvas).clip(true).onAreaChange((_old:Area,area:Area)=>{this.canvasW=Number(area.width);this.canvasH=Number(area.height);})
  }
  @Builder
  private macroPanel(){
   Column({space:6}){
-   Row({space:6}){Text('宏步骤').fontSize(12).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1);Text(this.macroOfSelected().length+' 步').fontSize(11).fontColor(UiColor.secondary)}
+   Row({space:6}){Text('宏步骤').fontSize(UiFont.captionSm).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1);Text(this.macroOfSelected().length+' 步').fontSize(UiFont.label).fontColor(UiColor.secondary)}
    ForEach(this.macroOfSelected(),(step:VirtualMacroStep,index:number)=>{
     Row({space:6}){
-     Text((index+1).toString()).fontSize(11).fontColor(UiColor.secondary).width(16)
-     Text(this.macroStepLabel(step)).fontSize(12).fontColor(step.action==='delay'?UiColor.secondary:UiColor.text).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
+     Text((index+1).toString()).fontSize(UiFont.label).fontColor(UiColor.secondary).width(16)
+     Text(this.macroStepLabel(step)).fontSize(UiFont.captionSm).fontColor(step.action==='delay'?UiColor.secondary:UiColor.text).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
      if(step.action==='delay'){
-      TextInput({text:step.delayMs.toString()}).width(58).height(30).fontSize(11).borderRadius(8).backgroundColor(UiColor.background).onChange((value:string)=>this.setMacroDelay(index,value))
-      Text('ms').fontSize(10).fontColor(UiColor.secondary)
+      TextInput({text:step.delayMs.toString()}).accessibilityText('第'+(index+1)+'步延迟，毫秒').width(58).height(30).fontSize(UiFont.label).borderRadius(UiSpace.chipRadius).backgroundColor(UiColor.background).onChange((value:string)=>this.setMacroDelay(index,value))
+      Text('ms').fontSize(UiFont.label).fontColor(UiColor.secondary)
      }
-     Button('↑',{type:ButtonType.Normal}).width(30).height(30).padding(0).fontSize(12).borderRadius(8).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>this.moveMacro(index,-1))
-     Button('↓',{type:ButtonType.Normal}).width(30).height(30).padding(0).fontSize(12).borderRadius(8).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>this.moveMacro(index,1))
-     Button('×',{type:ButtonType.Normal}).width(30).height(30).padding(0).fontSize(14).borderRadius(8).backgroundColor(UiColor.errorSoft).fontColor(UiColor.error).onClick(()=>this.removeMacro(index))
+     Button({type:ButtonType.Normal}){
+       SymbolGlyph($r('sys.symbol.arrow_up')).fontSize('12vp').fontColor([UiColor.text]).accessibilityLevel('no')
+     }.width(30).height(30).padding(0).borderRadius(UiSpace.chipRadius).backgroundColor(UiColor.neutralSoft).accessibilityText('上移第'+(index+1)+'个宏步骤').onClick(()=>this.moveMacro(index,-1))
+     Button({type:ButtonType.Normal}){
+       SymbolGlyph($r('sys.symbol.arrow_down')).fontSize('12vp').fontColor([UiColor.text]).accessibilityLevel('no')
+     }.width(30).height(30).padding(0).borderRadius(UiSpace.chipRadius).backgroundColor(UiColor.neutralSoft).accessibilityText('下移第'+(index+1)+'个宏步骤').onClick(()=>this.moveMacro(index,1))
+     Button({type:ButtonType.Normal}){
+      SymbolGlyph($r('sys.symbol.xmark')).fontSize('14vp').fontColor([UiColor.error]).accessibilityLevel('no')
+     }.width(30).height(30).padding(0).borderRadius(UiSpace.chipRadius).backgroundColor(UiColor.errorSoft).accessibilityText('删除第'+(index+1)+'个宏步骤').onClick(()=>this.removeMacro(index))
     }.width('100%').height(34)
    },(step:VirtualMacroStep,index:number)=>index.toString()+'-'+step.action+'-'+step.token)
    Row({space:6}){
-    TextInput({text:this.macroKey,placeholder:'按键，如 A'}).width(70).height(34).fontSize(11).borderRadius(8).backgroundColor(UiColor.background).onChange((value:string)=>{this.macroKey=value;})
-    TextInput({text:this.macroDelay.toString(),placeholder:'300'}).width(54).height(34).fontSize(11).borderRadius(8).backgroundColor(UiColor.background).onChange((value:string)=>{this.macroDelay=Number(value)||0;})
-    Text('ms').fontSize(10).fontColor(UiColor.secondary)
+    TextInput({text:this.macroKey,placeholder:'按键，如 A'}).accessibilityText('宏按键').width(70).height(34).fontSize(UiFont.label).borderRadius(UiSpace.chipRadius).backgroundColor(UiColor.background).onChange((value:string)=>{this.macroKey=value;})
+    TextInput({text:this.macroDelay.toString(),placeholder:'300'}).accessibilityText('宏延迟，毫秒').width(54).height(34).fontSize(UiFont.label).borderRadius(UiSpace.chipRadius).backgroundColor(UiColor.background).onChange((value:string)=>{this.macroDelay=Number(value)||0;})
+    Text('ms').fontSize(UiFont.label).fontColor(UiColor.secondary)
     this.miniButton('点击','virtualMacroClick',false,true,()=>this.appendMacro('click'))
     this.miniButton('按下','virtualMacroPress',false,true,()=>this.appendMacro('press'))
     this.miniButton('抬起','virtualMacroRelease',false,true,()=>this.appendMacro('release'))
     this.miniButton('延时','virtualMacroDelay',false,true,()=>this.appendMacro('delay'))
    }.width('100%')
-  }.width('100%').padding(8).backgroundColor(UiColor.neutralSoft).borderRadius(10)
+  }.width('100%').padding(UiSpace.gapSm).backgroundColor(UiColor.neutralSoft).borderRadius(UiSpace.chipRadius)
  }
  private macroOfSelected():VirtualMacroStep[]{const c=this.findSelected();return c?c.macro:[];}
  private macroStepLabel(step:VirtualMacroStep):string{if(step.action==='delay'){return '等待间隔';}const name=step.keyLabel||step.keyName||step.token;const verb=step.action==='press'?'按下':step.action==='release'?'抬起':'点击';return verb+' '+name;}
  @Builder
  private propertiesPanel(){
-  Column({space:8}){
+  Column({space:UiSpace.gapSm}){
    Row({space:6}){
-    Text(this.selected?'控件属性':'未选择控件').fontSize(13).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1)
-    if(this.selected){Text(this.selectedKindLabel()).fontSize(11).fontColor(UiColor.primary).padding({left:8,right:8,top:2,bottom:2}).backgroundColor(UiColor.primarySoft).borderRadius(8)}
+    Text(this.selected?'控件属性':'未选择控件').fontSize(UiFont.caption).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1)
+    if(this.selected){Text(this.selectedKindLabel()).fontSize(UiFont.label).fontColor(UiColor.primary).padding({left:UiSpace.gapSm,right:UiSpace.gapSm,top:2,bottom:2}).backgroundColor(UiColor.primarySoft).borderRadius(UiSpace.chipRadius)}
    }.width('100%')
    if(!this.selected){
-    Text('点选画布中的控件，可在此调整名称、大小、透明度、锁定、拖动、显示和灵敏度。').fontSize(12).fontColor(UiColor.secondary).width('100%')
+    Text('点选画布中的控件，可在此调整名称、大小、透明度、锁定、拖动、显示和灵敏度。').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width('100%')
    }else{
     Scroll(){
-     Column({space:8}){
+     Column({space:UiSpace.gapSm}){
       Row({space:6}){
-       Text('名称').fontSize(12).fontColor(UiColor.secondary).width(40)
-       TextInput({text:this.itemName,placeholder:'显示名称'}).id('virtualControlName').layoutWeight(1).height(36).fontSize(12).borderRadius(8).backgroundColor(UiColor.background).onChange((v:string)=>{this.itemName=v;})
+       Text('名称').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width(40)
+       TextInput({text:this.itemName,placeholder:'显示名称'}).id('virtualControlName').accessibilityText('控件名称').layoutWeight(1).height(36).fontSize(UiFont.captionSm).borderRadius(UiSpace.chipRadius).backgroundColor(UiColor.background).onChange((v:string)=>{this.itemName=v;})
        this.miniButton('应用','virtualApplyControl',true,true,()=>this.applyControl())
       }.width('100%')
-      Text('修改名称、绑定、大小、透明度、显示或灵敏度后，请点“应用”写入草稿。').fontSize(11).fontColor(UiColor.secondary).width('100%')
+      Text('修改名称、绑定、大小、透明度、显示或灵敏度后，请点“应用”写入草稿。').fontSize(UiFont.label).fontColor(UiColor.secondary).width('100%')
       if(this.selectedSupportsBinding()){
-       Row({space:6}){Text('绑定').fontSize(12).fontColor(UiColor.secondary).width(40);TextInput({text:this.binding,placeholder:'Ctrl + A'}).id('virtualBinding').layoutWeight(1).height(36).fontSize(12).borderRadius(8).backgroundColor(UiColor.background).onChange((v:string)=>{this.binding=v;})}.width('100%')
+       Row({space:6}){Text('绑定').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width(40);TextInput({text:this.binding,placeholder:'Ctrl + A'}).id('virtualBinding').accessibilityText('绑定按键').layoutWeight(1).height(36).fontSize(UiFont.captionSm).borderRadius(UiSpace.chipRadius).backgroundColor(UiColor.background).onChange((v:string)=>{this.binding=v;})}.width('100%')
       }
       Row({space:6}){
-       Text('大小').fontSize(12).fontColor(UiColor.secondary).width(40)
-       Slider({value:this.radius,min:16,max:100,step:1}).width(110).selectedColor(UiColor.primary).onChange((v:number)=>{this.radius=v;})
-       Text(Math.round(this.radius)+'px').fontSize(11).fontColor(UiColor.secondary)
-       Text('透明').fontSize(12).fontColor(UiColor.secondary).width(32)
-       Slider({value:this.controlOpacity,min:0.1,max:1,step:0.05}).width(96).selectedColor(UiColor.primary).onChange((v:number)=>{this.controlOpacity=v;})
+       Text('大小').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width(40)
+       Slider({value:this.radius,min:16,max:100,step:1}).accessibilityText('控件大小').width(110).selectedColor(UiColor.primary).onChange((v:number)=>{this.radius=v;})
+       Text(Math.round(this.radius)+'px').fontSize(UiFont.label).fontColor(UiColor.secondary)
+       Text('透明').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width(32)
+       Slider({value:this.controlOpacity,min:0.1,max:1,step:0.05}).accessibilityText('控件透明度').width(96).selectedColor(UiColor.primary).onChange((v:number)=>{this.controlOpacity=v;})
       }.width('100%')
-      Row({space:8}){
-       Row({space:4}){Text('显示').fontSize(12).fontColor(UiColor.secondary);Toggle({type:ToggleType.Switch,isOn:this.extraVisible}).width(42).height(24).onChange((v:boolean)=>{this.extraVisible=v;})}
-       if(this.selectedSupportsLock()){Row({space:4}){Text('锁定').fontSize(12).fontColor(UiColor.secondary);Toggle({type:ToggleType.Switch,isOn:this.extraLock}).width(42).height(24).onChange((v:boolean)=>{this.extraLock=v;})}}
-       if(this.selectedSupportsDrag()){Row({space:4}){Text('拖动').fontSize(12).fontColor(UiColor.secondary);Toggle({type:ToggleType.Switch,isOn:this.extraDrag}).width(42).height(24).onChange((v:boolean)=>{this.extraDrag=v;})}}
+      Row({space:UiSpace.gapSm}){
+       Row({space:4}){Text('显示').fontSize(UiFont.captionSm).fontColor(UiColor.secondary);Toggle({type:ToggleType.Switch,isOn:this.extraVisible}).accessibilityText('显示控件').width(42).height(24).onChange((v:boolean)=>{this.extraVisible=v;})}
+       if(this.selectedSupportsLock()){Row({space:4}){Text('锁定').fontSize(UiFont.captionSm).fontColor(UiColor.secondary);Toggle({type:ToggleType.Switch,isOn:this.extraLock}).accessibilityText('按住锁定').width(42).height(24).onChange((v:boolean)=>{this.extraLock=v;})}}
+       if(this.selectedSupportsDrag()){Row({space:4}){Text('拖动').fontSize(UiFont.captionSm).fontColor(UiColor.secondary);Toggle({type:ToggleType.Switch,isOn:this.extraDrag}).accessibilityText('允许拖动').width(42).height(24).onChange((v:boolean)=>{this.extraDrag=v;})}}
       }.width('100%')
       if(this.selectedKind()==='direction'){
-       Row({space:6}){Text('死区').fontSize(12).fontColor(UiColor.secondary).width(40);Slider({value:this.extraDeadzone,min:0,max:50,step:1}).width(120).selectedColor(UiColor.primary).onChange((v:number)=>{this.extraDeadzone=v;});Text(Math.round(this.extraDeadzone)+'%').fontSize(11).fontColor(UiColor.secondary)}.width('100%')
+       Row({space:6}){Text('死区').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width(40);Slider({value:this.extraDeadzone,min:0,max:50,step:1}).accessibilityText('方向死区').width(120).selectedColor(UiColor.primary).onChange((v:number)=>{this.extraDeadzone=v;});Text(Math.round(this.extraDeadzone)+'%').fontSize(UiFont.label).fontColor(UiColor.secondary)}.width('100%')
       }
       if(this.selectedKind()==='wheel'){
-       Row({space:6}){Text('灵敏度').fontSize(12).fontColor(UiColor.secondary).width(40);Slider({value:this.extraSensitivity,min:0,max:100,step:1}).width(120).selectedColor(UiColor.primary).onChange((v:number)=>{this.extraSensitivity=v;});Text(Math.round(this.extraSensitivity).toString()).fontSize(11).fontColor(UiColor.secondary)}.width('100%')
+       Row({space:6}){Text('灵敏度').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width(40);Slider({value:this.extraSensitivity,min:0,max:100,step:1}).accessibilityText('灵敏度').width(120).selectedColor(UiColor.primary).onChange((v:number)=>{this.extraSensitivity=v;});Text(Math.round(this.extraSensitivity).toString()).fontSize(UiFont.label).fontColor(UiColor.secondary)}.width('100%')
       }
       if(this.selectedKind()==='wheel'){
-       Row({space:6}){Text('方向').fontSize(12).fontColor(UiColor.secondary).width(40);this.miniButton('向上','virtualWheelUp',false,true,()=>this.setWheelDirection('up'));this.miniButton('向下','virtualWheelDown',false,true,()=>this.setWheelDirection('down'))}.width('100%')
+       Row({space:6}){Text('方向').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width(40);this.miniButton('向上','virtualWheelUp',false,true,()=>this.setWheelDirection('up'));this.miniButton('向下','virtualWheelDown',false,true,()=>this.setWheelDirection('down'))}.width('100%')
       }
       if(this.selectedKind()==='macro'){this.macroPanel()}
       Row({space:6}){
        this.miniButton('复制控件','virtualCopyControl',false,true,()=>this.duplicateControl())
-       this.miniButton('删除控件','virtualDeleteControl',false,true,()=>this.confirmRemoveControl())
+       this.miniButton('删除控件','virtualDeleteControl',false,true,()=>this.confirmRemoveControl(),true)
        Blank()
-       Text('位置 '+Math.round(this.selectedX*100)+'% / '+Math.round(this.selectedY*100)+'%').fontSize(11).fontColor(UiColor.secondary)
+       Text('位置 '+Math.round(this.selectedX*100)+'% / '+Math.round(this.selectedY*100)+'%').fontSize(UiFont.label).fontColor(UiColor.secondary)
       }.width('100%')
      }.width('100%')
-    }.scrollable(ScrollDirection.Vertical).scrollBar(BarState.Auto).width('100%').constraintSize({minHeight:120,maxHeight:this.mainPage()?210:240})
+    }.scrollable(ScrollDirection.Vertical).scrollBar(BarState.Off).width('100%').constraintSize({minHeight:120,maxHeight:this.mainPage()?210:240})
    }
   }.width('100%').padding(10).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
  }
@@ -581,8 +602,8 @@ struct VirtualPlanPage {
  @Builder
  private cameraSettings(){
   Column({space:6}){
-   Row({space:6}){Text('手动相对视角').fontSize(12).fontColor(UiColor.text).layoutWeight(1);Toggle({type:ToggleType.Switch,isOn:this.cameraOn}).onChange((value:boolean)=>{this.cameraOn=value;})}.width('100%')
-   Row({space:6}){Text('横向').fontSize(12).fontColor(UiColor.secondary).width(32);Slider({value:this.cameraX,min:0.1,max:5,step:0.1}).width(100).selectedColor(UiColor.primary).onChange((value:number)=>{this.cameraX=value;});Text('纵向').fontSize(12).fontColor(UiColor.secondary).width(32);Slider({value:this.cameraY,min:0.1,max:5,step:0.1}).width(100).selectedColor(UiColor.primary).onChange((value:number)=>{this.cameraY=value;});this.miniButton('应用','virtualCameraApply',true,true,()=>this.applyCamera())}.width('100%')
+   Row({space:6}){Text('手动相对视角').fontSize(UiFont.captionSm).fontColor(UiColor.text).layoutWeight(1);Toggle({type:ToggleType.Switch,isOn:this.cameraOn}).accessibilityText('手动相对视角').onChange((value:boolean)=>{this.cameraOn=value;})}.width('100%')
+   Row({space:6}){Text('横向').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width(32);Slider({value:this.cameraX,min:0.1,max:5,step:0.1}).accessibilityText('横向灵敏度').width(100).selectedColor(UiColor.primary).onChange((value:number)=>{this.cameraX=value;});Text('纵向').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width(32);Slider({value:this.cameraY,min:0.1,max:5,step:0.1}).accessibilityText('纵向灵敏度').width(100).selectedColor(UiColor.primary).onChange((value:number)=>{this.cameraY=value;});this.miniButton('应用','virtualCameraApply',true,true,()=>this.applyCamera())}.width('100%')
   }.width('100%').padding(10).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
  }
  @Builder
@@ -591,9 +612,9 @@ struct VirtualPlanPage {
    this.editorToolbar()
    if(!this.mainPage()){
     Column({space:6}){
-     Text('横屏后编辑按键布局').fontSize(16).fontColor(UiColor.text).fontWeight(FontWeight.Medium)
-     Text('当前为窄窗预览，可继续浏览方案库；横屏后可完整拖放按键。').fontSize(12).fontColor(UiColor.secondary).textAlign(TextAlign.Center)
-    }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(16).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
+     Text('横屏后编辑按键布局').fontSize(UiFont.body).fontColor(UiColor.text).fontWeight(FontWeight.Medium)
+     Text('当前为窄窗预览，可继续浏览方案库；横屏后可完整拖放按键。').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).textAlign(TextAlign.Center)
+    }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(UiSpace.panel).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
    }else{
     this.editorCanvas()
     if(this.showCamera){this.cameraSettings()}
@@ -607,17 +628,17 @@ struct VirtualPlanPage {
    this.header()
    if(this.leavingEditor){
     Column({space:10}){
-     Text('有未保存的修改').fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiColor.text)
-     Text('保存后写入本机副本；放弃会丢失本次编辑。').fontSize(12).fontColor(UiColor.secondary)
-     Row({space:8}){
+     Text('有未保存的修改').fontSize(UiFont.body).fontWeight(FontWeight.Medium).fontColor(UiColor.text)
+     Text('保存后写入本机副本；放弃会丢失本次编辑。').fontSize(UiFont.captionSm).fontColor(UiColor.secondary)
+     Row({space:UiSpace.gapSm}){
       this.miniButton('保存','virtualExitSave',true,true,()=>this.saveEditor())
-      this.miniButton('放弃修改','virtualExitDiscard',false,true,()=>this.discardEditor())
+      this.miniButton('放弃修改','virtualExitDiscard',false,true,()=>this.discardEditor(),true)
       this.miniButton('继续编辑','virtualExitContinue',false,true,()=>{this.leavingEditor=false;})
      }.width('100%')
-    }.width('100%').padding(16).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius).layoutWeight(1).justifyContent(FlexAlign.Center)
+    }.width('100%').padding(UiSpace.panel).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius).layoutWeight(1).justifyContent(FlexAlign.Center)
    }else if(this.tab==='edit'){this.editorArea()}
    else{this.management()}
-   if(this.message.length&&this.message!=='选择或导入操控方案'){Text(this.message).fontSize(11).fontColor(UiColor.secondary).maxLines(2).width('100%')}
-  }.id('virtualPlanRoot').width('100%').height('100%').padding({left:12,right:12,top:this.safeTop+6,bottom:this.safeBottom+6}).backgroundColor(UiColor.background).justifyContent(FlexAlign.Start).expandSafeArea([SafeAreaType.SYSTEM],[SafeAreaEdge.TOP,SafeAreaEdge.BOTTOM]).onAreaChange((_old:Area,area:Area)=>{this.pageW=Number(area.width);this.pageH=Number(area.height);if(this.pageW<=this.pageH){this.dragId=-1;}})
+   if(this.message.length&&this.message!=='选择或导入操控方案'){Text(this.message).fontSize(UiFont.label).fontColor(UiColor.secondary).maxLines(2).width('100%')}
+  }.id('virtualPlanRoot').width('100%').height('100%').padding(UiPageScaffold.padding(this.safeTop,this.safeBottom,UiSpace.gap,6,6)).backgroundColor(UiColor.background).justifyContent(FlexAlign.Start).expandSafeArea([SafeAreaType.SYSTEM],[SafeAreaEdge.TOP,SafeAreaEdge.BOTTOM]).onAreaChange((_old:Area,area:Area)=>{this.pageW=Number(area.width);this.pageH=Number(area.height);if(this.pageW<=this.pageH){this.dragId=-1;}})
  }
 }

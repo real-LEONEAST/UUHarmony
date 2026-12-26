@@ -7,7 +7,8 @@ import { session } from './SessionClient';
 import { client } from './AuthClient';
 import { RemoteRoute } from './RemoteRoute';
 import { RemoteTerminalPanel } from './RemoteTerminalPanel';
-import { UiColor } from './UiFoundation';
+import { UiColor, UiPageHeader, UiSpace } from './UiFoundation';
+import { showUiThemeDialog } from './UiThemeDialog';
 import { deviceCards, selectionMatches } from './DeviceListModel';
 import { TerminalDrafts } from './TerminalDrafts';
 import { windowPolicy } from './WindowPolicy';
@@ -146,7 +147,7 @@ struct Terminal {
   }
   private async send(text:string,line:boolean=false,clearDraft:boolean=false):Promise<void>{
     if(!this.valid()||this.list||!this.viewportReady||this.phase!=='open'||!text||this.queuedInputs>=32){return;}
-    if(clearDraft&&this.sending){return;}if(clearDraft&&/[\r\n]/.test(text)){this.getUIContext().showAlertDialog({title:'发送多行内容？',message:'多行内容可能执行多条命令。请确认当前终端和内容。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'发送',action:()=>this.sendConfirmed(text,line,true)}});return;}
+    if(clearDraft&&this.sending){return;}if(clearDraft&&/[\r\n]/.test(text)){showUiThemeDialog(this.getUIContext(),{title:'发送多行内容？',message:'多行内容可能执行多条命令。请确认当前终端和内容。',buttons:[{tone:'cancel',value:'取消',action:()=>{}},{tone:'primary',value:'发送',action:()=>this.sendConfirmed(text,line,true)}]});return;}
     await this.sendConfirmed(text,line,clearDraft);
   }
   private async sendConfirmed(text:string,line:boolean,clearDraft:boolean):Promise<void>{
@@ -179,7 +180,7 @@ struct Terminal {
   private terminate(id:number):void {
     if(!this.valid()||this.busy||this.killState==='pending'){return;}const item=this.sessions.find((entry:TerminalItem)=>entry.session===id);if(!item||!terminalCanKill(item)){return;}
     const generation=this.generation;const key=this.deviceKey;const sessionToken=item.sessionToken;
-    this.getUIContext().showAlertDialog({title:'终止这个终端会话？',message:this.labelToken(item.sessionToken)+'\n将向电脑发送终止请求，其他会话不受此操作影响。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'终止会话',action:()=>{if(this.valid()&&generation===this.generation&&key===this.deviceKey&&this.sessions.some((entry:TerminalItem)=>entry.session===id&&entry.sessionToken===sessionToken&&entry.phase!=='exited'&&!entry.killUncertain)){this.kill(id,sessionToken);}}}});
+    showUiThemeDialog(this.getUIContext(),{title:'终止这个终端会话？',message:this.labelToken(item.sessionToken)+'\n将向电脑发送终止请求，其他会话不受此操作影响。',buttons:[{tone:'cancel',value:'取消',action:()=>{}},{tone:'danger',value:'终止会话',action:()=>{if(this.valid()&&generation===this.generation&&key===this.deviceKey&&this.sessions.some((entry:TerminalItem)=>entry.session===id&&entry.sessionToken===sessionToken&&entry.phase!=='exited'&&!entry.killUncertain)){this.kill(id,sessionToken);}}}]});
   }
   private async kill(id:number,sessionToken:number):Promise<void>{
     if(!this.valid()||this.busy||this.killState==='pending'){return;}if(!await this.acquireOperation()){return;}const generation=this.generation;const token=this.operation;
@@ -188,7 +189,7 @@ struct Terminal {
   private canTransition():boolean{return this.visible&&this.deviceKey.length>0&&this.sameAccount()&&session.appForeground&&session.windowFocused&&!this.busy&&this.queuedInputs===0&&!session.isClosing&&((session.terminalOnly&&session.generation===this.generation&&session.selected===this.deviceKey)||(!session.busy&&(session.generation===this.generation||session.generation===this.generation+1)));}
   private desktop():void {
     if(!this.canTransition()){return;}const generation=session.generation;const key=this.deviceKey;
-    this.getUIContext().showAlertDialog({title:'进入远程画面？',message:'将保留终端会话并切换到远程画面。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'进入画面',action:()=>{if(this.canTransition()&&generation===session.generation&&key===this.deviceKey){this.switchDesktop();}}}});
+    showUiThemeDialog(this.getUIContext(),{title:'进入远程画面？',message:'将保留终端会话并切换到远程画面。',buttons:[{tone:'cancel',value:'取消',action:()=>{}},{tone:'primary',value:'进入画面',action:()=>{if(this.canTransition()&&generation===session.generation&&key===this.deviceKey){this.switchDesktop();}}}]});
   }
   private async switchDesktop():Promise<void>{
     if(!this.canTransition()){return;}this.busy=true;const key=this.deviceKey;const name=this.deviceName;const token=++this.operation;const generation=session.generation;const owned=session.terminalOnly&&session.busy&&generation===this.generation;
@@ -202,7 +203,7 @@ struct Terminal {
   }
   private requestCreate():void {
     if(!this.canTransition()||this.opening||this.openQuarantined){return;}const generation=session.generation;
-    this.getUIContext().showAlertDialog({title:'新建终端会话？',message:this.deviceName+'\n将创建一个新的终端会话。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'新建',action:()=>{if(this.canTransition()&&session.generation===generation){this.createNow();}}}});
+    showUiThemeDialog(this.getUIContext(),{title:'新建终端会话？',message:this.deviceName+'\n将创建一个新的终端会话。',buttons:[{tone:'cancel',value:'取消',action:()=>{}},{tone:'primary',value:'新建',action:()=>{if(this.canTransition()&&session.generation===generation){this.createNow();}}}]});
   }
   private async createNow():Promise<void>{
     if(!this.canTransition()||this.opening||this.openQuarantined){return;}
@@ -216,7 +217,7 @@ struct Terminal {
   private leave():void {
     if(!this.visible||this.busy||this.queuedInputs>0){return;}
     if(!this.storageReady){this.getUIContext().getRouter().back();return;}
-    const names=this.retained.filter((r:RetainedTerminal)=>r.agent===this.agent).map((r:RetainedTerminal)=>r.name).join('、');this.getUIContext().showAlertDialog({title:'退出终端',message:'保留：电脑会话继续，列表保留。关闭并清空仅结束本页打开或本模式保留的会话：'+(names||'本页已打开的会话')+'。其他会话不处理。',buttons:[{value:'保留并退出',action:()=>this.keepAndLeave()},{value:'关闭并清空',action:()=>this.closeAndLeave()},{value:'取消',action:()=>{}}]});
+    const names=this.retained.filter((r:RetainedTerminal)=>r.agent===this.agent).map((r:RetainedTerminal)=>r.name).join('、');showUiThemeDialog(this.getUIContext(),{title:'退出终端',message:'保留：电脑会话继续，列表保留。关闭并清空仅结束本页打开或本模式保留的会话：'+(names||'本页已打开的会话')+'。其他会话不处理。',buttons:[{tone:'primary',value:'保留并退出',action:()=>this.keepAndLeave()},{tone:'danger',value:'关闭并清空',action:()=>this.closeAndLeave()},{tone:'cancel',value:'取消',action:()=>{}}]});
   }
   private async keepAndLeave():Promise<void>{if(!await this.preserve()){return;}await this.leaveNow();}
   private async confirmedList():Promise<boolean>{
@@ -247,7 +248,7 @@ struct Terminal {
   private clearTransient():void {this.trackingNew=false;this.launchCodex=false;this.pendingNavigation=false;this.pendingSession=-1;this.draft='';this.drafts=new TerminalDrafts();this.memories.clear();this.managed.clear();this.pendingAttach=-1;this.pendingAttachToken=-1;this.viewportReady=false;this.setLive(false);}
   private offerLocalClear():void {
     if(!this.canTransition()){return;}const generation=session.generation;
-    this.getUIContext().showAlertDialog({title:'无法确认电脑会话状态',message:'可以仅清空手机本模式的会话记录并退出。这不会终止电脑上可能仍在运行的任务。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'仅清空手机记录并退出',action:()=>{if(this.canTransition()&&session.generation===generation){this.clearLocalAndLeave();}}}});
+    showUiThemeDialog(this.getUIContext(),{title:'无法确认电脑会话状态',message:'可以仅清空手机本模式的会话记录并退出。这不会终止电脑上可能仍在运行的任务。',buttons:[{tone:'cancel',value:'取消',action:()=>{}},{tone:'danger',value:'仅清空手机记录并退出',action:()=>{if(this.canTransition()&&session.generation===generation){this.clearLocalAndLeave();}}}]});
   }
   private async clearLocalAndLeave():Promise<void>{
     if(!this.canTransition()){return;}this.busy=true;
@@ -290,36 +291,39 @@ struct Terminal {
 
   build(){
     Column(){
-      Stack({alignContent:Alignment.Center}){
-        Text(this.list?'Sessions':(this.selectedToken>=0?this.labelToken(this.selectedToken):'Terminal')).fontColor('#20242A').fontSize(17).fontWeight(FontWeight.Medium).maxLines(1).width('calc(100% - 192vp)').textOverflow({overflow:TextOverflow.Ellipsis})
-        Row(){
-          Button({type:ButtonType.Normal}){Image($r('app.media.terminal_back')).width(22).height(22)}.width(44).height(44).backgroundColor(Color.Transparent).id('terminalBack').accessibilityText(this.list?'退出终端':'返回会话列表').onClick(()=>{if(this.list){this.leave();}else{this.showList();}})
-          Blank()
-          if(this.list){
-            Button('+').width(44).height(44).fontSize(27).fontColor('#20242A').backgroundColor(Color.Transparent).id('terminalCreate').accessibilityText('新建会话').enabled(this.inputActive&&!this.busy&&!this.opening&&!this.openQuarantined).onClick(()=>this.requestCreate())
-          }else{
-            Button({type:ButtonType.Normal}){Image($r('app.media.terminal_desktop')).width(22).height(22)}.width(44).height(44).backgroundColor(Color.Transparent).id('terminalDesktop').accessibilityText('进入远程画面').enabled(this.canTransition()).onClick(()=>this.desktop())
-            Button({type:ButtonType.Normal}){Image($r('app.media.terminal_more')).width(22).height(22)}.width(44).height(44).backgroundColor(Color.Transparent).id('terminalMore').accessibilityText('终止当前会话').enabled(this.inputActive&&this.selectedSession>=0&&!this.busy).onClick(()=>this.terminate(this.selectedSession))
-          }
-        }.width('100%')
+      Row({space:4}){
+        UiPageHeader({title:this.list?'Sessions':(this.selectedToken>=0?this.labelToken(this.selectedToken):'Terminal'),
+          backId:'terminalBack',backText:this.list?'退出终端':'返回会话列表',onBack:()=>this.onBackPress()}).layoutWeight(1)
+        if(this.list){
+          Button({type:ButtonType.Normal}){
+            SymbolGlyph($r('sys.symbol.plus')).fontSize('20vp').fontColor([UiColor.text]).accessibilityLevel('no')
+          }.width(44).height(44).padding(0).backgroundColor(Color.Transparent).id('terminalCreate').accessibilityText('新建会话').enabled(this.inputActive&&!this.busy&&!this.opening&&!this.openQuarantined).onClick(()=>this.requestCreate())
+        }else{
+          Button({type:ButtonType.Normal}){
+            SymbolGlyph($r('sys.symbol.desktop')).fontSize('22vp').fontColor([UiColor.text]).accessibilityLevel('no')
+          }.width(44).height(44).padding(0).backgroundColor(Color.Transparent).id('terminalDesktop').accessibilityText('进入远程画面').enabled(this.canTransition()).onClick(()=>this.desktop())
+          Button({type:ButtonType.Normal}){
+            SymbolGlyph($r('sys.symbol.more')).fontSize('22vp').fontColor([UiColor.error]).accessibilityLevel('no')
+          }.width(44).height(44).padding(0).backgroundColor(Color.Transparent).id('terminalMore').accessibilityText('终止当前会话').enabled(this.inputActive&&this.selectedSession>=0&&!this.busy).onClick(()=>this.terminate(this.selectedSession))
+        }
       }.width('100%').height(44).margin({top:this.safeTop+4}).padding({left:8,right:8})
       if(this.list){
         Column({space:8}){
-          if(this.status.includes('未知')||this.status.includes('未确认')||this.openQuarantined||this.phase==='failed'||!this.inputActive){Text(this.status).fontColor('#626B76').fontSize(12).width('100%').padding({left:6,right:6})}
-          if(this.listState==='pending'){Text('正在获取会话…').fontColor('#626B76').fontSize(12).width('100%')}
-          if(this.listState==='failed'||this.listState==='timeout'||this.listState==='unknown'){Text('会话列表未确认，可重新连接后刷新。').fontColor('#626B76').fontSize(12).width('100%')}
+          if(this.status.includes('未知')||this.status.includes('未确认')||this.openQuarantined||this.phase==='failed'||!this.inputActive){Text(this.status).fontColor(UiColor.secondary).fontSize(12).width('100%').padding({left:6,right:6})}
+          if(this.listState==='pending'){Text('正在获取会话…').fontColor(UiColor.secondary).fontSize(12).width('100%')}
+          if(this.listState==='failed'||this.listState==='timeout'||this.listState==='unknown'){Text('会话列表未确认，可重新连接后刷新。').fontColor(UiColor.secondary).fontSize(12).width('100%')}
           Scroll(){Column({space:8}){ForEach(this.displaySessions(),(item:TerminalItem)=>{
             Row(){
-              Button({type:ButtonType.Normal}){Row(){Text(this.labelToken(item.sessionToken)).fontColor('#20242A').fontSize(16).layoutWeight(1).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis});if(item.killUncertain){Text('状态未知').fontColor('#626B76').fontSize(11)}}.width('100%')}
+              Button({type:ButtonType.Normal}){Row(){Text(this.labelToken(item.sessionToken)).fontColor(UiColor.text).fontSize(16).layoutWeight(1).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis});if(item.killUncertain){Text('状态未知').fontColor(UiColor.secondary).fontSize(11)}}.width('100%')}
                 .layoutWeight(1).height(56).padding({left:16,right:8}).backgroundColor(Color.Transparent).accessibilityText('进入 '+this.labelToken(item.sessionToken)).enabled(this.inputActive&&!this.busy&&terminalCanEnter(item)).onClick(()=>this.choose(item))
-              Button({type:ButtonType.Normal}){Image($r('app.media.terminal_more')).width(20).height(20)}.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('终止 '+this.labelToken(item.sessionToken)).enabled(this.inputActive&&!this.busy&&terminalCanKill(item)).onClick(()=>this.terminate(item.session))
-            }.width('100%').height(56).backgroundColor('#F2F4F7').borderRadius(12)
-          },(item:TerminalItem)=>item.sessionToken.toString())}}.width('100%').layoutWeight(1).align(Alignment.TopStart)
+              Button({type:ButtonType.Normal}){SymbolGlyph($r('sys.symbol.more')).fontSize('20vp').fontColor([UiColor.error]).accessibilityLevel('no')}.width(44).height(44).padding(0).backgroundColor(Color.Transparent).accessibilityText('终止 '+this.labelToken(item.sessionToken)).enabled(this.inputActive&&!this.busy&&terminalCanKill(item)).onClick(()=>this.terminate(item.session))
+            }.width('100%').height(56).backgroundColor(UiColor.neutralSoft).borderRadius(UiSpace.controlRadius)
+          },(item:TerminalItem)=>item.sessionToken.toString())}}.width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Off)
         }.width('100%').layoutWeight(1).padding({left:12,right:12,top:16})
       }
       if(this.viewportMounted){
         RemoteTerminalPanel({standalone:true,draft:$draft,output:this.output,status:this.status,ready:this.viewportReady&&this.phase==='open'&&this.inputActive&&this.sessions.some((item:TerminalItem)=>item.session===this.selectedSession&&!item.killPending&&!item.killUncertain),busy:this.busy,sending:this.sending,onTerminalReady:(controller:webview.WebviewController)=>{this.web=controller;this.webReady=true;this.webToken=-1;},onSend:(text:string,line:boolean)=>this.send(text,line,true),onKey:(text:string)=>this.send(text),onClose:()=>{this.showList();}}).layoutWeight(1).visibility(this.list?Visibility.None:Visibility.Visible)
       }
-    }.width('100%').height('100%').padding({bottom:this.safeBottom}).backgroundColor('#FFFFFF').expandSafeArea([SafeAreaType.SYSTEM],[SafeAreaEdge.TOP,SafeAreaEdge.BOTTOM])
+    }.width('100%').height('100%').padding({bottom:this.safeBottom}).backgroundColor(UiColor.surface).expandSafeArea([SafeAreaType.SYSTEM],[SafeAreaEdge.TOP,SafeAreaEdge.BOTTOM])
   }
 }

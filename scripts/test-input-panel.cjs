@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const pages = path.join(__dirname, '../entry/src/main/ets/pages');
 const read = name => fs.readFileSync(path.join(pages, name), 'utf8');
 const source = read('RemoteOperationsPanel.ets');
+const foundation = read('UiFoundation.ets');
 
 function between(start, end) {
   const begin = source.indexOf(start);
@@ -187,16 +188,82 @@ test('operations entry connects both groups, mode actions and the mapping child 
   assert.match(groups[1], /modeChoice\(TouchMode.Trackpad,[\s\S]+modeChoice\(TouchMode.VirtualMouse,/);
   assert.match(groups[2], /modeChoice\(TouchMode.Direct,[\s\S]+modeChoice\(TouchMode.Tablet,/);
   assert.match(between('  modeChoice(', '  keyMappingEntry()'), /onSelect: \(\) => this.selectInputMode\(mode\)/);
-  const choices = between('struct InputPanelChoice', 'struct InputPanelSwitch');
-  assert.match(choices, /layoutWeight\(1\)[\s\S]+accessibilitySelected\(this.selected\)/);
-  assert.doesNotMatch(choices, /✓/);
-  assert.match(source, /accessibilityRole\(AccessibilityRoleType.SWITCH\).accessibilityChecked\(this.checked\)/);
+  assert.match(source, /UiToggleRow\(\{ title: '启用按键映射'/);
+  assert.match(foundation, /accessibilityRole\(AccessibilityRoleType.SWITCH\).accessibilityChecked\(this.checked\)/);
   assert.match(source, /id\('openKeyMapping'\)[\s\S]+this.open\('key_mapping'\)/);
   const child = between('  keyMapping()', '  home()');
   for (const id of ['virtualCurrentPlan', 'virtualKeysToggle', 'virtualKeysManage', 'virtualKeysEdit',
     'operationsEditLandscapeHint', 'virtualCameraToggle']) {
     assert.ok(child.includes(`'${id}'`));
   }
+});
+
+test('both mode pairs share equal-width buttons and only the lower row has native radio dots', () => {
+  const rows = between('  modeRows()', '  modeChoice(');
+  assert.equal(rows.match(/InputPanelChoice\(\{[^}]*segment: true/g)?.length, 2);
+  assert.deepEqual([...rows.matchAll(/this\.modeChoice\(TouchMode\.(\w+), 'touchMode(\w+)'/g)].map(m => m.slice(1)),
+    ['Trackpad', 'VirtualMouse', 'Direct', 'Tablet'].map(mode => [mode, mode]));
+  assert.match(rows, /tabletModeHint\(this.touchSupport, this.multiMode\)\).id\('tabletModeHint'\)/);
+  const mode = between('  modeChoice(', '  keyMappingEntry()');
+  assert.match(mode, /InputPanelChoice\(\{ title: inputModeLabel\(mode\), controlId: key, selected: this.mode === mode/);
+  assert.match(mode, /available: this.modeAvailable\(mode\), hint: hint/);
+  assert.doesNotMatch(mode, /UiOptionRow|segment:\s*true/);
+
+  const choice = between('struct InputPanelChoice', 'export struct BitrateSlider');
+  assert.match(choice, /@Prop segment: boolean = false/);
+  // Check the button itself. A weight on its inner Text cannot size the two siblings.
+  const button = choice.slice(choice.indexOf('}.id(this.controlId)'));
+  assert.match(button, /\.accessibilityText\(this.title\)\s*\.layoutWeight\(1\)/);
+  assert.doesNotMatch(button, /\.width\(/);
+  assert.match(button, /\.accessibilitySelected\(this.selected\)\s*\.accessibilityDescription\(this.hint\)/);
+  assert.match(button, /\.enabled\(this.available\)\.opacity\(this.available \? 1 : 0\.5\)/);
+  assert.match(button, /this.segment \? UiColor.primary : UiColor.primarySoft/);
+  assert.match(choice, /this.segment \? UiColor.onPrimary : UiColor.primary/);
+  assert.match(choice, /if \(!this.segment\) \{[^}]*Radio\(\{ value: this.controlId, group: 'remoteInputMode', indicatorType: RadioIndicatorType.DOT \}\)/);
+  assert.match(choice, /\.checked\(this.selected\)[\s\S]*\.hitTestBehavior\(HitTestMode.None\)/);
+  assert.match(choice, /indicatorColor: UiColor.primary,\s*uncheckedBorderColor: UiColor.secondary/);
+  assert.doesNotMatch(choice, /\.onChange\(/);
+});
+
+// Track layout parents across if/ForEach blocks, including @Builders returning a single UiOptionRow.
+function checkOptionWidths(page, name) {
+  page = page.replace(/\/\/[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g, '');
+  const wrappers = new Set([...page.matchAll(/@Builder\s+(?:private\s+)?(\w+)\([^\n]*?\)\s*\{\s*UiOptionRow\s*\(/g)]
+    .map(m => m[1]));
+  const horizontal = [false];
+  const tokens = /\b(Row|Flex|Column|Stack|GridCol)\s*\(([^()]*)\)\s*\{|[{}]|\bUiOptionRow\s*\(|\bthis\.(\w+)\s*\(/g;
+  for (const token of page.matchAll(tokens)) {
+    const [text, container, args, method] = token;
+    if (text.endsWith('{')) {
+      horizontal.push(container ? container === 'Row' || (container === 'Flex' && !args.includes('FlexDirection.Column'))
+        : horizontal.at(-1));
+    } else if (text === '}') {
+      horizontal.pop();
+    } else if (horizontal.at(-1) && (!method || wrappers.has(method))) {
+      let end = token.index + text.length;
+      for (let depth = 1; depth && end < page.length; end++) {
+        if (page[end] === '(') depth++;
+        if (page[end] === ')') depth--;
+      }
+      const attributes = page.slice(end).match(/^(?:\s*\.\w+\([^()]*\))*/)[0];
+      assert.match(attributes, /\.layoutWeight\(\s*1\s*\)/,
+        name + ':' + page.slice(0, token.index).split('\n').length + ' needs a weighted option');
+    }
+  }
+}
+
+test('full-width UiOptionRow never crowds out a horizontal sibling in the shared components and panels', () => {
+  for (const name of ['UiFoundation', 'RemoteOperationsPanel', 'AppSettings', 'PcShare']) {
+    const page = read(name + '.ets');
+    checkOptionWidths(page, name);
+    assert.doesNotMatch(page, /[✓✔√○]|已选(?:择)?\s*·/);
+    assert.equal(page.match(/\bRadio\s*\(/g)?.length ?? 0, name === 'RemoteOperationsPanel' ? 1 : 0, name);
+  }
+  assert.throws(() => checkOptionWidths('Row() { UiOptionRow({}) }', 'direct'), /weighted option/);
+  assert.throws(() => checkOptionWidths('@Builder mode() { UiOptionRow({}) } Row() { this.mode() }', 'builder'),
+    /weighted option/);
+  checkOptionWidths('Row() { UiOptionRow({}).id(key).layoutWeight(1) }', 'weighted');
+  checkOptionWidths('Row() { Column() { UiOptionRow({}) }.layoutWeight(1) }', 'weighted column');
 });
 
 test('display selections keep labels, width and spacing stable across both panels', () => {

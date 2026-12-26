@@ -354,7 +354,7 @@ struct PcFileWindow {
               .borderRadius(6).onClick(() => { this.openItem(local, item); })
           }
         }, (item: FileEntry) => item.path)
-      }.layoutWeight(1).width('100%').scrollBar(BarState.Auto)
+      }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
       if ((local ? this.localEntries.length : this.remoteEntries.length) === 0) {
         Text(local && !this.localFolder ? '选择本机目录后可收发文件' : '当前没有文件')
           .fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')

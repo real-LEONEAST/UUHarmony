@@ -1,3 +1,5 @@
+import { UiColor, UiSpace } from './UiFoundation';
+
 @Entry
 @Component
 struct PcPrivacyMask {
@@ -9,8 +11,8 @@ struct PcPrivacyMask {
           .alt('').draggable(false)
       }
       Text('Ctrl + Alt + Shift + Esc 退出隐私屏保')
-        .fontSize(16).fontColor('#EEEEEE').backgroundColor('#B3000000')
-        .padding(8).borderRadius(6).margin({ bottom: 48 })
-    }.width('100%').height('100%').backgroundColor(Color.Black)
+        .fontSize(16).fontColor(UiColor.onMedia).backgroundColor(UiColor.mediaScrim)
+        .padding(8).borderRadius(UiSpace.chipRadius).margin({ bottom: 48 })
+    }.width('100%').height('100%').backgroundColor(UiColor.privacyBackground)
   }
 }

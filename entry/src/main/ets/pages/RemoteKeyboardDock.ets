@@ -1,4 +1,4 @@
-import { UiColor } from './UiFoundation';
+import { UiColor, UiFont, UiSpace } from './UiFoundation';
 import { RemoteImeClient } from './RemoteImeClient';
 import { inputMethod } from '@kit.IMEKit';
 import { ComputerKey, FULL_ROWS, CONTROL_ROWS, COMPUTER_ROWS, FUNCTION_ROWS, MODIFIER_KEYS, NUMBER_ROWS } from './RemoteKeyboardKeys';
@@ -524,15 +524,15 @@ export struct RemoteKeyboardDock {
   }
   @Builder
   tab(label:string,index:number){
-    Button(label,{type:ButtonType.Normal}).focusOnTouch(false).id('keyboardTab'+index).width(72).fontSize(12).height(28).padding(0)
+    Button(label,{type:ButtonType.Normal}).focusOnTouch(false).id('keyboardTab'+index).width(72).fontSize(UiFont.captionSm).height(28).padding(0)
       .backgroundColor(this.page===index?UiColor.primarySoft:Color.Transparent).fontColor(this.page===index?UiColor.primary:UiColor.secondary)
-      .fontWeight(this.page===index?FontWeight.Medium:FontWeight.Regular).borderRadius(8)
+      .fontWeight(this.page===index?FontWeight.Medium:FontWeight.Regular).borderRadius(UiSpace.keyRadius)
       .accessibilityText(label+(this.page===index?'，已选择':'')).onClick(()=>this.choose(index))
   }
   @Builder
   computerPageButton(label:string,pageIndex:number){
     Button(label,{type:ButtonType.Normal}).focusOnTouch(false).id(pageIndex===0?'keyboardCharactersPage':'keyboardDirectionsPage')
-      .height(24).padding({left:12,right:12}).fontSize(11).borderRadius(12)
+      .height(24).padding({left:UiSpace.gap,right:UiSpace.gap}).fontSize(UiFont.label).borderRadius(UiSpace.controlRadius)
       .fontColor(!this.numberPad&&this.computerPage===pageIndex?UiColor.primary:UiColor.secondary)
       .backgroundColor(!this.numberPad&&this.computerPage===pageIndex?UiColor.primarySoft:Color.Transparent)
       .accessibilityText(label+(!this.numberPad&&this.computerPage===pageIndex?'，已选择':''))
@@ -540,8 +540,8 @@ export struct RemoteKeyboardDock {
   }
   @Builder
   clearModifiersButton(){
-    Button('清除',{type:ButtonType.Normal}).focusOnTouch(false).id('clearModifiers').height(28).fontSize(11)
-      .padding({left:8,right:8}).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft)
+    Button('清除',{type:ButtonType.Normal}).focusOnTouch(false).id('clearModifiers').height(28).fontSize(UiFont.label)
+      .padding({left:UiSpace.gapSm,right:UiSpace.gapSm}).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft)
       .accessibilityText('清除已选择的修饰键').onClick(()=>this.clearModifiers())
   }
   @Builder
@@ -549,7 +549,7 @@ export struct RemoteKeyboardDock {
     Row({space:KEY_ROW_GAP}){
       Button(!this.available?'输入已暂停':this.modifiers.length>0?'清除组合':this.numberPad?'返回键盘':'小键盘',{type:ButtonType.Normal})
         .focusOnTouch(false).id(this.modifiers.length>0?'clearModifiers':'toggleNumberPad').layoutWeight(1.8)
-        .height(36).fontSize(12).padding(0).borderRadius(7).fontColor(UiColor.primary)
+        .height(36).fontSize(UiFont.captionSm).padding(0).borderRadius(UiSpace.keyRadius).fontColor(UiColor.primary)
         .backgroundColor(UiColor.primarySoft).enabled(this.available&&!this.composing)
         .onClick(()=>{if(this.modifiers.length>0){this.clearModifiers();}else{this.numberPad=!this.numberPad;}})
       ForEach(MODIFIER_KEYS,(key:ComputerKey)=>{
@@ -560,10 +560,10 @@ export struct RemoteKeyboardDock {
   @Builder
   keyCap(key:ComputerKey,height:number,direction:boolean=false){
     Button(key.label,{type:ButtonType.Normal}).focusOnTouch(false).id('computerKey'+key.code).width('100%').height(height)
-      .fontSize(direction?21:key.label.length>=4?11:13).fontWeight(FontWeight.Medium).padding(1).borderRadius(7)
+      .fontSize(direction?UiFont.section:key.label.length>=4?UiFont.label:UiFont.caption).fontWeight(FontWeight.Medium).padding(1)
       .backgroundColor(this.selected(key)||this.editorSelected(key)?UiColor.primary:direction?UiColor.primarySoft:UiColor.neutralSoft)
       .fontColor(this.selected(key)||this.editorSelected(key)?UiColor.onPrimary:direction?UiColor.primary:UiColor.text)
-      .border({width:1,color:this.selected(key)||this.editorSelected(key)?UiColor.primary:UiColor.divider,radius:7})
+      .border({width:1,color:this.selected(key)||this.editorSelected(key)?UiColor.primary:UiColor.divider}).borderRadius(UiSpace.keyRadius)
       .accessibilityText(key.accessibilityLabel+(this.selected(key)||this.editorSelected(key)?'，已选择':''))
       .enabled(this.shortcutEditorOpen||(this.available&&!this.composing)).onClick(()=>this.pressKey(key))
   }
@@ -582,24 +582,24 @@ export struct RemoteKeyboardDock {
   }
   @Builder
   keyboardGrid(rows:ComputerKey[][]){
-    Scroll(){this.matrix(rows,this.computerKeyHeight())}.width('100%').height(this.computerGridHeight()).scrollBar(BarState.Auto)
+    Scroll(){this.matrix(rows,this.computerKeyHeight())}.width('100%').height(this.computerGridHeight()).scrollBar(BarState.Off)
   }
   @Builder
   closeButton(){
     Button({type:ButtonType.Normal}){
-      Text('×').fontSize(22).fontColor(UiColor.secondary).textAlign(TextAlign.Center).width('100%')
+      SymbolGlyph($r('sys.symbol.xmark')).fontSize('18vp').fontColor([UiColor.secondary]).accessibilityLevel('no')
     }.focusOnTouch(false).id('closeKeyboard').accessibilityText('关闭键盘').padding(0)
-      .backgroundColor(UiColor.neutralSoft).width(34).height(40).borderRadius(8).onClick(()=>this.close())
+      .backgroundColor(UiColor.neutralSoft).width(34).height(40).borderRadius(UiSpace.keyRadius).onClick(()=>this.close())
   }
   @Builder
   collapseButton(){
     Button({type:ButtonType.Normal}){
       if(this.collapsed){
-        SymbolGlyph($r('sys.symbol.chevron_up')).fontSize(18).fontColor([UiColor.text]).accessibilityLevel('no')
+        SymbolGlyph($r('sys.symbol.chevron_up')).fontSize(UiFont.heading).fontColor([UiColor.text]).accessibilityLevel('no')
       }else{
-        SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(18).fontColor([UiColor.text]).accessibilityLevel('no')
+        SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(UiFont.heading).fontColor([UiColor.text]).accessibilityLevel('no')
       }
-    }.id('toggleKeyboardCollapse').focusOnTouch(false).padding(0).width(34).height(40).borderRadius(8)
+    }.id('toggleKeyboardCollapse').focusOnTouch(false).padding(0).width(34).height(40).borderRadius(UiSpace.keyRadius)
       .backgroundColor(UiColor.neutralSoft)
       .accessibilityText(this.collapsed?'展开键盘':'缩小键盘')
       .onClick(()=>this.toggleCollapse())
@@ -607,8 +607,8 @@ export struct RemoteKeyboardDock {
   @Builder
   backspaceButton(){
     Row(){
-      SymbolGlyph($r('sys.symbol.delete_left')).fontSize(20).fontColor([UiColor.text]).accessibilityLevel('no')
-    }.id('remoteInputBackspace').focusable(false).width(34).height(40).borderRadius(8)
+      SymbolGlyph($r('sys.symbol.delete_left')).fontSize(UiFont.section).fontColor([UiColor.text]).accessibilityLevel('no')
+    }.id('remoteInputBackspace').focusable(false).width(34).height(40).borderRadius(UiSpace.keyRadius)
       .justifyContent(FlexAlign.Center).backgroundColor(UiColor.neutralSoft).accessibilityText('退格删除')
       .gesture(
         GestureGroup(GestureMode.Parallel,
@@ -627,9 +627,9 @@ export struct RemoteKeyboardDock {
   @Builder
   dragHandle(){
     Row({space:6}){
-      SymbolGlyph($r('sys.symbol.line_3_horizontal')).fontSize(16).fontColor([UiColor.secondary]).accessibilityLevel('no')
-      Text('整段发送输入框').fontSize(12).fontColor(UiColor.secondary).layoutWeight(1).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-      Text('拖动').fontSize(11).fontColor(UiColor.secondary)
+      SymbolGlyph($r('sys.symbol.line_3_horizontal')).fontSize(UiFont.body).fontColor([UiColor.secondary]).accessibilityLevel('no')
+      Text('整段发送输入框').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).layoutWeight(1).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+      Text('拖动').fontSize(UiFont.label).fontColor(UiColor.secondary)
     }.width('100%').height(30)
       .gesture(PanGesture()
         .onActionStart((event:GestureEvent)=>this.dragStart(event))
@@ -640,27 +640,27 @@ export struct RemoteKeyboardDock {
   @Builder
   popoutButton(){
     Button({type:ButtonType.Normal}){
-      SymbolGlyph($r('sys.symbol.rectangle_on_rectangle')).fontSize(18).fontColor([UiColor.text]).accessibilityLevel('no')
-    }.id('popoutKeyboardWindow').focusOnTouch(false).padding(0).width(34).height(40).borderRadius(8)
+      SymbolGlyph($r('sys.symbol.rectangle_on_rectangle')).fontSize(UiFont.heading).fontColor([UiColor.text]).accessibilityLevel('no')
+    }.id('popoutKeyboardWindow').focusOnTouch(false).padding(0).width(34).height(40).borderRadius(UiSpace.keyRadius)
       .backgroundColor(UiColor.neutralSoft).accessibilityText('在独立窗口中显示整段发送输入框')
       .onClick(()=>this.onPopout())
   }
   @Builder
   dockBackButton(){
     Button({type:ButtonType.Normal}){
-      SymbolGlyph($r('sys.symbol.desktop')).fontSize(18).fontColor([UiColor.text]).accessibilityLevel('no')
-    }.id('dockBackKeyboardWindow').focusOnTouch(false).padding(0).width(34).height(40).borderRadius(8)
+      SymbolGlyph($r('sys.symbol.desktop')).fontSize(UiFont.heading).fontColor([UiColor.text]).accessibilityLevel('no')
+    }.id('dockBackKeyboardWindow').focusOnTouch(false).padding(0).width(34).height(40).borderRadius(UiSpace.keyRadius)
       .backgroundColor(UiColor.neutralSoft).accessibilityText('放回远控界面')
       .onClick(()=>this.onDockBack())
   }
   @Builder
   shortcutChip(item:KeyboardShortcut){
     Button({type:ButtonType.Normal}){
-      Text(item.label).fontSize(11).fontColor(UiColor.text).maxLines(1)
+      Text(item.label).fontSize(UiFont.label).fontColor(UiColor.text).maxLines(1)
         .textOverflow({overflow:TextOverflow.Ellipsis}).textAlign(TextAlign.Center).width('100%')
-    }.focusOnTouch(false).id('shortcut_'+item.id)
+    }.focusOnTouch(false).id('shortcut_'+item.id).accessibilityText(item.label)
       .width(shortcutWidth(item.label,this.shortcutSpace)).height(34).padding({left:4,right:4})
-      .backgroundColor(UiColor.neutralSoft).border({width:1,color:UiColor.divider,radius:8}).borderRadius(8)
+      .backgroundColor(UiColor.neutralSoft).border({width:1,color:UiColor.divider}).borderRadius(UiSpace.keyRadius)
       .enabled(this.available&&!this.composing)
       .onClick(()=>this.sendShortcut(item))
   }
@@ -717,9 +717,11 @@ export struct RemoteKeyboardDock {
           .onAxisEvent((event:AxisEvent)=>this.shortcutAxis(event))
         if(this.shortcutPageCount()>1){this.shortcutDots()}
       }.width('100%').layoutWeight(1)
-      Button('+',{type:ButtonType.Normal}).focusOnTouch(false).id('addCustomShortcut')
-        .width(34).height(34).padding(0).fontSize(20).fontColor(UiColor.primary)
-        .backgroundColor(UiColor.primarySoft).borderRadius(8)
+      Button({type:ButtonType.Normal}){
+        SymbolGlyph($r('sys.symbol.plus')).fontSize('20vp').fontColor([UiColor.primary]).accessibilityLevel('no')
+      }.focusOnTouch(false).id('addCustomShortcut')
+        .width(34).height(34).padding(0)
+        .backgroundColor(UiColor.primarySoft).borderRadius(UiSpace.keyRadius)
         .accessibilityText(this.shortcutEditorOpen?'收起自定义快捷键':'添加自定义快捷键')
         .onClick(()=>{if(this.page===1){this.choose(2);}this.setEditorOpen(!this.shortcutEditorOpen);})
     }.width('100%').alignItems(VerticalAlign.Top)
@@ -727,7 +729,7 @@ export struct RemoteKeyboardDock {
   @Builder
   editorModifierChip(choice:ModifierChoice){
     Button(choice.label,{type:ButtonType.Normal}).focusOnTouch(false).id('shortcutModifier'+choice.code)
-      .height(30).padding({left:10,right:10}).fontSize(11).borderRadius(8)
+      .height(30).padding({left:10,right:10}).fontSize(UiFont.label).borderRadius(UiSpace.keyRadius)
       .fontColor(this.editorModifiers.includes(choice.code)?UiColor.onPrimary:UiColor.text)
       .backgroundColor(this.editorModifiers.includes(choice.code)?UiColor.primary:UiColor.neutralSoft)
       .accessibilityText(choice.label+(this.editorModifiers.includes(choice.code)?'，已选择':''))
@@ -740,19 +742,19 @@ export struct RemoteKeyboardDock {
         ForEach(MODIFIER_CHOICES,(choice:ModifierChoice)=>{
           this.editorModifierChip(choice)
         },(choice:ModifierChoice)=>choice.code.toString())
-        Text(this.editorPreview()).fontSize(12).fontColor(UiColor.text).layoutWeight(1).maxLines(1)
+        Text(this.editorPreview()).fontSize(UiFont.captionSm).fontColor(UiColor.text).layoutWeight(1).maxLines(1)
           .textAlign(TextAlign.Center).textOverflow({overflow:TextOverflow.Ellipsis})
       }.width('100%').height(30)
       Row({space:6}){
-        Button('添加',{type:ButtonType.Normal}).focusOnTouch(false).id('confirmCustomShortcut')
-          .height(30).padding({left:14,right:14}).fontSize(12).fontColor(UiColor.onPrimary)
-          .backgroundColor(UiColor.primary).borderRadius(8).onClick(()=>this.addCustomShortcut())
-        Button('取消',{type:ButtonType.Normal}).focusOnTouch(false).id('cancelCustomShortcut')
-          .height(30).padding({left:14,right:14}).fontSize(12).fontColor(UiColor.text)
-          .backgroundColor(UiColor.neutralSoft).borderRadius(8).onClick(()=>this.setEditorOpen(false))
+        Button('添加',{type:ButtonType.Normal}).focusOnTouch(false).id('confirmCustomShortcut').accessibilityText('添加自定义快捷键')
+          .height(30).padding({left:14,right:14}).fontSize(UiFont.captionSm).fontColor(UiColor.onPrimary)
+          .backgroundColor(UiColor.primary).borderRadius(UiSpace.keyRadius).onClick(()=>this.addCustomShortcut())
+        Button('取消',{type:ButtonType.Normal}).focusOnTouch(false).id('cancelCustomShortcut').accessibilityText('取消添加快捷键')
+          .height(30).padding({left:14,right:14}).fontSize(UiFont.captionSm).fontColor(UiColor.text)
+          .backgroundColor(UiColor.neutralSoft).borderRadius(UiSpace.keyRadius).onClick(()=>this.setEditorOpen(false))
         Blank()
         Button(this.numberPad?'返回键盘':'小键盘',{type:ButtonType.Normal}).focusOnTouch(false).id('editorToggleNumberPad')
-          .height(30).padding({left:10,right:10}).fontSize(11).borderRadius(8).fontColor(UiColor.primary)
+          .height(30).padding({left:10,right:10}).fontSize(UiFont.label).borderRadius(UiSpace.keyRadius).fontColor(UiColor.primary)
           .backgroundColor(UiColor.primarySoft).onClick(()=>{this.numberPad=!this.numberPad;})
       }.width('100%')
       if(this.numberPad){
@@ -765,7 +767,7 @@ export struct RemoteKeyboardDock {
           .indicator(false).loop(false).duration(220).index(this.computerPage).onChange((index:number)=>{this.computerPage=index;})
       }
       if(!this.numberPad){
-        Row({space:8}){
+        Row({space:UiSpace.gapSm}){
           this.computerPageButton('字符键',0)
           this.computerPageButton('功能与方向',1)
         }.width('100%').height(28).justifyContent(FlexAlign.Center)
@@ -774,13 +776,15 @@ export struct RemoteKeyboardDock {
         Flex({wrap:FlexWrap.Wrap}){
           ForEach(this.customShortcuts,(item:KeyboardShortcut)=>{
             Row({space:4}){
-              Text(item.label).fontSize(12).fontColor(UiColor.text)
-              Button('×',{type:ButtonType.Normal}).focusOnTouch(false).id('removeShortcut_'+item.id)
-                .width(24).height(24).padding(0).fontSize(14).fontColor(UiColor.secondary)
+              Text(item.label).fontSize(UiFont.captionSm).fontColor(UiColor.text)
+              Button({type:ButtonType.Normal}){
+                SymbolGlyph($r('sys.symbol.xmark')).fontSize('14vp').fontColor([UiColor.error]).accessibilityLevel('no')
+              }.focusOnTouch(false).id('removeShortcut_'+item.id)
+                .width(24).height(24).padding(0)
                 .backgroundColor(Color.Transparent).accessibilityText('删除快捷键'+item.label)
                 .onClick(()=>this.removeCustomShortcut(item.id))
-            }.height(30).padding({left:8,right:2}).margin({right:6,bottom:6})
-              .backgroundColor(UiColor.neutralSoft).borderRadius(8).border({width:1,color:UiColor.divider,radius:8})
+            }.height(30).padding({left:UiSpace.gapSm,right:2}).margin({right:6,bottom:6})
+              .backgroundColor(UiColor.neutralSoft).border({width:1,color:UiColor.divider}).borderRadius(UiSpace.keyRadius)
           },(item:KeyboardShortcut)=>item.id)
         }.width('100%')
       }
@@ -795,14 +799,16 @@ export struct RemoteKeyboardDock {
   @Builder
   layoutButton(){
     Button(this.fullLayout?'切换精简键盘':'切换全键盘',{type:ButtonType.Normal})
-      .id('switchComputerLayout').focusOnTouch(false).height(28).padding({left:8,right:8}).fontSize(12)
-      .backgroundColor(UiColor.primarySoft).fontColor(UiColor.primary).borderRadius(8)
+      .id('switchComputerLayout').focusOnTouch(false).height(28).padding({left:UiSpace.gapSm,right:UiSpace.gapSm}).fontSize(UiFont.captionSm)
+      .backgroundColor(UiColor.primarySoft).fontColor(UiColor.primary).borderRadius(UiSpace.keyRadius)
       .onClick(()=>{this.clearBackspace();this.onFullLayout(!this.fullLayout);})
   }
   @Builder
   keyboardMenu(){
-    Button('⌨',{type:ButtonType.Normal}).width(34).height(40).fontSize(18).padding(0).borderRadius(8)
-      .backgroundColor(UiColor.neutralSoft).fontColor(UiColor.primary).focusOnTouch(false)
+    Button({type:ButtonType.Normal}){
+      SymbolGlyph($r('sys.symbol.keyboard')).fontSize('18vp').fontColor([UiColor.primary]).accessibilityLevel('no')
+    }.width(34).height(40).padding(0).borderRadius(UiSpace.keyRadius)
+      .backgroundColor(UiColor.neutralSoft).focusOnTouch(false)
       .accessibilityText('切换键盘').bindMenu([
         {value:'输入法',action:()=>this.choose(0)},
         {value:'快捷键',action:()=>this.choose(2)},
@@ -814,15 +820,16 @@ export struct RemoteKeyboardDock {
   }
   @Builder
   sideTab(label:string,numbers:boolean){
-    Button(label,{type:ButtonType.Normal}).layoutWeight(1).height(this.fullHeight()).fontSize(11).padding(0)
-      .focusOnTouch(false).borderRadius(6).backgroundColor(this.fullNumbers===numbers?UiColor.primary:UiColor.neutralSoft)
-      .fontColor(this.fullNumbers===numbers?UiColor.onPrimary:UiColor.text).onClick(()=>{this.fullNumbers=numbers;})
+    Button(label,{type:ButtonType.Normal}).layoutWeight(1).height(this.fullHeight()).fontSize(UiFont.label).padding(0)
+      .focusOnTouch(false).borderRadius(UiSpace.keyRadius).backgroundColor(this.fullNumbers===numbers?UiColor.primary:UiColor.neutralSoft)
+      .fontColor(this.fullNumbers===numbers?UiColor.onPrimary:UiColor.text)
+      .accessibilityText(label).accessibilitySelected(this.fullNumbers===numbers).onClick(()=>{this.fullNumbers=numbers;})
   }
   @Builder
   fullKeyboard(){
     Scroll(){
       Scroll(){
-        Row({space:8}){
+        Row({space:UiSpace.gapSm}){
           Column(){this.matrix(FULL_ROWS,this.fullHeight())}.layoutWeight(15)
           Column({space:KEY_ROW_GAP}){
             Row({space:2}){this.sideTab('控制键',false);this.sideTab('数字键',true)}.width('100%')
@@ -830,8 +837,9 @@ export struct RemoteKeyboardDock {
             else{this.matrix(CONTROL_ROWS,this.fullHeight())}
           }.layoutWeight(4)
         }.width(Math.max(640,this.dockWidth-22))
-      }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
+      }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
     }.width('100%').constraintSize({maxHeight:Math.max(36,this.maxHeight-(this.pcMode?(this.showDragHandle()?146:110):72))})
+      .scrollBar(BarState.Off)
   }
   build(){
     Column({space:this.compactTextBar()?0:this.page===1?6:8}){
@@ -847,38 +855,39 @@ export struct RemoteKeyboardDock {
         Row({space:4}){
           if(this.compactTextBar()||this.nativeOnly){
             Button(this.batchMode?'整段发送 ⇄':'实时输入 ⇄',{type:ButtonType.Normal}).id('keyboardInputMode')
-              .focusOnTouch(false).width(86).height(40).padding(0).fontSize(12)
-              .fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).borderRadius(8)
+              .focusOnTouch(false).width(86).height(40).padding(0).fontSize(UiFont.captionSm)
+              .fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).borderRadius(UiSpace.keyRadius)
               .accessibilityText(this.batchMode?'整段发送，轻点切换到实时输入':'实时输入，轻点切换到整段发送')
               .onClick(()=>this.toggleInputMode())
           }
           if(this.editingDraft()){
             if(!this.pcMode){
               Button({type:ButtonType.Normal}){
-                Image($r('app.media.keyboard_history')).width(20).height(20).fillColor(UiColor.secondary)
-              }.id('draftHistory').width(30).height(40).padding(0).borderRadius(8).focusOnTouch(false)
+                Image($r('app.media.keyboard_history')).width(20).height(20).fillColor(UiColor.secondary).accessibilityLevel('no')
+              }.id('draftHistory').width(30).height(40).padding(0).borderRadius(UiSpace.keyRadius).focusOnTouch(false)
                 .backgroundColor(UiColor.neutralSoft).accessibilityText('本次发送记录，选择后填入输入框')
                 .enabled(this.available&&!this.draftComposing).bindMenu(this.historyMenu(),{placement:Placement.TopLeft})
             }
             TextArea({text:this.draft,placeholder:this.available?'输入文字':'输入已暂停',controller:this.draftEditor})
               .id('remoteDraftText').layoutWeight(1).constraintSize({minWidth:24}).height(40)
-              .padding({left:8,right:8,top:9,bottom:9})
-              .fontSize(14).fontColor(UiColor.text).placeholderColor(UiColor.secondary).backgroundColor(UiColor.neutralSoft)
-              .borderRadius(8).maxLength(4096).enterKeyType(EnterKeyType.NEW_LINE)
+              .barState(BarState.Off)
+              .padding({left:UiSpace.gapSm,right:UiSpace.gapSm,top:9,bottom:9})
+              .fontSize(UiFont.bodySm).fontColor(UiColor.text).placeholderColor(UiColor.secondary).backgroundColor(UiColor.neutralSoft)
+              .borderRadius(UiSpace.keyRadius).maxLength(4096).enterKeyType(EnterKeyType.NEW_LINE)
               .enabled(this.available)
               .onChange((text:string,preview?:PreviewText)=>this.updateDraft(text,preview))
             this.backspaceButton()
-            Button('发送',{type:ButtonType.Normal}).id('sendRemoteDraft').focusOnTouch(false)
-              .width(42).height(40).padding(0).fontSize(13).fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary)
-              .borderRadius(8).enabled(this.available&&!this.draftComposing&&validCommittedText(this.draft))
+            Button('发送',{type:ButtonType.Normal}).id('sendRemoteDraft').focusOnTouch(false).accessibilityText('发送整段文字')
+              .width(42).height(40).padding(0).fontSize(UiFont.caption).fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary)
+              .borderRadius(UiSpace.keyRadius).enabled(this.available&&!this.draftComposing&&validCommittedText(this.draft))
               .onClick(()=>this.sendDraft())
           }else{
             Text(!this.compactTextBar()?'输入法':this.composing?this.previewText:this.nativeInput?'外接键盘模式 · 点此使用手机输入法':this.imeStatus)
               .id('remoteText').focusable(true).focusOnTouch(true).layoutWeight(1).constraintSize({minWidth:48}).height(this.compactTextBar()?40:34)
-              .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontSize(this.compactTextBar()?14:13)
+              .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontSize(this.compactTextBar()?UiFont.bodySm:UiFont.caption)
               .textAlign(this.compactTextBar()?TextAlign.Start:TextAlign.Center)
               .fontColor(this.composing?UiColor.text:UiColor.secondary)
-              .backgroundColor(this.compactTextBar()?UiColor.neutralSoft:Color.Transparent).borderRadius(8).padding({left:8,right:8})
+              .backgroundColor(this.compactTextBar()?UiColor.neutralSoft:Color.Transparent).borderRadius(UiSpace.keyRadius).padding({left:UiSpace.gapSm,right:UiSpace.gapSm})
               .onClick(()=>this.activate()).onFocus(()=>{this.focused=true;this.onFocusChange(true);this.attachIme();}).onBlur(()=>this.editorBlur())
               .onKeyPreIme((event:KeyEvent)=>this.physical(event))
             this.backspaceButton()
@@ -906,27 +915,27 @@ export struct RemoteKeyboardDock {
           }.id('computerKeyboardPages').width('100%').height(this.computerGridHeight()).clip(true)
             .indicator(false).loop(false).duration(220).index(this.computerPage).onChange((index:number)=>{this.computerPage=index;})
         }
-        Row({space:8}){this.computerPageButton('字符键',0);this.computerPageButton('功能与方向',1);if(!this.pcMode){this.layoutButton()}}
+        Row({space:UiSpace.gapSm}){this.computerPageButton('字符键',0);this.computerPageButton('功能与方向',1);if(!this.pcMode){this.layoutButton()}}
           .width('100%').height(24).justifyContent(FlexAlign.Center)
       }else if(!this.collapsed&&this.page===2){
-        Scroll(){Column({space:8}){
+        Scroll(){Column({space:UiSpace.gapSm}){
           this.shortcutBar()
           if(this.shortcutEditorOpen){this.shortcutEditor()}
-          if(!this.available){Text('远程输入已暂停').fontSize(11).fontColor(UiColor.warning).width('100%')}
+          if(!this.available){Text('远程输入已暂停').fontSize(UiFont.label).fontColor(UiColor.warning).width('100%')}
           if(this.modifiers.length>0){
             Row(){
-              Text(this.modifiers+' · 下一键生效').fontSize(11).fontColor(UiColor.primary)
+              Text(this.modifiers+' · 下一键生效').fontSize(UiFont.label).fontColor(UiColor.primary)
               Blank()
               this.clearModifiersButton()
             }.width('100%')
           }
         }.width('100%')}.constraintSize({maxHeight:Math.max(36,this.maxHeight-96)})
-          .width('100%').scrollBar(BarState.Auto)
+          .width('100%').scrollBar(BarState.Off)
       }
     }.id('remoteKeyboardDock').padding(this.compactTextBar()?5:10).width('100%')
       .height(this.compactTextBar()&&!this.collapsed&&!this.pcMode?MOBILE_TEXT_DOCK_HEIGHT:'auto')
       .constraintSize({maxHeight:this.maxHeight})
-      .backgroundColor(UiColor.surface).foregroundColor(UiColor.text).borderRadius(12).border({width:1,color:UiColor.divider}).clip(true)
+      .backgroundColor(UiColor.surface).foregroundColor(UiColor.text).borderRadius(UiSpace.controlRadius).border({width:1,color:UiColor.divider}).clip(true)
       .onTouch((e:TouchEvent)=>e.stopPropagation())
   }
 }
