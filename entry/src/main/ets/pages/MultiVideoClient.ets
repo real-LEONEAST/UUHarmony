@@ -105,7 +105,21 @@ export class MultiVideoClient {
     private sealed: boolean = false;
     private codec: number = 0;
     get actualCodec(): number { return this.codec; }
-    seal(): void { if (!this.sealed) { this.sealed = true; this.revision++; this.ownerScope = ''; this.ownerToken = 0; this.ownerScreen = -1; } }
+    seal(): void {
+        if (this.sealed) { return; }
+        this.sealed = true;
+        this.revision++;
+        this.ownerScope = '';
+        this.ownerToken = 0;
+        this.ownerScreen = -1;
+        // Stop presenting before XComponent destruction. dispose() still owns the
+        // asynchronous retire/settle work and waits for queued renderer operations.
+        this.slots.forEach((renderer: Renderer) => {
+            if (renderer.settled) { return; }
+            try { hardStopVideoSlot(renderer.slot, renderer.generation); }
+            catch (_) { stopVideoSlot(renderer.slot, renderer.generation); }
+        });
+    }
     private token: number = 0;
     private ownerScope: string = '';
     private ownerToken: number = 0;
@@ -183,7 +197,7 @@ export class MultiVideoClient {
     } }
     private enqueue(work: () => Promise<void>): Promise<void> { const next = this.queue.then(work); this.queue = next.catch(() => { }); return next; }
     private async prepare(slot: number, surface: string, run: number, requestedCodec: number, screenId: number = -1): Promise<Renderer> {
-        if (this.slots.has(slot) || !surface) {
+        if (this.sealed || run !== this.revision || this.slots.has(slot) || !surface) {
             throw new Error('renderer_slot_unavailable');
         }
         const generation: number = reserveVideoSlot(slot);
@@ -266,6 +280,7 @@ export class MultiVideoClient {
             throw new Error(reply.error);
         }
         opened = true;
+        if (this.sealed || run !== this.revision) { return; }
         reply = await this.request({ action: 'bind', screenId: screenId, renderSlot: slot, generation: renderer.generation });
         if (reply.error) {
             throw new Error('renderer_bind_failed');

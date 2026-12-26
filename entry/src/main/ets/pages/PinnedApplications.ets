@@ -1,5 +1,5 @@
 import { preferences } from '@kit.ArkData';
-import { UiColor } from './UiFoundation';
+import { UiColor, UiSpace, UiFont } from './UiFoundation';
 import { APP_STORE, PinnedApp, onAppsChanged, readPinnedApps } from './AppCatalog';
 
 interface CatalogRoute {deviceKey:string;deviceName:string;}
@@ -25,7 +25,7 @@ export struct PinnedApplications {
   build(){
     Column({space:8}){
       Row(){
-        Text('快速启动').fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1)
+        Text('快速启动').fontSize(UiFont.body).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1)
         Button(this.apps.length?'编辑':'添加应用').height(44).enabled(this.ready).backgroundColor(Color.Transparent).fontColor(UiColor.primary).onClick(()=>this.open())
       }.width('100%')
       Flex({wrap:FlexWrap.Wrap}){
@@ -34,6 +34,6 @@ export struct PinnedApplications {
             .enabled(this.ready).onClick(()=>this.launch(app.id,app.name))
         },(app:PinnedApp)=>app.id)
       }
-    }.width('100%').padding(14).borderRadius(16).backgroundColor(UiColor.surface)
+    }.width('100%').padding(14).borderRadius(UiSpace.radius).backgroundColor(UiColor.surface)
   }
 }

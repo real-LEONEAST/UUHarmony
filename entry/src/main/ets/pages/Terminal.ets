@@ -7,7 +7,7 @@ import { session } from './SessionClient';
 import { client } from './AuthClient';
 import { RemoteRoute } from './RemoteRoute';
 import { RemoteTerminalPanel } from './RemoteTerminalPanel';
-import { UiColor, UiPageHeader, UiSpace } from './UiFoundation';
+import { UiColor, UiFont, UiPageHeader, UiSpace } from './UiFoundation';
 import { showUiThemeDialog } from './UiThemeDialog';
 import { deviceCards, selectionMatches } from './DeviceListModel';
 import { TerminalDrafts } from './TerminalDrafts';
@@ -309,12 +309,12 @@ struct Terminal {
       }.width('100%').height(44).margin({top:this.safeTop+4}).padding({left:8,right:8})
       if(this.list){
         Column({space:8}){
-          if(this.status.includes('未知')||this.status.includes('未确认')||this.openQuarantined||this.phase==='failed'||!this.inputActive){Text(this.status).fontColor(UiColor.secondary).fontSize(12).width('100%').padding({left:6,right:6})}
-          if(this.listState==='pending'){Text('正在获取会话…').fontColor(UiColor.secondary).fontSize(12).width('100%')}
-          if(this.listState==='failed'||this.listState==='timeout'||this.listState==='unknown'){Text('会话列表未确认，可重新连接后刷新。').fontColor(UiColor.secondary).fontSize(12).width('100%')}
+          if(this.status.includes('未知')||this.status.includes('未确认')||this.openQuarantined||this.phase==='failed'||!this.inputActive){Text(this.status).fontColor(UiColor.secondary).fontSize(UiFont.captionSm).width('100%').padding({left:6,right:6})}
+          if(this.listState==='pending'){Text('正在获取会话…').fontColor(UiColor.secondary).fontSize(UiFont.captionSm).width('100%')}
+          if(this.listState==='failed'||this.listState==='timeout'||this.listState==='unknown'){Text('会话列表未确认，可重新连接后刷新。').fontColor(UiColor.secondary).fontSize(UiFont.captionSm).width('100%')}
           Scroll(){Column({space:8}){ForEach(this.displaySessions(),(item:TerminalItem)=>{
             Row(){
-              Button({type:ButtonType.Normal}){Row(){Text(this.labelToken(item.sessionToken)).fontColor(UiColor.text).fontSize(16).layoutWeight(1).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis});if(item.killUncertain){Text('状态未知').fontColor(UiColor.secondary).fontSize(11)}}.width('100%')}
+              Button({type:ButtonType.Normal}){Row(){Text(this.labelToken(item.sessionToken)).fontColor(UiColor.text).fontSize(UiFont.body).layoutWeight(1).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis});if(item.killUncertain){Text('状态未知').fontColor(UiColor.secondary).fontSize(UiFont.label)}}.width('100%')}
                 .layoutWeight(1).height(56).padding({left:16,right:8}).backgroundColor(Color.Transparent).accessibilityText('进入 '+this.labelToken(item.sessionToken)).enabled(this.inputActive&&!this.busy&&terminalCanEnter(item)).onClick(()=>this.choose(item))
               Button({type:ButtonType.Normal}){SymbolGlyph($r('sys.symbol.more')).fontSize('20vp').fontColor([UiColor.error]).accessibilityLevel('no')}.width(44).height(44).padding(0).backgroundColor(Color.Transparent).accessibilityText('终止 '+this.labelToken(item.sessionToken)).enabled(this.inputActive&&!this.busy&&terminalCanKill(item)).onClick(()=>this.terminate(item.session))
             }.width('100%').height(56).backgroundColor(UiColor.neutralSoft).borderRadius(UiSpace.controlRadius)

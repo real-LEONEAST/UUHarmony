@@ -3,7 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { picker, fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { client, AuthView } from './AuthClient';
-import { UiColor, UiFont, UiPageHeader, UiSpace, UiPageScaffold } from './UiFoundation';
+import { UiColor, UiFont, UiPageHeader, UiSegmentControl, UiSpace, UiPageScaffold } from './UiFoundation';
 import { showUiThemeDialog } from './UiThemeDialog';
 import { OfficialKeyLibrary, LibraryRow } from './OfficialKeyLibrary';
 import { VirtualPlan, VirtualControl, VirtualControlKind, VirtualSourceType, VirtualMacroStep, VirtualDirection, VirtualWheel, defaultVirtualExtra } from './VirtualKeyModel';
@@ -287,11 +287,6 @@ struct VirtualPlanPage {
   }.width('100%').height(48).constraintSize({minHeight:48,maxHeight:48}).flexShrink(0)
  }
  @Builder
- private tabChip(label:string,value:string){
-  Button({type:ButtonType.Normal}){Row({space:5}){Text(label).fontSize(UiFont.bodySm).fontWeight(this.tab===value?FontWeight.Bold:FontWeight.Normal).fontColor(this.tab===value?UiColor.primary:UiColor.secondary);if(this.tab===value){Circle().width(6).height(6).fill(UiColor.primary)}}}
-  .layoutWeight(1).height(40).borderRadius(UiSpace.buttonRadius).backgroundColor(this.tab===value?UiColor.primarySoft:UiColor.background).accessibilityText(label).accessibilitySelected(this.tab===value).onClick(()=>{this.tab=value;this.search='';this.moreId='';this.inspectId='';})
- }
- @Builder
  private filterChip(label:string,value:string){
   Button({type:ButtonType.Normal}){Text(label).fontSize(UiFont.captionSm).fontColor(this.filter===value?UiColor.onPrimary:UiColor.text)}
   .height(30).padding({left:UiSpace.gap,right:UiSpace.gap}).borderRadius(UiSpace.buttonRadius).backgroundColor(this.filter===value?UiColor.primary:UiColor.neutralSoft).accessibilityText(label).accessibilitySelected(this.filter===value).onClick(()=>{this.filter=value;})
@@ -370,10 +365,9 @@ struct VirtualPlanPage {
  }
  @Builder
  private management(){
-  Row({space:UiSpace.gapSm}){
-   this.tabChip('我的方案','mine')
-   this.tabChip('官方方案','official')
-  }.width('100%').height(40).constraintSize({minHeight:40,maxHeight:40}).flexShrink(0)
+  UiSegmentControl({keys:['mine','official'],labels:['我的方案','官方方案'],selectedKey:this.tab,
+   itemIdPrefix:'virtualPlanTab_',onSelect:(value:string)=>{this.tab=value;this.search='';this.moreId='';this.inspectId='';}})
+   .flexShrink(0)
   Row({space:UiSpace.gapSm}){
    TextInput({text:this.search,placeholder:this.tab==='official'?'搜索官方方案':'搜索我的方案'}).id('virtualOfficialSearch').accessibilityText(this.tab==='official'?'搜索官方方案':'搜索我的方案').layoutWeight(1).height(40).fontSize(UiFont.caption).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.surface).onChange((value:string)=>{this.search=value;})
    if(this.search.length){Button('清除',{type:ButtonType.Normal}).accessibilityText('清除搜索内容').height(40).fontSize(UiFont.captionSm).padding({left:10,right:10}).borderRadius(UiSpace.buttonRadius).backgroundColor(UiColor.neutralSoft).fontColor(UiColor.text).onClick(()=>{this.search='';})}
@@ -462,7 +456,7 @@ struct VirtualPlanPage {
     Text('◀').fontSize(9).fontColor(this.controlInk(control)).position({left:4,top:this.previewPosition(control).size/2-6})
     Text('▼').fontSize(9).fontColor(this.controlInk(control)).position({left:this.previewPosition(control).size/2-4,top:this.previewPosition(control).size-13})
     Text('▶').fontSize(9).fontColor(this.controlInk(control)).position({left:this.previewPosition(control).size-11,top:this.previewPosition(control).size/2-6})
-    Text('●').fontSize(UiFont.captionSm).fontColor(this.controlInk(control))
+    Circle().width(7).height(7).fill(this.controlInk(control)).accessibilityLevel('no')
    }else{
     Text(this.controlGlyph(control.kind)).fontSize(UiFont.bodySm).fontColor(this.controlInk(control))
     if(this.controlDraftLabel(control).length){Text(this.controlDraftLabel(control)).fontSize(9).fontColor(this.controlInk(control)).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).width(this.previewPosition(control).size-8).textAlign(TextAlign.Center).position({left:4,top:this.previewPosition(control).size-14})}

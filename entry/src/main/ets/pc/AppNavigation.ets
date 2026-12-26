@@ -1,4 +1,4 @@
-import { UiColor,UiFont } from '../pages/UiFoundation';
+import { UiColor, UiSpace, UiFont } from '../pages/UiFoundation';
 @Component
 export struct AppNavigation {
   @Prop selected:string='devices';
@@ -6,16 +6,16 @@ export struct AppNavigation {
   onSelect:(page:string)=>void=()=>{};
   @Builder item(page:string,label:string) {
     Button({type:ButtonType.Normal}) {
-      Text((this.selected===page?'●  ':'')+label).fontSize(UiFont.action).fontColor(this.selected===page?UiColor.primary:UiColor.secondary)
+      Text(label).fontSize(UiFont.action).fontColor(this.selected===page?UiColor.primary:UiColor.secondary)
         .textAlign(TextAlign.Start).width('100%')
     }.id(page==='devices'?'navDevices':page==='share'?'navPcHost':page==='assistance'?'navAssistance':'navAccount').height('auto').constraintSize({minHeight:48})
-      .padding(14).borderRadius(14).backgroundColor(this.selected===page?UiColor.primarySoft:Color.Transparent)
-      .accessibilityText(label+(this.selected===page?'，当前页面':'')).onClick(()=>{if(this.selected!==page){this.onSelect(page);}})
+      .padding(14).borderRadius(UiSpace.buttonRadius).backgroundColor(this.selected===page?UiColor.primarySoft:Color.Transparent)
+      .accessibilityText(label).accessibilitySelected(this.selected===page).onClick(()=>{if(this.selected!==page){this.onSelect(page);}})
   }
   build() {
     if(this.wide){
       Column({space:16}) {
-        Text('UUHarmony').fontSize(22).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%').padding({bottom:4})
+        Text('UUHarmony').fontSize(UiFont.titleSm).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%').padding({bottom:4})
         this.item('devices','我的设备')
         this.item('share','共享此电脑')
         this.item('assistance','远程协助')

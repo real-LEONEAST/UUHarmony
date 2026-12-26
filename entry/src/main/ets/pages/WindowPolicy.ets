@@ -285,8 +285,8 @@ export class WindowPolicy {
   }
   private async paintSystemBars(current:window.Window):Promise<void>{
     try{
-      const background:string=this.terminalSurfaceOwner!==0?'#FFFFFFFF':this.wantedRemote?(this.panelSurface?this.color($r('app.color.ui_surface')):'#FF03070D'):this.color($r('app.color.ui_background'));
-      const foreground:string=this.terminalSurfaceOwner!==0?'#FF20242A':this.wantedRemote&&!this.panelSurface?'#FFF2F5FA':this.color($r('app.color.ui_text'));
+      const background:string=this.terminalSurfaceOwner!==0?this.color($r('app.color.ui_terminal_background')):this.wantedRemote?(this.panelSurface?this.color($r('app.color.ui_surface')):'#FF03070D'):this.color($r('app.color.ui_background'));
+      const foreground:string=this.terminalSurfaceOwner!==0?this.color($r('app.color.ui_terminal_text')):this.wantedRemote&&!this.panelSurface?'#FFF2F5FA':this.color($r('app.color.ui_text'));
       if(this.titleActive){try{current.setDecorButtonStyle({colorMode:this.captionMode()});}catch(_){}}
       current.setWindowBackgroundColor(background);
       await current.setWindowSystemBarProperties({statusBarColor:background,navigationBarColor:background,statusBarContentColor:foreground,navigationBarContentColor:foreground,enableStatusBarAnimation:false,enableNavigationBarAnimation:false});

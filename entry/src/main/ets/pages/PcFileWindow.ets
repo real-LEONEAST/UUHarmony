@@ -7,7 +7,7 @@ import { PcFileRoute, pcFileWindows } from '../pc/PcFileWindows';
 import { AdvancedCommand } from './AdvancedClient';
 import { FileEntry, FilesCommand, FilesStatus, RemoteFiles } from './RemoteFiles';
 import { session } from './SessionClient';
-import { UiColor, UiFont } from './UiFoundation';
+import { UiColor, UiSpace, UiFont } from './UiFoundation';
 import { PcTransferHistory } from './TransferHistory';
 
 @Entry
@@ -313,13 +313,13 @@ struct PcFileWindow {
         }
       }.width('100%')
       Row({space: 8}) {
-        Button('上一级').enabled(local ? !!this.localRoot && this.localFolder !== this.localRoot &&
+        Button('上一级').accessibilityText(local ? '本机上一级目录' : '远端上一级目录').enabled(local ? !!this.localRoot && this.localFolder !== this.localRoot &&
           !this.localLoading && !this.remoteBusy : !!this.remoteFolder && this.connected && !this.remoteBusy)
           .onClick(() => {
             if (local) { this.readLocal(this.localFolder.slice(0, this.localFolder.lastIndexOf('/'))); }
             else { this.parentRemote(); }
           })
-        Button('刷新').enabled(local ? !!this.localFolder && !this.localLoading : this.connected && !this.remoteBusy)
+        Button('刷新').accessibilityText(local ? '刷新本机目录' : '刷新远端目录').enabled(local ? !!this.localFolder && !this.localLoading : this.connected && !this.remoteBusy)
           .onClick(() => { if (local) { this.readLocal(this.localFolder); } else { this.files.list(this.remoteFolder); } })
         if (local && this.localFolder && !this.canReceiveHere()) {
           Text('发送文件夹').fontSize(UiFont.caption).fontColor(UiColor.secondary)
@@ -327,11 +327,12 @@ struct PcFileWindow {
       }.width('100%')
       Row({space: 8}) {
         TextInput({text: local ? this.localAddress : this.remoteAddress, placeholder: local ? '本机路径' : '此电脑'})
+          .accessibilityText(local ? '本机路径' : '远端路径')
           .layoutWeight(1).height(38).fontSize(UiFont.caption).enterKeyType(EnterKeyType.Go)
           .enabled(!this.remoteBusy && (local ? !this.localLoading : this.connected))
           .onChange((value: string) => { if (local) { this.localAddress = value; } else { this.remoteAddress = value; } })
           .onSubmit(() => { if (local) { this.goLocal(); } else { this.goRemote(this.remoteAddress); } })
-        Button('前往').enabled(!this.remoteBusy && (local ? !this.localLoading : this.connected))
+        Button('前往').accessibilityText(local ? '前往本机路径' : '前往远端路径').enabled(!this.remoteBusy && (local ? !this.localLoading : this.connected))
           .onClick(() => { if (local) { this.goLocal(); } else { this.goRemote(this.remoteAddress); } })
       }.width('100%')
       if (local && this.localMessage) { Text(this.localMessage).fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%') }
@@ -344,14 +345,23 @@ struct PcFileWindow {
           ListItem() {
             Row({space: 8}) {
               Image(this.regular(item) ? $r('app.media.transfer_document') : $r('app.media.transfer_folder'))
-                .width(22).height(22).accessibilityText(this.regular(item) ? '文件' : '文件夹')
+                .width(22).height(22).accessibilityLevel('no')
               Text(item.name).fontSize(UiFont.body).fontColor(UiColor.text).layoutWeight(1).maxLines(1)
                 .textOverflow({overflow: TextOverflow.Ellipsis})
-              Text(this.regular(item) ? this.bytes(item.size) : '进入 ›').fontSize(UiFont.caption)
-                .fontColor(UiColor.secondary).width(86).textAlign(TextAlign.End)
+              if (this.regular(item)) {
+                Text(this.bytes(item.size)).fontSize(UiFont.caption).fontColor(UiColor.secondary).width(86).textAlign(TextAlign.End)
+              } else {
+                Row({space: 4}) {
+                  Text('进入').fontSize(UiFont.caption).fontColor(UiColor.secondary)
+                  SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([UiColor.secondary]).accessibilityLevel('no')
+                }.width(86).justifyContent(FlexAlign.End)
+              }
             }.width('100%').height(36).padding({left: 12, right: 12})
               .backgroundColor(item.path === (local ? this.left : this.right) ? UiColor.primarySoft : UiColor.surface)
-              .borderRadius(6).onClick(() => { this.openItem(local, item); })
+              .borderRadius(UiSpace.keyRadius).accessibilityGroup(true)
+              .accessibilityText((local ? '本机' : '远端') + (this.regular(item) ? '文件，' + item.name + '，' + this.bytes(item.size) : '进入文件夹，' + item.name))
+              .accessibilitySelected(item.path === (local ? this.left : this.right))
+              .onClick(() => { this.openItem(local, item); })
           }
         }, (item: FileEntry) => item.path)
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
@@ -359,7 +369,7 @@ struct PcFileWindow {
         Text(local && !this.localFolder ? '选择本机目录后可收发文件' : '当前没有文件')
           .fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')
       }
-    }.layoutWeight(1).height('100%').padding(12).borderRadius(12).backgroundColor(UiColor.surface)
+    }.layoutWeight(1).height('100%').padding(12).borderRadius(UiSpace.radius).backgroundColor(UiColor.surface)
   }
 
   build() {
@@ -369,9 +379,9 @@ struct PcFileWindow {
     } else {
     Column({space: 10}) {
       Row({space: 10}) {
-        Button('发送到远端 →').enabled(this.connected && !this.remoteBusy && !!this.left && !!this.remoteFolder)
+        Button('发送到远端 →').accessibilityText('发送所选文件到远端').enabled(this.connected && !this.remoteBusy && !!this.left && !!this.remoteFolder)
           .onClick(() => { this.sendSelected(); })
-        Button('← 接收到本机').enabled(this.connected && !this.remoteBusy && !!this.right && this.canReceiveHere() && !this.localLoading)
+        Button('← 接收到本机').accessibilityText('接收所选文件到本机').enabled(this.connected && !this.remoteBusy && !!this.right && this.canReceiveHere() && !this.localLoading)
           .onClick(() => { this.receiveSelected(); })
         if (this.galleryEnabled) {
           Button('从图库发送').enabled(this.connected && !this.remoteBusy && !!this.remoteFolder)
@@ -393,7 +403,7 @@ struct PcFileWindow {
           Progress({value: this.progress, total: 100, type: ProgressType.Linear}).width('100%')
         }
         if (this.transfer) { Text(this.statusText).fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%') }
-      }.width('100%').padding(12).backgroundColor(UiColor.surface).borderRadius(12)
+      }.width('100%').padding(12).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
     }.width('100%').height('100%').padding(14).backgroundColor(UiColor.background)
     }
     }.width('100%').height('100%')

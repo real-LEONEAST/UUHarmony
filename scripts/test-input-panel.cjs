@@ -216,7 +216,7 @@ test('both mode pairs share equal-width buttons and only the lower row has nativ
   assert.match(button, /\.accessibilityText\(this.title\)\s*\.layoutWeight\(1\)/);
   assert.doesNotMatch(button, /\.width\(/);
   assert.match(button, /\.accessibilitySelected\(this.selected\)\s*\.accessibilityDescription\(this.hint\)/);
-  assert.match(button, /\.enabled\(this.available\)\.opacity\(this.available \? 1 : 0\.5\)/);
+  assert.match(button, /\.enabled\(this.available\)\.opacity\(this.available \? 1 : UiOpacity\.disabled\)/);
   assert.match(button, /this.segment \? UiColor.primary : UiColor.primarySoft/);
   assert.match(choice, /this.segment \? UiColor.onPrimary : UiColor.primary/);
   assert.match(choice, /if \(!this.segment\) \{[^}]*Radio\(\{ value: this.controlId, group: 'remoteInputMode', indicatorType: RadioIndicatorType.DOT \}\)/);
@@ -530,11 +530,16 @@ test('menu backdrop dismisses without pass-through and PC panel scrolls align to
   assert.match(advanced, /\.height\(this\.pcShrinkWrap\(\) \? 'auto' : '100%'\)/);
 });
 
-test('leave closes overlays immediately with exit feedback and geometry preserves view modes', () => {
+test('leave closes overlays and navigates without waiting for teardown, geometry preserves view modes', () => {
   const desktop = read('RemoteDesktop.ets');
-  const leaveIdx = desktop.indexOf('private async leave():Promise<void>');
+  const leaveIdx = desktop.indexOf('private leave():void');
   const leaveBody = desktop.slice(leaveIdx, desktop.indexOf('private restoreViewModes():void', leaveIdx));
   assert.match(leaveBody, /this\.toolsOpen=false;this\.centerOpen=false;this\.monitorsOpen=false;this\.advancedOpen=false;this\.keyboard=false;/);
+  assert.match(leaveBody, /if\(this\.exitPending\|\|!this\.visible\)\{return;\}/);
+  assert.match(leaveBody, /this\.exitPending=true;[\s\S]*this\.closeTerminal\(true\);this\.stopGamepad\(\);this\.clearLocal\(\);/);
+  assert.match(leaveBody, /session\.clearPrimarySurface[\s\S]*session\.cancel\('user_disconnect'\)[\s\S]*windowPolicy\.applyRemote\(false\)[\s\S]*getRouter\(\)\.back\(\)/);
+  assert.doesNotMatch(leaveBody, /\bawait\b|\.then\(|setTimeout/);
+  assert.equal(desktop.match(/getRouter\(\)\.back\(\)/g)?.length, 1);
   assert.match(desktop, /\.id\('remoteExitingOverlay'\)/);
   assert.match(desktop, /private geometry\(\):void \{[\s\S]*?this\.safeReset\(TrackpadEnd\.Reset,true\);/);
   assert.match(desktop, /if\(!preserveViewModes\)\{this\.restoreViewModes\(\);\}/);

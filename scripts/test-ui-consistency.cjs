@@ -371,10 +371,11 @@ test('accessible controls describe their action while decorative glyphs stay sil
       }
     }
   }
-  for (const name of ['RemoteKeyboardDock', 'SharedFileTransfer', 'RemoteOperationsPanel', 'RemoteRailButton',
-    'RemoteTerminalPanel', 'RemoteDesktop']) {
-    const view = views.find(v => path.basename(v.file) === name + '.ets');
+  for (const view of views) {
     const icons = view.components.filter(c => c.name === 'Image' || c.name === 'SymbolGlyph');
+    for (const icon of icons) {
+      assert.ok(attribute(icon, 'accessibilityText') || attribute(icon, 'accessibilityLevel') === "'no'", at(view, icon));
+    }
     for (const button of view.components.filter(c => c.name === 'Button')) {
       if (icons.some(icon => icon.start > button.start && icon.end < button.end)) {
         assert.ok(attribute(button, 'accessibilityText'), at(view, button));
@@ -399,4 +400,115 @@ test('system symbols replace legacy checks and arrows outside highlight-only opt
   assert.doesNotMatch(option, /\b(?:Radio|SymbolGlyph|Circle|Image)\(/);
   assert.match(option, /this.selected \? UiColor.onPrimary/);
   assert.match(option, /this.selected \? UiColor.primary : UiColor.neutralSoft/);
+});
+
+test('portrait library tabs keep the 52 vp capsule clear of navigation indicators', () => {
+  const tabs = page('LibraryTabs'), devices = page('Devices'), assistance = page('Assistance');
+  const { UiSpace, UiFont } = run(palette + '\n({UiSpace, UiFont})');
+  const capsule = run(tabs.slice(tabs.indexOf('class Capsule'), tabs.indexOf('@Component')) + '\nCapsule');
+  assert.deepEqual([capsule.height, capsule.button, capsule.inset], [52, 44, 4]);
+  assert.equal(capsule.button + 2 * capsule.inset, capsule.height);
+  assert.deepEqual([UiSpace.page, UiSpace.page - UiSpace.pageInset, UiSpace.gapSm, UiFont.bodySm], [24, 6, 8, 14]);
+  assert.match(tabs, /layoutWeight\(1\)\s*\.height\(this.floating\?Capsule.button:52\).*fontSize\(this.floating\?UiFont.bodySm:UiFont.item\)/);
+  assert.match(tabs, /UiColor.primarySoft:Color.Transparent\)\.borderRadius\(this.floating\?Capsule.button\/2:UiSpace.buttonRadius\)/);
+  assert.match(tabs, /UiColor.primary:UiColor.secondary/);
+  assert.match(tabs, /Row\(\{space:this.floating\?Capsule.inset:UiSpace.gapSm\}\)[\s\S]*\.padding\(this.floating\?Capsule.inset:0\)/);
+  assert.deepEqual([...tabs.matchAll(/this\.tab\('([^']+)'/g)].map(m => m[1]), ['我的设备', '远程协助', '我的']);
+  assert.match(tabs, /width\(72\)\.height\('100%'\)/);
+  assert.match(tabs, /\.height\(Capsule.height\)\.borderRadius\(Capsule.height\/2\)\s*\.backgroundColor\(UiColor.surface\)\.shadow\(\{radius:8,offsetY:2,color:UiColor.tabShadow\}\)/);
+  assert.match(tabs, /\.border\(\{width:1,color:UiColor.divider\}\)\.hitTestBehavior\(HitTestMode.None\)/);
+  assert.equal(colors('base')[UiColor.tabShadow], '#14000000');
+  assert.equal(colors('dark')[UiColor.tabShadow], '#33000000');
+  assert.equal(tabs.match(/accessibilityText\(label\)\.accessibilitySelected\(this.selected===value\)/g)?.length, 2);
+  for (const text of [devices, assistance]) {
+    assert.match(text, /floatingTabs\(\):boolean\{return !pcHost.supported&&this.windowWidth<=this.windowHeight/);
+    assert.match(text, /floating:this.floatingTabs\(\)/);
+  }
+  assert.match(devices, /left:UiSpace.page-UiSpace.pageInset,right:UiSpace.page-UiSpace.pageInset/);
+  assert.match(devices, /space:this.floatingTabs\(\)\?UiSpace.gapSm:UiSpace.gap/);
+  assert.match(devices, /bottom:this.floatingTabs\(\)\?this.safeBottom:/);
+  assert.match(assistance, /LibraryTabs\(\{selected:'assistance',floating:this.floatingTabs\(\),onSelect:.*\s*\.width\('100%'\)\.margin\(\{top:this.floatingTabs\(\)\?UiSpace.gapSm:0\}\)/);
+  assert.match(assistance, /this.compact\(\)\?UiSpace.compactPage:UiSpace.page,.*this.floatingTabs\(\)\?0:/);
+  const policy = page('WindowPolicy');
+  const insets = policy.slice(policy.indexOf('  insets():WindowInsets'), policy.indexOf('  private publishSnapshot'));
+  assert.match(insets, /TYPE_NAVIGATION_INDICATOR/);
+  assert.match(insets, /result.bottom=Math.max\(result.bottom,this.vp\(area.bottomRect.height\)\+8\)/);
+  assert.match(policy, /setOrCreate\('uuSafeBottom',value.insets.bottom\)/);
+});
+
+test('all devices use system symbols, only confirmed tablets use pad', () => {
+  const devices = page('Devices');
+  assert.doesNotMatch(devices, /device_mobile|device_display/);
+  assert.match(devices, /'手机\/平板','mobile'/);
+  const row = devices.slice(devices.indexOf('  allDeviceRow('), devices.indexOf('  allDeviceSection('));
+  const expression = row.match(/SymbolGlyph\(([\s\S]+?)\)\s*\.fontSize\('24vp'\)\.fontColor\(\[UiColor.secondary\]\)/)[1];
+  const cards = run(read('ets/pages/DeviceListModel.ts') + '\ndeviceCards');
+  for (const [fields, expected] of [
+    [{platform:1},'computer'], [{platform:4},'computer'], [{platform:2},'phone_1'],
+    [{platform:3,name:'tablet'},'phone_1'], [{platform:3,localDeviceType:'tablet'},'pad'],
+    [{localMobile:true,localDeviceType:'tablet'},'pad'], [{platform:5},'questionmark_circle'],
+  ]) {
+    const [card] = cards([{key:'a'.repeat(64),current:false,fields}],false);
+    assert.equal(run(expression, { card }), expected);
+  }
+});
+
+test('leave seals input and the renderer before back, keeps the acknowledged room-clear window', () => {
+  const desktop = page('RemoteDesktop'), client = page('SessionClient');
+  const leave = desktop.slice(desktop.indexOf('  private leave():void'), desktop.indexOf('  private restoreViewModes()'));
+  assert.match(leave, /this.exitPending=true;[\s\S]*session.cancel\('user_disconnect'\)[\s\S]*windowPolicy.applyRemote\(false\);[\s\S]*getRouter\(\).back\(\)/);
+  assert.doesNotMatch(leave, /await |setTimeout|\.then\(/);
+  assert.equal(desktop.match(/getRouter\(\).back\(/g)?.length, 1);
+  assert.match(desktop, /if\(this.exitPending\|\|!surface\)\{return;\}\s*if\(session.isClosing\)\{session.clearPrimarySurface\(surface\)/);
+  assert.match(desktop, /if\(session.busy&&!session.isClosing\)\{\s*if\(session.multiMode&&detached.hasPane\(\)\)/);
+  assert.match(desktop, /!this.exitPending&&session.sendInput\(events\)/);
+  assert.match(desktop, /!this.exitPending&&event!==undefined&&!session.sendTablet/);
+  assert.match(desktop, /generation===session.generation&&session.selected===key\)\{deviceLockRequest.finish/);
+  const cancel = client.slice(client.indexOf('  cancel(reason:'));
+  assert.match(cancel, /if\(this.cleanupTask\)\{return this.cleanupTask;\}[\s\S]*this.closing=true;[\s\S]*this.epoch\+\+;[\s\S]*Promise.resolve\(\).then\(\(\)=>this.performCancel/);
+  assert.match(cancel, /if\(this.cleanupTask!==task\)\{return;\}[\s\S]*this.closing=false;/);
+  assert.match(cancel, /this.multi\?\.seal\(\);[\s\S]*hardStopVideo\(\)/);
+  assert.match(cancel, /peer_release_all[\s\S]*peer_end_media[\s\S]*session_cancel[\s\S]*leaveOwnRoom[\s\S]*if\(acknowledged&&[^}]+setTimeout\(resolve,300\);[\s\S]*if\(!acknowledged&&[\s\S]*sendRust[\s\S]*await this.closeResources\(\)/);
+  assert.match(page('MultiVideoClient'), /seal\(\): void \{[\s\S]*this.revision\+\+;[\s\S]*hardStopVideoSlot\(renderer.slot, renderer.generation\)/);
+  for (const name of ['Devices','Assistance','TerminalHub']) {
+    const target = page(name);
+    assert.match(target, /onPageShow\(\):\s*void\s*\{[\s\S]*?windowPolicy.applyRemote\(false\)/);
+    assert.match(target, /正在断开连接/);
+    assert.match(target, /session.monitorState/);
+  }
+  const devices = page('Devices');
+  const switching = devices.slice(devices.indexOf('  private switchBlocked()'), devices.indexOf('  // Detail tools'));
+  const session = {isClosing:true,busy:false}, activations = [];
+  const controller = run('new class {\n' + switching + '\n}()', { session, pcHost:{}, pcFileWindows:{},
+    client:{viewSlot:()=>({loggedIn:true}),activeSlot:()=>0,activate:slot=>activations.push(slot)} });
+  Object.assign(controller, {detailSessionKey:'',resetAccountSelection(){},rebuild(){}});
+  assert.equal(controller.switchAccount(1),false);
+  session.isClosing=false; session.busy=true;
+  assert.equal(controller.switchAccount(1),false);
+  session.busy=false;
+  assert.equal(controller.switchAccount(1),true);
+  assert.deepEqual(activations,[1]);
+});
+
+test('terminal chrome, shapes, typography, disabled state and nested panels follow the shared theme', () => {
+  const policy = page('WindowPolicy');
+  assert.match(policy,/terminalSurfaceOwner!==0\?this.color\(\$r\('app.color.ui_terminal_background'\)\)/);
+  assert.match(policy,/terminalSurfaceOwner!==0\?this.color\(\$r\('app.color.ui_terminal_text'\)\)/);
+  assert.match(page('DetachedView'), /窗口太小.*UiColor.onMedia.*UiColor.mediaScrim/);
+  for (const { file, source } of views) {
+    assert.doesNotMatch(source, /\.borderRadius\(\s*(?:[6-9]|1\d|2[0-2])\s*\)|\.fontSize\(\s*\d{2,}\s*\)/, file);
+    assert.doesNotMatch(source,/●|›|app\.media\.device_mobile/,file);
+  }
+  for (const name of ['Devices','VirtualPlanPage']) assert.match(page(name),/UiSegmentControl\(\{/);
+  for (const name of ['Devices','RemoteOperationsPanel']) {
+    assert.doesNotMatch(page(name),/\.opacity\([^)]*0\.(?:45|5)/);
+    assert.match(page(name),/UiOpacity.disabled/);
+  }
+  assert.equal(run(palette+'\nUiOpacity.disabled'),0.5);
+  assert.doesNotMatch(page('RemoteOperationsPanel'),/\.backgroundColor\([^\n)]*UiColor.surface/);
+  assert.match(page('TransferHistory'),/\.padding\(UiSpace.panel\)/);
+  assert.match(page('SharedFileTransfer'),/left:UiSpace.panel,right:UiSpace.panel,top:this.borrowed\?UiSpace.panel:this.safeTop,bottom:this.borrowed\?UiSpace.panel:this.safeBottom/);
+  assert.match(page('PcFileWindow'),/sys.symbol.chevron_right/);
+  assert.match(page('AppPicker'),/accessibilityText\(a.name\).accessibilitySelected/);
+  assert.match(page('PcFileWindow'),/accessibilityText\(local \? '本机路径' : '远端路径'\)/);
 });

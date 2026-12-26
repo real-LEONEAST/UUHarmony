@@ -11,7 +11,7 @@ import { virtualSelection } from './VirtualPlanSelection';
 import { client, AuthView } from './AuthClient';
 import { adaptUuPlan } from './UuPlanAdapter';
 import { util } from '@kit.ArkTS';
-import { UiColor } from './UiFoundation';
+import { UiColor, UiSpace, UiFont } from './UiFoundation';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { WindowPolicy, windowPolicy } from './WindowPolicy';
@@ -226,7 +226,7 @@ struct DetachedView {
     Column() {
       Row({ space: 8 }) {
         Text(this.screenLabel)
-          .fontColor(UiColor.text).fontSize(13).maxLines(1)
+          .fontColor(UiColor.text).fontSize(UiFont.caption).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: Math.max(50, Math.min(180, this.headerWidth - this.titleInset - 190)) })
           .gesture(PanGesture({ distance: 16 }).onActionEnd((event: GestureEvent) => {
@@ -248,15 +248,20 @@ struct DetachedView {
           }));
         Button(this.virtualKeysOn?'关闭按键':'虚拟按键').id('detachedVirtualToggle').onClick(()=>this.toggleVirtualKeys())
         if(this.virtualKeysOn&&this.virtualPlan?.camera?.enabled){Button(this.cameraMode?'指针':'视角').id('detachedCameraToggle').onClick(()=>{this.releaseWindowInputs();this.cameraMode=!this.cameraMode;this.syncVirtualGate();})}
-        Button('关闭此屏幕',{type:ButtonType.Normal}).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).id('closeDetachedScreen'+this.screenId).borderRadius(12).height(40).fontSize(12).onClick(()=>{detached.close(this.lease).catch(()=>{this.message='关闭失败，请重试';});})
-        Button(this.headerWidth < 460 ? '合并' : '合并回主窗口',{type:ButtonType.Normal}).borderRadius(12).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft)
-          .id('mergeDetachedScreen').fontSize(12).height(40).padding({ left: 8, right: 8 })
+        Button('关闭此屏幕',{type:ButtonType.Normal}).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).id('closeDetachedScreen'+this.screenId).borderRadius(UiSpace.controlRadius).height(40).fontSize(UiFont.captionSm).onClick(()=>{detached.close(this.lease).catch(()=>{this.message='关闭失败，请重试';});})
+        Button(this.headerWidth < 460 ? '合并' : '合并回主窗口',{type:ButtonType.Normal}).borderRadius(UiSpace.controlRadius).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft)
+          .id('mergeDetachedScreen').accessibilityText('合并回主窗口').fontSize(UiFont.captionSm).height(40).padding({ left: 8, right: 8 })
           .onClick(() => {
             detached.close(this.lease, true).catch(() => { this.message = '合并失败，请重试'; });
           });
-        Button(this.headerWidth < 460 ? '断开' : '断开全部',{type:ButtonType.Normal}).borderRadius(12).fontColor(UiColor.error).backgroundColor(UiColor.errorSoft)
-          .id('disconnectAllWindows').fontSize(12).height(40).padding({ left: 8, right: 8 })
-          .onClick(() => { session.disconnectAllWindows(); });
+        Button(this.headerWidth < 460 ? '断开' : '断开全部',{type:ButtonType.Normal}).borderRadius(UiSpace.controlRadius).fontColor(UiColor.error).backgroundColor(UiColor.errorSoft)
+          .id('disconnectAllWindows').accessibilityText('断开全部远控窗口').fontSize(UiFont.captionSm).height(40).padding({ left: 8, right: 8 })
+          .onClick(() => {
+            if (session.multi && !session.isClosing && detached.lookup(this.lease)?.multi === session.multi) {
+              session.disconnectAllWindows();
+              detached.disconnected();
+            }
+          });
       }.height(48).padding({ left: 12, right: this.titleMerged ? this.titleInset : 12 })
         .width('100%').backgroundColor(UiColor.surface)
 
@@ -265,11 +270,11 @@ struct DetachedView {
           Row({ space: 4 }) {
             ForEach(this.screenShortcuts, (shortcut: DetachedScreenShortcut) => {
               Button({ type: ButtonType.Normal }) {
-                Text(shortcut.label).fontSize(12).maxLines(1)
+                Text(shortcut.label).fontSize(UiFont.captionSm).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .fontColor(this.lease === shortcut.lease ? UiColor.onPrimary : UiColor.primary)
               }.height(34).constraintSize({ maxWidth: 220 }).padding({ left: 10, right: 10 })
-                .borderRadius(12).backgroundColor(this.lease === shortcut.lease ? UiColor.primary : UiColor.primarySoft)
+                .borderRadius(UiSpace.controlRadius).backgroundColor(this.lease === shortcut.lease ? UiColor.primary : UiColor.primarySoft)
                 .id('focusDetachedScreen' + shortcut.screenId)
                 .accessibilityText(shortcut.label + (this.lease === shortcut.lease ? '，本窗口' : '，切换到此窗口'))
                 .onClick(() => { detached.showScreen(shortcut.screenId, shortcut.lease); })
@@ -293,7 +298,7 @@ struct DetachedView {
             });
           })
           .onDestroy(() => { detached.close(this.lease).catch(() => {}); })
-        Text('').width(this.widthFit()).height(this.heightFit()).backgroundColor('#00000000')
+        Text('').width(this.widthFit()).height(this.heightFit()).backgroundColor(Color.Transparent)
           .id('detachedCanvas').focusable(true).focusOnTouch(true).defaultFocus(true)
           .onFocus(() => {
             this.canvasFocused = true;
@@ -315,13 +320,13 @@ struct DetachedView {
             }
           })
         if(this.virtualKeysReady()&&this.virtualPlan?.camera?.enabled&&this.cameraMode){
-          Text('').width('100%').height('100%').backgroundColor('#00000000').id('detachedCameraSurface').accessibilityText('三维视角控制区域')
+          Text('').width('100%').height('100%').backgroundColor(Color.Transparent).id('detachedCameraSurface').accessibilityText('三维视角控制区域')
             .onTouch((event:TouchEvent)=>{const changed:number[]=event.changedTouches.filter((t:TouchObject)=>this.virtualRuntime.owns(t.id)).map((t:TouchObject)=>t.id);const live:number[]=[];for(const t of event.touches){if(!(event.type===TouchType.Up&&event.changedTouches.some((p:TouchObject)=>p.id===t.id))){live.push(t.id);}}this.virtualRuntime.observeContacts(live);if(this.cameraTouch(event,changed)){event.stopPropagation();}})
             .onMouse((event:MouseEvent)=>this.mouse(event,true)).onAxisEvent((event:AxisEvent)=>{if(event.source===SourceType.Mouse){this.gate();this.input.wheel(-event.getHorizontalAxisValue(),-event.getVerticalAxisValue());}})
         }
         if(this.virtualKeysReady()&&this.virtualPlan){ForEach(this.virtualVisibleControls(),(control:VirtualControl)=>{VirtualKeyControl({control:control,runtime:this.virtualRuntime,controlSize:this.virtualSize(control),highlight:control.id===this.roundSelected}).position({left:this.virtualPoint(control).x,top:this.virtualPoint(control).y})},(control:VirtualControl)=>control.id)}
-        if(this.virtualKeysOn&&this.viewWidth>this.viewHeight&&this.virtualPlan&&!this.virtualLayout().complete){Text('窗口太小，无法安全显示虚拟按键').fontColor(Color.White).padding(8).backgroundColor('#AA222222').hitTestBehavior(HitTestMode.None)}
-        if (!this.ready) { Text(this.message).fontColor(UiColor.text).fontSize(16).padding(12).backgroundColor(UiColor.surface).borderRadius(12) }
+        if(this.virtualKeysOn&&this.viewWidth>this.viewHeight&&this.virtualPlan&&!this.virtualLayout().complete){Text('窗口太小，无法安全显示虚拟按键').fontColor(UiColor.onMedia).padding(UiSpace.gapSm).backgroundColor(UiColor.mediaScrim).hitTestBehavior(HitTestMode.None)}
+        if (!this.ready) { Text(this.message).fontColor(UiColor.text).fontSize(UiFont.body).padding(12).backgroundColor(UiColor.surface).borderRadius(UiSpace.controlRadius) }
       }.layoutWeight(1).width('100%').backgroundColor('#03070D')
         .onTouch((event:TouchEvent)=>{const live:number[]=[];for(const t of event.touches){if(!(event.type===TouchType.Up&&event.changedTouches.some((changed:TouchObject)=>changed.id===t.id))){live.push(t.id);}}this.virtualRuntime.observeContacts(live);})
         .onAreaChange((_old: Area, area: Area) => {

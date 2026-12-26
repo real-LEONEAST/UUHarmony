@@ -1,6 +1,6 @@
 import { VirtualControl, defaultVirtualExtra } from './VirtualKeyModel';
 import { VirtualKeyRuntime } from './VirtualKeyRuntime';
-import { UiColor } from './UiFoundation';
+import { UiColor, UiFont } from './UiFoundation';
 interface Point {x:number; y:number;}
 @Component
 export struct VirtualKeyControl {
@@ -52,9 +52,9 @@ export struct VirtualKeyControl {
     Text('◀').fontSize(9).fontColor(this.ink()).position({left:2,top:this.controlSize/2-6})
     Text('▼').fontSize(9).fontColor(this.ink()).position({left:this.controlSize/2-4,top:this.controlSize-12})
     Text('▶').fontSize(9).fontColor(this.ink()).position({left:this.controlSize-12,top:this.controlSize/2-6})
-    Text('●').fontSize(14).fontColor(this.held?UiColor.onPrimary:this.ink());
+    Circle().width(8).height(8).fill(this.held?UiColor.onPrimary:this.ink()).accessibilityLevel('no')
    }else{
-    Text(this.glyph()).fontSize(this.control.kind==='wheel'?16:12).fontColor(this.ink()).maxLines(2).textAlign(TextAlign.Center)
+    Text(this.glyph()).fontSize(this.control.kind==='wheel'?UiFont.body:UiFont.captionSm).fontColor(this.ink()).maxLines(2).textAlign(TextAlign.Center)
     if(this.label().length>0&&this.label()!==this.glyph()){
      Text(this.label()).fontSize(9).fontColor(this.ink()).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).width(this.controlSize-8).textAlign(TextAlign.Center).position({left:4,top:this.controlSize-14})
     }

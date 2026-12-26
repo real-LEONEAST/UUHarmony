@@ -1,4 +1,4 @@
-import { UiColor } from './UiFoundation';
+import { UiColor, UiSpace, UiFont } from './UiFoundation';
 import { toolbarStep } from './RemoteToolbarModel';
 
 // This overlay never owns the Surface, session or model subscriptions.
@@ -43,11 +43,11 @@ export struct RemoteToolsRail {
   action(icon:Resource,label:string,key:string,callback:()=>void){
     Button({type:ButtonType.Normal}){
       Column({space:4}){
-        if(key==='railDesktop'){Image($r('app.media.ui_computer')).width(24).height(24).fillColor(UiColor.text).accessibilityLevel('no')}else{SymbolGlyph(icon).fontSize(this.compact?22:24).fontColor([UiColor.text]).accessibilityLevel('no')}
-        Text(label).fontSize(12).minFontSize(10).maxFontSize(12).maxLines(1).fontColor(UiColor.text).textAlign(TextAlign.Center).width('100%')
+        if(key==='railDesktop'){Image($r('app.media.ui_computer')).width(24).height(24).fillColor(UiColor.text).accessibilityLevel('no')}else{SymbolGlyph(icon).fontSize(this.compact?UiFont.titleSm:UiFont.icon).fontColor([UiColor.text]).accessibilityLevel('no')}
+        Text(label).fontSize(UiFont.captionSm).minFontSize(UiFont.micro).maxFontSize(UiFont.captionSm).maxLines(1).fontColor(UiColor.text).textAlign(TextAlign.Center).width('100%')
       }.width('100%')
     }.id(key).width(this.horizontal?'auto':'100%').height(this.horizontal?'100%':'auto').layoutWeight(1).padding(2)
-      .backgroundColor(this.selectedTool===key?UiColor.neutralSoft:Color.Transparent).borderRadius(10)
+      .backgroundColor(this.selectedTool===key?UiColor.neutralSoft:Color.Transparent).borderRadius(UiSpace.chipRadius)
       .enabled(key==='railControls'||key==='railMonitors'||this.inputAvailable)
       .accessibilityText(label).onClick(()=>{if(!this.swiping){this.restartIdle();callback();}})
   }
@@ -58,7 +58,7 @@ export struct RemoteToolsRail {
       this.action($r('sys.symbol.keyboard'),'键盘','railKeyboard',this.onKeyboard)
       this.action($r('sys.symbol.display'),'显示桌面','railDesktop',this.onDesktop)
       this.action($r('sys.symbol.rectangle_on_rectangle'),'切换窗口','railWindows',this.onWindows)
-    }.id('remoteToolsRail').backgroundColor(UiColor.surface).borderRadius(14).padding(4).height(this.availableHeight).width(this.availableWidth).hitTestBehavior(HitTestMode.Default)
+    }.id('remoteToolsRail').backgroundColor(UiColor.surface).borderRadius(UiSpace.buttonRadius).padding(4).height(this.availableHeight).width(this.availableWidth).hitTestBehavior(HitTestMode.Default)
       .accessibilityDescription(this.screenLabel+(this.horizontal?'。左右滑动切换显示器。':'。上下滑动切换显示器。'))
       .onTouch((e:TouchEvent)=>{
         e.stopPropagation();

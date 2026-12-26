@@ -154,7 +154,7 @@ struct AppSettings {
     Column({space:UiSpace.pageInset}){
       UiPageHeader({
         title: this.pageTitle(),
-        crumb: this.page==='home' ? '' : this.page==='update' ? '关于 ›' : '设置 ›',
+        crumb: this.page==='home' ? '' : this.page==='update' ? '关于' : '设置',
         showBack: true,
         showClose: false,
         backId: 'settingsBack',

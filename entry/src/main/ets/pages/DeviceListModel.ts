@@ -22,6 +22,7 @@ export interface DeviceCard {
   participantToken: string;
   platformLabel: string;
   category: string;
+  tablet: boolean;
   current: boolean;
   connectable: boolean;
   actionLabel: string;
@@ -71,7 +72,7 @@ export function deviceCards(rows: DeviceRow[], stale: boolean, checkingEndedDevi
       { state: 'active', label: '被控中 · 控制端：' + participants.map((name: string) => name.trim() || '名称未知').join('、') };
     const participantToken = control.state === 'active' && typeof row.participantToken === 'string' ? row.participantToken : '';
     cards.push({ key: row.key, controlState: control.state, controlLabel: control.label, participantToken: participantToken, name: deviceName(row), recordLabel: recordLabel(row, rows), wallpaperRevision: typeof row.wallpaperRevision === 'string' && /^[a-f0-9]{64}$/.test(row.wallpaperRevision) ? row.wallpaperRevision : '', wallpaperState: typeof row.wallpaperState==='string'?row.wallpaperState:'none', presence: presence,
-      statusLabel: statusLabel, platformLabel: platformLabel, category:category, current: row.current,
+      statusLabel: statusLabel, platformLabel: platformLabel, category:category, tablet:row.fields['localDeviceType']==='tablet', current: row.current,
       connectable: connectable, actionLabel: row.current ? '本机身份，无需连接' : !windows ? '暂不支持此设备' : presence === 'offline' ? '设备离线' : presence === 'unknown' ? '等待状态确认' : '进入远程桌面',
       rank: row.current ? 4 : presence === 'online' ? (windows ? 0 : 1) : presence === 'unknown' ? 2 : 3 });
   }

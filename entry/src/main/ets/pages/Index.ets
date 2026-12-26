@@ -165,7 +165,7 @@ struct Index {
   private async resetLogin():Promise<void>{this.loginPending=false;await accounts.resetLocalLogin(this.loginClient().slot);}
   build(){
     Scroll(this.scroller){Column({space:18}){
-      Row({space:12}){Text('UH').fontColor(UiColor.onPrimary).fontWeight(FontWeight.Bold).fontSize(20).width(46).height(46).textAlign(TextAlign.Center).backgroundColor(UiColor.primary).borderRadius(14);Column({space:3}){Text('UUHarmony').fontSize(19).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%');Text('UU远控 · 非官方客户端').fontSize(12).fontColor(UiColor.secondary).width('100%')}.layoutWeight(1)}.width('100%').margin({bottom:12})
+      Row({space:12}){Text('UH').fontColor(UiColor.onPrimary).fontWeight(FontWeight.Bold).fontSize(UiFont.section).width(46).height(46).textAlign(TextAlign.Center).backgroundColor(UiColor.primary).borderRadius(UiSpace.buttonRadius);Column({space:3}){Text('UUHarmony').fontSize(UiFont.section).fontWeight(FontWeight.Bold).fontColor(UiColor.text).width('100%');Text('UU远控 · 非官方客户端').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width('100%')}.layoutWeight(1)}.width('100%').margin({bottom:12})
       if(this.loginTarget>=0){
         Button('取消添加，返回我的').id('cancelAddAccount').height(44).fontColor(UiColor.primary)
           .backgroundColor(Color.Transparent).onClick(()=>{this.cancelAddition();})
@@ -194,7 +194,7 @@ struct Index {
           Row({space:8}){
             Text('+86').fontSize(UiFont.body).fontColor(UiColor.secondary).width(34)
             TextInput({placeholder:'11 位手机号',text:this.smsPhone}).id('smsPhone').type(InputType.PhoneNumber).maxLength(11)
-              .layoutWeight(1).height(48).backgroundColor(UiColor.neutralSoft).borderRadius(12).enabled(!this.smsBusyNow())
+              .layoutWeight(1).height(48).backgroundColor(UiColor.neutralSoft).borderRadius(UiSpace.controlRadius).enabled(!this.smsBusyNow())
               .borderWidth(1).borderColor(this.smsPhoneFocused?UiColor.primary:UiColor.neutralSoft)
               .onFocus(()=>{this.smsPhoneFocused=true;}).onBlur(()=>{this.smsPhoneFocused=false;})
               .onChange((value:string)=>{this.smsPhone=smsPhoneDigits(value);})
@@ -206,12 +206,12 @@ struct Index {
           }
           Row({space:8}){
             TextInput({placeholder:'短信验证码',text:this.smsCode}).id('smsCode').type(InputType.Number).maxLength(8)
-              .layoutWeight(1).height(48).backgroundColor(UiColor.neutralSoft).borderRadius(12).enabled(this.view.smsMaskedPhone.length>0&&!this.smsBusyNow())
+              .layoutWeight(1).height(48).backgroundColor(UiColor.neutralSoft).borderRadius(UiSpace.controlRadius).enabled(this.view.smsMaskedPhone.length>0&&!this.smsBusyNow())
               .borderWidth(1).borderColor(this.smsCodeFocused?UiColor.primary:UiColor.neutralSoft)
               .onFocus(()=>{this.smsCodeFocused=true;this.scroller.scrollEdge(Edge.Bottom);}).onBlur(()=>{this.smsCodeFocused=false;})
               .onChange((value:string)=>{this.smsCode=smsCodeDigits(value);})
-            Button({type:ButtonType.Normal}){Text(smsSendShortLabel(this.cooldownSec())).fontSize(14).fontWeight(FontWeight.Medium).fontColor(smsSendEnabled(this.view.smsState,this.smsPhone,this.cooldownSec())?UiColor.primary:UiColor.secondary)}
-              .id('smsSendCode').height(48).constraintSize({minWidth:88}).padding({left:10,right:10}).backgroundColor(UiColor.neutralSoft).borderRadius(12)
+            Button({type:ButtonType.Normal}){Text(smsSendShortLabel(this.cooldownSec())).fontSize(UiFont.bodySm).fontWeight(FontWeight.Medium).fontColor(smsSendEnabled(this.view.smsState,this.smsPhone,this.cooldownSec())?UiColor.primary:UiColor.secondary)}
+              .id('smsSendCode').height(48).constraintSize({minWidth:88}).padding({left:10,right:10}).backgroundColor(UiColor.neutralSoft).borderRadius(UiSpace.controlRadius)
               .enabled(smsSendEnabled(this.view.smsState,this.smsPhone,this.cooldownSec())).accessibilityText(smsSendLabel(this.cooldownSec()))
               .onClick(()=>{this.sendSmsCode();})
           }.width('100%')
@@ -219,7 +219,7 @@ struct Index {
             Row({space:6}){
               Circle().width(6).height(6).fill(UiColor.success)
               Text('验证码已发送至 '+this.view.smsMaskedPhone).fontSize(UiFont.caption).fontColor(UiColor.secondary)
-            }.padding({left:10,right:10,top:5,bottom:5}).backgroundColor(UiColor.neutralSoft).borderRadius(10)
+            }.padding({left:10,right:10,top:5,bottom:5}).backgroundColor(UiColor.neutralSoft).borderRadius(UiSpace.chipRadius)
             if(smsCodeEntryVisible(this.codeLeftSec())){
               Text('验证码最多还可提交 '+this.codeLeftSec()+' 秒').fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')
             }else if(this.view.smsState!=='expired'){
@@ -230,16 +230,16 @@ struct Index {
           Text(this.view.smsMessage).id('smsStatus').fontSize(UiFont.body)
             .fontColor(smsStatusTone(this.view.smsState)==='error'?UiColor.error:smsStatusTone(this.view.smsState)==='warning'?UiColor.warning:UiColor.text)
             .backgroundColor(smsStatusTone(this.view.smsState)==='error'?UiColor.errorSoft:smsStatusTone(this.view.smsState)==='warning'?UiColor.warningSoft:Color.Transparent)
-            .padding(smsStatusTone(this.view.smsState)==='info'||smsStatusTone(this.view.smsState)==='pending'?0:14).borderRadius(14)
+            .padding(smsStatusTone(this.view.smsState)==='info'||smsStatusTone(this.view.smsState)==='pending'?0:14).borderRadius(UiSpace.buttonRadius)
             .textAlign(TextAlign.Center).lineHeight(24).width('100%')
         }.padding(UiSpace.card).width('100%').constraintSize({minHeight:310}).justifyContent(FlexAlign.Center).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
         }else{
         Column({space:10}) {
         if(this.view.qr.length>0){
-          Column({space:10}){QRCode(this.view.qr).id('authQrCode').width('100%').aspectRatio(1).constraintSize({maxWidth:236,maxHeight:236}).color('#152039').backgroundColor('#FFFFFF');Text(this.view.state==='scanned'?'已扫码，请在官方UU确认':'请使用官方UU远程扫描').fontSize(14).fontColor('#334155')}.padding(14).width('100%').constraintSize({maxWidth:264}).backgroundColor('#FFFFFF').borderRadius(16)
+          Column({space:10}){QRCode(this.view.qr).id('authQrCode').width('100%').aspectRatio(1).constraintSize({maxWidth:236,maxHeight:236}).color('#152039').backgroundColor('#FFFFFF');Text(this.view.state==='scanned'?'已扫码，请在官方UU确认':'请使用官方UU远程扫描').fontSize(UiFont.bodySm).fontColor('#334155')}.padding(14).width('100%').constraintSize({maxWidth:264}).backgroundColor('#FFFFFF').borderRadius(UiSpace.radius)
           if(this.view.canResume){Text('本次登录任务最多保留 '+this.seconds+' 秒').fontSize(UiFont.caption).fontColor(UiColor.secondary)}
         }else{Column({space:10}){if(this.view.pending){LoadingProgress().width(32).height(32).color(UiColor.primary)}
-        Text(this.view.state==='storage_error'?'登录恢复':this.view.pending?'正在获取二维码':this.view.state.includes('error')||this.view.state.includes('failed')?'暂时无法获取二维码':'扫码授权').fontSize(UiFont.heading).fontWeight(FontWeight.Medium).fontColor(UiColor.text);Text(this.view.pending?'请稍候':this.view.state==='storage_error'?'可重试恢复；无法恢复时请清除旧登录后重新登录':this.view.state.includes('error')||this.view.state.includes('failed')?'点击下方按钮重试':'点击下方按钮获取有效二维码').fontSize(13).fontColor(UiColor.secondary)}.width('100%').height(264).justifyContent(FlexAlign.Center).backgroundColor(UiColor.neutralSoft).borderRadius(16)}
+        Text(this.view.state==='storage_error'?'登录恢复':this.view.pending?'正在获取二维码':this.view.state.includes('error')||this.view.state.includes('failed')?'暂时无法获取二维码':'扫码授权').fontSize(UiFont.heading).fontWeight(FontWeight.Medium).fontColor(UiColor.text);Text(this.view.pending?'请稍候':this.view.state==='storage_error'?'可重试恢复；无法恢复时请清除旧登录后重新登录':this.view.state.includes('error')||this.view.state.includes('failed')?'点击下方按钮重试':'点击下方按钮获取有效二维码').fontSize(UiFont.caption).fontColor(UiColor.secondary)}.width('100%').height(264).justifyContent(FlexAlign.Center).backgroundColor(UiColor.neutralSoft).borderRadius(UiSpace.radius)}
         }.width('100%').constraintSize({minHeight:310}).justifyContent(FlexAlign.Center)
         Text(this.view.message).id('authStatus').fontSize(UiFont.body).fontColor(UiColor.text).textAlign(TextAlign.Center).lineHeight(24).constraintSize({minHeight:48})
         UiActionButton({label:this.primaryLabel(),available:!this.view.pending,onAction:()=>this.primaryAction()}).id('loginButton')
@@ -255,7 +255,7 @@ struct Index {
         Text('1  将当前二维码截屏，通过USB显示到自己的电脑屏幕。\n2  切到本机官方UU远程，用扫一扫扫描电脑上的二维码并确认。\n3  回到本应用，继续查询授权结果。').fontSize(UiFont.caption).fontColor(UiColor.text).lineHeight(23).width('100%')
         Text('请仅在自己的设备短暂展示，完成后删除截图。也可使用另一部已登录官方UU的设备直接扫码。').fontSize(UiFont.caption).fontColor(UiColor.secondary).lineHeight(20).width('100%')
         }
-      }.padding(16).width('100%').backgroundColor(UiColor.surface).borderRadius(16)}
+      }.padding(16).width('100%').backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)}
       if(this.view.canResume){Button('取消当前授权').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(UiColor.secondary).height('auto').constraintSize({minHeight:48}).onClick(()=>{this.loginClient().cancel();})}
       Text(this.smsMode()?'非官方客户端，请勿向他人分享验证码。':'登录信息由系统安全保存。请勿向他人分享登录二维码或授权链接。').fontSize(UiFont.caption).fontColor(UiColor.secondary).lineHeight(19).width('100%')
     }.padding({left:24,right:24,top:this.safeTop+20,bottom:this.safeBottom+20}).width('100%').constraintSize({maxWidth:560})}.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off).backgroundColor(UiColor.background)

@@ -15,6 +15,8 @@ const code = stripTypeScriptTypes(arkCode('ConnectionDiagnostics.ets') + arkCode
   arkCode('SessionClient.ets') + `
   class DesktopPage {
     ${retryMethods}
+    ${desktop.slice(desktop.indexOf('  private leave():void'), desktop.indexOf('  private restoreViewModes():void'))}
+    ${desktop.slice(desktop.indexOf('  aboutToDisappear():void'), desktop.indexOf('  onPageShow():void'))}
   }
   ({ session, DesktopPage, offerAvcRetry, RemotePreferences, diag, joinRequestProfile });
 `);
@@ -27,6 +29,10 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
   let now = 10000;
   const calls = []; const dispatch = async (raw) => { const command = JSON.parse(raw); calls.push(command); const reply = bridgeReply(command); if (reply) return JSON.stringify(reply); return command.op === 'select_device' ? '{"selectionValid":true,"harmonyHost":true}' : '{}'; };
   const view = { loggedIn: true, wallpaperAccountKey: 'account', devices: [] };
+  const client = overrides.client
+    ? { activeSlot: () => 0, ...overrides.client }
+    : { activeSlot: () => 0, view, refreshDevices: async () => true };
+  const center = { view: {}, updateConnection() {}, reset() {}, ...(overrides.center || {}) };
   const { session, DesktopPage, offerAvcRetry, RemotePreferences, diag } = vm.runInNewContext(code, {
     Date: class extends Date { static now() { return now; } },
     setTimeout: (callback, delay) => setTimeout(callback, delay).unref(), clearTimeout,
@@ -34,10 +40,10 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
     deviceLockRequest: { cancel() {} },
     micNative: { stop() {} },
     audioStop() {},
+    stopVideo() {},
+    hardStopVideo() {},
     videoStatus: () => '{"reusable":true}',
     hilog: { info() {}, warn() {}, error() {} },
-    center: { updateConnection() {}, reset() {} },
-    client: { view, activeSlot: () => 0, refreshDevices: async () => true },
     detached: { hasPane: () => false },
     pcHost: { supported: false },
     util: {
@@ -57,6 +63,8 @@ function setup(bridgeReply = () => undefined, overrides = {}) {
       return command.op === 'select_device' ? '{"selectionValid":true,"harmonyHost":true}' : '{}';
     },
     ...overrides,
+    center,
+    client,
   });
   session.setMobileDesktopRoute(key);
   Object.assign(session, { busy: true, selected: key, controlOpen: true, firstFrame: true });
@@ -766,7 +774,10 @@ test('PcTitleLayout removes the 360vp cap and lets monitor tabs fill available w
   const wide = pcTitleLayout(1280, 120);
   assert.ok(wide.tabsWidth > 700, `expected wide tabsWidth > 700, got ${wide.tabsWidth}`);
   const narrow = pcTitleLayout(680, 120);
-  assert.ok(narrow.tabsWidth > 150, `expected narrow tabsWidth > 150, got ${narrow.tabsWidth}`);
+  // The 680 vp title includes the device name. Account for the existing
+  // controls, caption inset, padding and drag target, then check every free vp.
+  assert.equal(narrow.showName, true);
+  assert.equal(narrow.tabsWidth, 680 - 120 - 16 - 232 - 124 - narrow.dragWidth);
   assert.ok(wide.tabsWidth > narrow.tabsWidth);
 });
 
@@ -800,8 +811,10 @@ test('inputQueueBusy reflects pending calls, slow sends, local queue and high li
 });
 
 test('pollTick defers optional metrics and keyboard heartbeat while input is queued', async () => {
-  const poll = command => command.op === 'peer_poll'
-    ? { controlOpen: true, connectionState: 'connected', iceState: 'connected' } : undefined;
+  const poll = command => {
+    if (command.op === 'peer_poll') return { controlOpen: true, connectionState: 'connected', iceState: 'connected' };
+    if (command.op === 'peer_metrics') return { center: { settings: [] }, loss: { lossPercent: null } };
+  };
   const busy = setup(poll, { videoMetrics: () => '{}' });
   Object.assign(busy.session, { peer: true, inputPending: 1, displayBlocked: false });
   busy.session.pollTick(busy.session.epoch);
@@ -819,4 +832,141 @@ test('pollTick defers optional metrics and keyboard heartbeat while input is que
   await healthy.session.chain;
   assert.ok(healthy.calls.some(call => call.op === 'peer_metrics'));
   assert.ok(healthy.calls.some(call => call.op === 'peer_input'), healthy.calls.map(call => call.op).join());
+});
+
+test('stale socket error never clears active ws, runs probes, or triggers Rust fallback', async () => {
+  const sockets = [fakeSocket(), fakeSocket()];
+  let index = 0;
+  const webSocket = { createWebSocket: () => sockets[index++] };
+  const { session, calls } = setup(() => undefined, { webSocket });
+  const run = session.epoch;
+  await session.connect({ kind: 'connect', url: 'wss://a.invalid/socket.io/' }, run);
+  const stale = { ...sockets[0].handlers };
+  await session.connect({ kind: 'connect', url: 'wss://b.invalid/socket.io/' }, run);
+  const liveSocket = sockets[1];
+  stale.error({ code: 200, data: '400' });
+  stale.close({}, { code: 1000 });
+  stale.message({ code: 1 }, '');
+  assert.equal(session.closeObserved, false);
+  assert.equal(session.isClosing, false);
+  assert.equal(index, 2);
+  assert.equal(session.ws, liveSocket);
+  assert.equal(calls.some(c => c.op === 'ws_open'), false);
+
+  session.epoch = run + 1;
+  liveSocket.handlers.error({ code: 200, data: '400' });
+  liveSocket.handlers.close({}, { code: 1000 });
+  assert.equal(session.closeObserved, false);
+  assert.equal(index, 2);
+  assert.equal(calls.some(c => c.op === 'ws_open'), false);
+});
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+for (const ack of [true, false]) {
+  test('back precedes room cleanup and late callbacks cannot cancel a new session, ACK=' + ack, async () => {
+    const events = [], timers = [], slots = [];
+    let slot = 1, finishInput, finishLeave;
+    const { session, page } = setup(undefined, {
+      client: { activeSlot: () => slot, view: { loggedIn: true, wallpaperAccountKey: 'owner', devices: [] },
+        refreshDevices: async () => true },
+      hardStopVideo() { events.push('stop-render'); },
+      windowPolicy: { applyRemote(remote) { events.push('remote:' + remote); return new Promise(() => {}); } },
+      setTimeout(fn, delay) { if (delay === 300) timers.push(fn); return 1; },
+      clearTimeout() {},
+      async invokeNative(raw, _, account) {
+        const { op } = JSON.parse(raw);
+        slots.push(account);
+        events.push(op);
+        if (op === 'peer_input') return new Promise(resolve => { finishInput = resolve; });
+        if (op === 'session_cancel') return JSON.stringify({ leaveRequest: { url: '', headers: {}, body: '' },
+          actions: [{ kind: 'text', text: 'fallback' }] });
+        return '{}';
+      },
+    });
+    Object.assign(session, {
+      surface: 'surface', peer: true, touchSupport: 2, videoTask: Promise.resolve('ready'), videoSettled: false,
+      ws: { send: async message => { events.push(message); return true; } },
+      closeSocket: async () => { events.push('socket-close'); },
+      leaveOwnRoom: () => new Promise(resolve => { finishLeave = resolve; }),
+    });
+    Object.assign(page, {
+      toolsOpen: true, keyboard: true, terminalOpen: true, retrying: true, tickTimer: -1,
+      clearToolsTimer() {}, clearProxyPaste() {}, closeTerminal() { this.terminalOpen = false; },
+      clearLocal() { events.push('local-reset'); }, stopGamepad() {}, syncAutoClipboard() {}, syncMicrophone() {},
+      releasePageBindings() { events.push('unbind'); }, dialog: { close() {} }, mic: { observe() {}, dispose() {} },
+      getUIContext: () => ({ getRouter: () => ({ back: () => events.push('back') }) }),
+    });
+    assert.equal(session.sendInput(mouse), true);
+    await flush();
+    assert.equal(session.sendInput(mouse), true); // queued behind an unresolved native send
+    const old = session.generation;
+    page.leave();
+    const closing = session.cleanupTask;
+    assert.ok(closing);
+    assert.equal(session.generation, old + 1);
+    assert.equal(session.isClosing, true);
+    assert.equal(session.primarySurfaceAvailable, false);
+    assert.equal(page.exitPending, true);
+    assert.equal(page.keyboard || page.toolsOpen || page.terminalOpen || page.retrying, false);
+    assert.deepEqual(events, ['peer_input', 'local-reset', 'unbind', 'stop-render', 'remote:false', 'back']);
+    page.leave();
+    page.onSurfaceDestroyed();
+    page.aboutToDisappear();
+    assert.equal(session.cancel('remote_page_closed'), closing);
+    assert.equal(session.sendInput(mouse), false);
+    assert.equal(session.sendTablet({ type: 2, points: [] }), false);
+    assert.equal(session.prepareAssistance('device', 'code'), false);
+    assert.equal(await session.select(key), false);
+    await session.joinConfirmed(key);
+    slot = 2; // even if the active slot changes underneath the page, cleanup owns slot 1
+    await flush();
+    assert.deepEqual(events.slice(-3), ['peer_release_all', 'peer_end_media', 'session_cancel']);
+    assert.equal(session.isClosing, true);
+    finishLeave(ack);
+    await flush();
+    if (ack) {
+      assert.equal(events.includes('peer_close'), false);
+      assert.equal(timers.length, 1);
+      timers.shift()();
+    }
+    await closing;
+    assert.equal(events.filter(e => e === 'fallback').length, ack ? 0 : 1);
+    assert.equal(events.filter(e => e === 'peer_close').length, 1);
+    assert.ok(slots.every(n => n === 1));
+    assert.equal(session.isClosing || session.busy, false);
+    assert.equal(session.cleanupTask, undefined);
+    Object.assign(session, { busy: true, selected: key, peer: true, surface: 'replacement', epoch: old + 2 });
+    finishInput('{"error":"delayed_input_failure"}');
+    await session.chain;
+    page.onSurfaceDestroyed();
+    page.aboutToDisappear();
+    page.leave();
+    assert.equal(events.filter(e => e === 'back').length, 1);
+    assert.equal(events.filter(e => e === 'peer_input').length, 1);
+    assert.equal(session.surface, 'replacement');
+    assert.equal(session.busy, true);
+    assert.equal(session.isClosing, false);
+    assert.equal(session.generation, old + 2);
+  });
+}
+
+test('sealing a multi-screen room synchronously stops each live native generation once', async () => {
+  const stops = [];
+  const multi = vm.runInNewContext(stripTypeScriptTypes(arkCode('MultiVideoClient.ets') +
+    '\nnew MultiVideoClient()'), {
+    hardStopVideoSlot: (slot, generation) => stops.push([slot, generation]),
+    stopVideoSlot() {}, setTimeout, clearTimeout, hilog: { info() {} },
+  });
+  for (const slot of [0, 1, 2]) {
+    multi.slots.set(slot, { slot, generation: 41 + slot, settled: slot === 2, task: Promise.resolve() });
+  }
+  const queued = multi.preparePrimary('late', 1);
+  multi.seal();
+  multi.seal();
+  assert.deepEqual(stops, [[0, 41], [1, 42]]);
+  assert.equal(multi.send(1, 'primary', mouse), false);
+  await assert.rejects(queued, /primary_renderer_prepare_failed/);
+  await assert.rejects(multi.open(1, 1, 'new'), /room_closed/);
+  await multi.dispose();
 });

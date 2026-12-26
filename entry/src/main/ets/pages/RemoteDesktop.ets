@@ -95,7 +95,8 @@ struct RemoteDesktop {
   @State private advancedOpen:boolean=false;
   @State private fileBrowsing:boolean=false;
   @State private advancedInitial:number=0;
-  private advanced:AdvancedClient=new AdvancedClient((c:AdvancedCommand)=>session.advancedCommand(c));
+  private advanced:AdvancedClient=new AdvancedClient((c:AdvancedCommand)=>
+    this.exitPending?Promise.resolve('{"error":"session_changed"}'):session.advancedCommand(c));
   @State private centerView:ControlView=new ControlView();
   @State private centerOpen:boolean=false;
   @State private showConnectionDetails:boolean=false;
@@ -139,7 +140,8 @@ struct RemoteDesktop {
   private cameraContact:number=-1;private cameraTouches:Set<number>=new Set();
   private camera:CameraGesture=new CameraGesture((dx:number,dy:number)=>this.dispatchOwned('camera:'+this.cameraContact,[{action:'mouse_move_relative',delta_x:dx,delta_y:dy}]),()=>this.safeReset(),(button:number,down:boolean)=>this.dispatchOwned('camera-button',[{action:down?'mouse_press':'mouse_release',button:button}]),(x:number,y:number)=>this.dispatchOwned('camera-absolute',[{action:'mouse_move_absolute',abs_x:x,abs_y:y}]));
   private motionOwner:PointerMotionOwnership=new PointerMotionOwnership();
-  private ownedInput:OwnedInputDispatcher=new OwnedInputDispatcher((events:RemoteInput[])=>session.sendInput(events),()=>session.releaseInputs());
+  private ownedInput:OwnedInputDispatcher=new OwnedInputDispatcher((events:RemoteInput[])=>!this.exitPending&&session.sendInput(events),
+    ()=>{if(!this.exitPending){session.releaseInputs();}});
   private virtualRuntime:VirtualKeyRuntime=new VirtualKeyRuntime(this.ownedInput.ownership(),(kind:string,id:string)=>this.virtualLocal(kind,id),(delta:number)=>this.virtualWheel(delta),(id:number,dx:number,dy:number,end:boolean)=>this.virtualDrag(id,dx,dy,end),(id:number,controlId:string,dx:number,dy:number,end:boolean,commit:boolean)=>this.virtualRound(id,controlId,dx,dy,end,commit),{gamepadButton:(token:string,down:boolean)=>this.virtualGamepadButton(token,down),gamepadAxis:(token:string,down:boolean,strength?:number)=>this.virtualGamepadAxis(token,down,strength),functionAction:(action:string)=>this.virtualFunction(action),macroEvent:(kind:string,id:string,progress:number)=>this.virtualMacroEvent(kind,id,progress)});
   private dragResidualX:number=0;private dragResidualY:number=0;
   @State private touchSupport:number=0;
@@ -201,7 +203,7 @@ struct RemoteDesktop {
   @State private gamepadEnabled:boolean=false;
   private mic:MicrophoneClient=new MicrophoneClient((c:MicrophoneCommand)=>{
     const command:AdvancedCommand={op:c.op,event:c.event};
-    return session.advancedCommand(command);
+    return this.exitPending?Promise.resolve('{"error":"session_changed"}'):session.advancedCommand(command);
   });
   @State private micActive:boolean=false;
   @State private micText:string='麦克风未开启';
@@ -260,8 +262,9 @@ struct RemoteDesktop {
   private releaseWindow:(()=>void)|undefined=undefined;
   private releaseRemoteClose:()=>void=()=>{};
   private returnAfterHiddenRoom():boolean {
-    if(!this.joining||!session.takeEndedHiddenRoom()){return false;}
-    if(!this.exitPending){this.exitPending=true;this.getUIContext().getRouter().back();}
+    if(this.exitPending){return true;}
+    if(!this.visible||!this.joining||!session.takeEndedHiddenRoom()){return false;}
+    this.leave();
     return true;
   }
   private screenOwner:number=0;
@@ -273,6 +276,7 @@ struct RemoteDesktop {
   private previousKeyboardAvoid:KeyboardAvoidMode=KeyboardAvoidMode.OFFSET;
   private dispatchInput(events:RemoteInput[]):boolean {return this.dispatchOwned('shortcut',events);}
   private dispatchOwned(owner:string,events:RemoteInput[]):boolean {
+    if(this.exitPending){return false;}
     const filtered=events.filter((event:RemoteInput)=>!((event.action==='mouse_move_absolute'||event.action==='mouse_move_relative')&&!this.motionOwner.permits(owner)));return filtered.length===0||this.ownedInput.send(owner,filtered);
   }
   private virtualKeysReady():boolean {
@@ -472,32 +476,66 @@ struct RemoteDesktop {
     this.mic.observe((view:MicrophoneView)=>{this.micActive=view.enabled||view.pending||view.capturing;this.micText=view.text;});
     this.mic.setForeground(true);
     this.loadInputPreferences();
-    this.screenOwner=windowPolicy.acquireVideoScreen();this.offScreenSession=session.monitorState(()=>this.syncScreenOn());
-    this.visible=true;this.orientationChoice=windowPolicy.getRemoteOrientation();this.desktopName=session.deviceName||'远程桌面';windowPolicy.applyRemote(true).then(()=>this.updateInsets());if(pcHost.supported){session.setForeground(true,false);}this.advanced.setForeground(true);this.syncAutoClipboard();
+    this.screenOwner=windowPolicy.acquireVideoScreen();
+    this.offScreenSession=session.monitorState(()=>{
+      if(this.visible&&this.joining&&session.disconnectingAllWindows){this.leave();return;}
+      this.syncScreenOn();
+    });
+    this.visible=true;this.orientationChoice=windowPolicy.getRemoteOrientation();this.desktopName=session.deviceName||'远程桌面';windowPolicy.applyRemote(true).then(()=>{if(!this.exitPending){this.updateInsets();}});if(pcHost.supported){session.setForeground(true,false);}this.advanced.setForeground(true);this.syncAutoClipboard();
     try{this.previousKeyboardAvoid=this.getUIContext().getKeyboardAvoidMode();this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.NONE);}catch(_){}
     this.releaseWindow=windowPolicy.observe((value:WindowSnapshot)=>{const wasFull=this.remoteFullscreen;this.safeLeft=value.insets.left;this.safeRight=value.insets.right;this.safeTop=value.insets.top;this.safeBottom=value.insets.bottom;this.imeHeight=value.keyboardHeight;this.remoteFullscreen=value.fullscreen;if(pcHost.supported&&value.fullscreen&&!wasFull){this.railFolded=true;}if(pcHost.supported&&!value.fullscreen&&wasFull){windowPolicy.beginScopedRemoteTitle((active:boolean,right:number)=>{this.mergedPcTitle=active;this.titleButtonInset=right;});}this.updateVideoInsets();this.scheduleInitialCanvasFocus();});
-    center.connect((r:SettingRequest)=>session.setting(r));center.observe((v:ControlView)=>{if(v.sessionReset!==this.centerView.sessionReset){this.advanced.disconnect();this.advancedOpen=false;const remembered=this.preferences?.loadVideoQuality()||[5,0];this.qa=remembered[0];this.bitrateMbps=remembered[1];if(this.qa===6&&this.bitrateMbps>0){center.apply({kind:'quality',value:6,customBps:this.bitrateMbps*1000000},'恢复自定义 '+this.bitrateMbps+' Mbps');}else if(this.qa!==5){center.apply({kind:'quality',value:this.qa},'恢复画质');}this.requestedFps=0;this.requestedResolution='remote';this.requestedLock=false;this.requestedMute=false;this.centerOpen=false;this.monitorRequestError='';}this.centerView=snapshotView(v);this.restoreReconnectState();this.refreshWindowsUnlock();this.restoreRememberedPrivacy();});
+    center.connect((r:SettingRequest)=>session.setting(r));center.observe((v:ControlView)=>{if(this.exitPending){return;}if(v.sessionReset!==this.centerView.sessionReset){this.advanced.disconnect();this.advancedOpen=false;const remembered=this.preferences?.loadVideoQuality()||[5,0];this.qa=remembered[0];this.bitrateMbps=remembered[1];if(this.qa===6&&this.bitrateMbps>0){center.apply({kind:'quality',value:6,customBps:this.bitrateMbps*1000000},'恢复自定义 '+this.bitrateMbps+' Mbps');}else if(this.qa!==5){center.apply({kind:'quality',value:this.qa},'恢复画质');}this.requestedFps=0;this.requestedResolution='remote';this.requestedLock=false;this.requestedMute=false;this.centerOpen=false;this.monitorRequestError='';}this.centerView=snapshotView(v);this.restoreReconnectState();this.refreshWindowsUnlock();this.restoreRememberedPrivacy();});
     center.capabilities(videoCapabilities());
     this.observeViewerDisplay();
     this.offInputReset=session.observeInputReset(()=>this.clearLocal());
-    this.offSession=session.observe((s:string)=>{if(this.returnAfterHiddenRoom()){return;}this.signalText=s;this.touchSupport=session.touchSupport;this.syncPreferredMode();this.failureText=session.lastFailure;this.joinBusy=session.joinBusy&&session.joinBusyDeviceKey===this.routeDeviceKey();this.hasFrame=session.firstFrame;if(!session.busy&&this.draftHistory.length){this.draftHistory=[];}this.active=session.busy;this.controlEnabled=session.controlOpen&&session.firstFrame;if(!session.busy){this.restoreViewModes();this.noteRemoteCursorHidden(undefined);}this.frameWidth=session.frameWidth;this.frameHeight=session.frameHeight;this.geometry();if(!session.busy&&this.terminalOpen){this.closeTerminal();}if(!session.windowFocused){this.closeTerminal();if(this.directLockFlow){deviceLockRequest.finish(session.selected,'锁屏已取消：窗口已失焦。');this.leave();}}if(this.maybeResumeMobileDesktop()){return;}if(!session.controlOpen||!session.busy){this.clearRemoteCursor();}this.syncRemoteCursor();this.beginOnSurface();this.applyInitialTool();this.applyDirectLock();this.scheduleInitialCanvasFocus();this.captureRemoteCover();this.syncScreenOn();this.syncAutoClipboard();this.restoreReconnectState();this.syncVirtualGate();});
+    this.offSession=session.observe((s:string)=>{if(this.exitPending||this.returnAfterHiddenRoom()){return;}this.signalText=s;this.touchSupport=session.touchSupport;this.syncPreferredMode();this.failureText=session.lastFailure;this.joinBusy=session.joinBusy&&session.joinBusyDeviceKey===this.routeDeviceKey();this.hasFrame=session.firstFrame;if(!session.busy&&this.draftHistory.length){this.draftHistory=[];}this.active=session.busy;this.controlEnabled=session.controlOpen&&session.firstFrame;if(!session.busy){this.restoreViewModes();this.noteRemoteCursorHidden(undefined);}this.frameWidth=session.frameWidth;this.frameHeight=session.frameHeight;this.geometry();if(!session.busy&&this.terminalOpen){this.closeTerminal();}if(!session.windowFocused){this.closeTerminal();if(this.directLockFlow){deviceLockRequest.finish(session.selected,'锁屏已取消：窗口已失焦。');this.leave();}}if(this.maybeResumeMobileDesktop()){return;}if(!session.controlOpen||!session.busy){this.clearRemoteCursor();}this.syncRemoteCursor();this.beginOnSurface();this.applyInitialTool();this.applyDirectLock();this.scheduleInitialCanvasFocus();this.captureRemoteCover();this.syncScreenOn();this.syncAutoClipboard();this.restoreReconnectState();this.syncVirtualGate();});
     this.syncInputGate();
-    this.tickTimer=setInterval(()=>{this.touch.tick(Date.now());if(this.padReady()){this.gamepad.flush();}this.syncMicrophone();this.pollRemoteCursor();},40);
+    this.tickTimer=setInterval(()=>{if(this.exitPending){return;}this.touch.tick(Date.now());if(this.padReady()){this.gamepad.flush();}this.syncMicrophone();this.pollRemoteCursor();},40);
+  }
+  private releasePageBindings():void {
+    this.offViewerDisplay();this.offScreenSession();this.offInputReset();this.offSession();
+    this.offVirtualAccount();center.observe(undefined);
+    // Native audioStop joins its worker. Explicit exits leave that to performCancel.
+    this.advanced.dispose(!this.exitPending);
+    this.pcCanvasHovered=false;this.remoteCursor.dispose(windowPolicy.ownWindowId());
+    if(!pcHost.supported){session.setMobileDesktopRoute('');}
+    this.releaseRemoteClose();windowPolicy.endRemoteTitle();
+    windowPolicy.releaseVideoScreen(this.screenOwner);this.screenOwner=0;
+    if(this.releaseWindow){this.releaseWindow();this.releaseWindow=undefined;}
+    try{this.getUIContext().setKeyboardAvoidMode(this.previousKeyboardAvoid);}catch(_){}
+    deviceLockRequest.cancel();this.lockToken='';
   }
   aboutToDisappear():void {
+    this.visible=false;this.pcCanvasHovered=false;this.retryRevision++;this.retrying=false;
     this.clearProxyPaste();
-    this.offViewerDisplay();
-    if (!pcHost.supported) { session.setMobileDesktopRoute(''); }
     try{inputDevice.off('change',this.keyboardDeviceListener);}catch(_){}
-    this.releaseRemoteClose();
-    windowPolicy.endRemoteTitle();
     this.dialog.close();
     this.mic.observe(undefined);this.mic.dispose();
-    this.offVirtualAccount();this.closeTerminal();deviceLockRequest.cancel();this.lockToken='';
     this.stopGamepad();
-    this.visible=false;this.pcCanvasHovered=false;this.remoteCursor.dispose(windowPolicy.ownWindowId());this.retryRevision++;this.retrying=false;this.offScreenSession();windowPolicy.releaseVideoScreen(this.screenOwner);this.screenOwner=0;try{this.getUIContext().setKeyboardAvoidMode(this.previousKeyboardAvoid);}catch(_){}if(this.releaseWindow){this.releaseWindow();this.releaseWindow=undefined;}if(this.tickTimer>=0){clearInterval(this.tickTimer);this.tickTimer=-1;}this.clearToolsTimer();this.advanced.dispose();this.safeReset();this.restoreViewModes();center.observe(undefined);this.offInputReset();this.offSession();if(session.busy){if(session.multiMode&&detached.hasPane()){session.closeMultiPrimary();}else{session.cancel('remote_page_closed');}}windowPolicy.applyRemote(false);
+    if(this.tickTimer>=0){clearInterval(this.tickTimer);this.tickTimer=-1;}
+    this.clearToolsTimer();
+    // Explicit exit has already released the page's shared bindings. Its late
+    // lifecycle callbacks must never reset or close a subsequent session.
+    if(this.exitPending){return;}
+    this.closeTerminal(true);this.safeReset();this.releasePageBindings();
+    this.exitPending=true;
+    if(this.surfaceId){session.clearPrimarySurface(this.surfaceId);this.surfaceId='';}
+    if(session.busy&&!session.isClosing){
+      if(session.multiMode&&detached.hasPane()){session.closeMultiPrimary();}
+      else{session.cancel('remote_page_closed');}
+    }
+    windowPolicy.applyRemote(false);
+  }
+  private onSurfaceDestroyed():void {
+    const surface=this.surfaceId;this.surfaceId='';
+    if(this.exitPending||!surface){return;}
+    if(session.isClosing){session.clearPrimarySurface(surface);}
+    else if(session.multiMode&&detached.hasPane()){session.clearPrimarySurface(surface);session.closeMultiPrimary();}
+    else{session.surfaceDestroyed(surface);}
+    this.syncScreenOn();
   }
   onPageShow():void {
+    if(this.exitPending){return;}
     this.visible=true;
     this.observeViewerDisplay();
     if(this.returnAfterHiddenRoom()){return;}
@@ -512,7 +550,7 @@ struct RemoteDesktop {
     this.syncInputGate();
     if (!this.maybeResumeMobileDesktop()) { this.beginOnSurface(); }
   }
-  onPageHide():void {this.visible=false;this.pcCanvasHovered=false;this.remoteCursor.restoreDefault(windowPolicy.ownWindowId(),true);this.clearProxyPaste();if(pcHost.supported){pcKeyboardWindows.close();}this.releaseRemoteClose();windowPolicy.endRemoteTitle();this.syncScreenOn();this.syncAutoClipboard();this.mic.setForeground(false);deviceLockRequest.cancel();this.lockToken='';this.closeTerminal();this.safeReset();this.restoreViewModes();this.syncInputGate();}
+  onPageHide():void {if(this.exitPending){return;}this.visible=false;this.pcCanvasHovered=false;this.remoteCursor.restoreDefault(windowPolicy.ownWindowId(),true);this.clearProxyPaste();if(pcHost.supported){pcKeyboardWindows.close();}this.releaseRemoteClose();windowPolicy.endRemoteTitle();this.syncScreenOn();this.syncAutoClipboard();this.mic.setForeground(false);deviceLockRequest.cancel();this.lockToken='';this.closeTerminal();this.safeReset();this.restoreViewModes();this.syncInputGate();}
   private clearRemoteCursor():void {
     if(this.remoteCursorShape!==undefined||this.mobileCursorView!==undefined){
       this.remoteCursorShape=undefined;
@@ -583,13 +621,13 @@ struct RemoteDesktop {
     if(this.micActive){this.mic.disable();return;}
     this.syncMicrophone();if(this.micAllowed){this.mic.enable();}
   }
-  onBackPress():boolean {if(this.terminalOpen){this.requestTerminalReturn();return true;}if(this.monitorsOpen){this.openMonitors(false);return true;}if(this.advancedOpen){if(this.advancedInitial===3&&this.fileBrowsing){this.fileBrowsing=false;}else{this.closeAdvanced();}return true;}if(this.centerOpen){this.openCenter(false);return true;}if(this.keyboard){this.closeKeyboard();return true;}if(this.toolsOpen){if(this.operationsPage!=='ops'){this.operationsPage=operationsParent(this.operationsPage);}else{this.toggleTools(false);}return true;}this.requestExit();return true;}
+  onBackPress():boolean {if(this.exitPending){return true;}if(this.terminalOpen){this.requestTerminalReturn();return true;}if(this.monitorsOpen){this.openMonitors(false);return true;}if(this.advancedOpen){if(this.advancedInitial===3&&this.fileBrowsing){this.fileBrowsing=false;}else{this.closeAdvanced();}return true;}if(this.centerOpen){this.openCenter(false);return true;}if(this.keyboard){this.closeKeyboard();return true;}if(this.toolsOpen){if(this.operationsPage!=='ops'){this.operationsPage=operationsParent(this.operationsPage);}else{this.toggleTools(false);}return true;}this.requestExit();return true;}
   private updateVideoInsets():void{const value=windowPolicy.videoInsets();this.videoLeft=value.left;this.videoRight=value.right;this.videoTop=value.top;this.videoBottom=value.bottom;}
   private updateInsets():void{this.updateVideoInsets();const insets=windowPolicy.insets();this.safeLeft=insets.left;this.safeRight=insets.right;this.safeTop=insets.top;this.safeBottom=insets.bottom;}
   private clearToolsTimer():void{if(this.toolsTimer>=0){clearTimeout(this.toolsTimer);this.toolsTimer=-1;}}
   // Panels close only by explicit action: a late swipe must never hit the desktop.
   private armToolsTimer():void {this.clearToolsTimer();}
-  private syncInputGate():void {const panel=this.terminalOpen||this.keyboard||this.toolsOpen||this.centerOpen||this.advancedOpen||this.monitorsOpen;if(this.canvasPanelWasOpen&&!panel&&this.initialCanvasFocusDone){this.canvasFocusRestorePending=true;}this.canvasPanelWasOpen=panel;session.pauseInput(this.terminalOpen||!this.visible||this.exitPending||this.exitConfirming||this.toolsOpen||this.centerOpen||this.advancedOpen||this.monitorsOpen);windowPolicy.setPanelSurface(panel);this.hardwareGates();this.syncRemoteCursor();this.syncVirtualGate();if(!this.initialFocusReady()){this.canvasFocusEpoch++;this.initialCanvasFocusScheduled=false;}else{this.scheduleInitialCanvasFocus();}}
+  private syncInputGate():void {if(this.exitPending){return;}const panel=this.terminalOpen||this.keyboard||this.toolsOpen||this.centerOpen||this.advancedOpen||this.monitorsOpen;if(this.canvasPanelWasOpen&&!panel&&this.initialCanvasFocusDone){this.canvasFocusRestorePending=true;}this.canvasPanelWasOpen=panel;session.pauseInput(this.terminalOpen||!this.visible||this.exitPending||this.exitConfirming||this.toolsOpen||this.centerOpen||this.advancedOpen||this.monitorsOpen);windowPolicy.setPanelSurface(panel);this.hardwareGates();this.syncRemoteCursor();this.syncVirtualGate();if(!this.initialFocusReady()){this.canvasFocusEpoch++;this.initialCanvasFocusScheduled=false;}else{this.scheduleInitialCanvasFocus();}}
   private toggleTools(value:boolean):void {this.safeReset(TrackpadEnd.InputGate);this.toolsOpen=value;if(value){this.centerOpen=false;this.advancedOpen=false;this.monitorsOpen=false;this.keyboard=false;}this.syncInputGate();this.armToolsTimer();}
   private openAdvanced(page:number):void {
     if(page===3&&pcHost.supported){
@@ -1401,7 +1439,7 @@ struct RemoteDesktop {
     if(!deviceLockRequest.consume(this.lockToken,session.selected,this.lockGeneration)){this.lockToken='';return;}
     this.directLockStarted=true;const key=session.selected;const generation=this.lockGeneration;
     const raw=await session.setting({kind:'lock_now',confirmed:true});
-    if(this.visible&&session.selected===key){deviceLockRequest.finish(key,'立即锁屏：'+systemActionResult(raw));this.lockToken='';await this.leave();}
+    if(this.visible&&!this.exitPending&&generation===session.generation&&session.selected===key){deviceLockRequest.finish(key,'立即锁屏：'+systemActionResult(raw));this.lockToken='';this.leave();}
   }
   private launchingApp:boolean=false;
   private async launchPinned(id:string):Promise<void> {
@@ -1472,8 +1510,9 @@ struct RemoteDesktop {
     session.markTiming('joinStart');
     const joining=session.joinConfirmed(route.deviceKey,false,takeForce);
     if(this.lockToken){this.lockGeneration=session.generation;if(!deviceLockRequest.bind(this.lockToken,route.deviceKey,this.lockGeneration)){this.lockToken='';}}
+    const generation=session.generation;
     await joining;
-    if(startWatching&&!session.busy){session.watch=false;}
+    if(!this.exitPending&&session.generation===generation&&startWatching&&!session.busy){session.watch=false;}
   }
   private maybeResumeMobileDesktop(): boolean {
     if (pcHost.supported || !this.visible || !this.surfaceId || this.exitPending || this.exitConfirming ||
@@ -1544,15 +1583,25 @@ struct RemoteDesktop {
   private cancelExit():void {this.exitConfirming=false;this.syncInputGate();}
   private requestExit():void {
     if(this.exitPending||this.exitConfirming){return;}
-    this.leave().catch(()=>{});
+    this.leave();
   }
-  private async leave():Promise<void>{
-    if(this.exitPending){return;}
-    this.exitPending=true;this.exitConfirming=false;deviceLockRequest.cancel();this.lockToken='';
-    this.toolsOpen=false;this.centerOpen=false;this.monitorsOpen=false;this.advancedOpen=false;this.keyboard=false;this.fileBrowsing=false;this.childParent='';this.clearToolsTimer();
-    this.safeReset();this.restoreViewModes();this.syncInputGate();
-    try{await session.cancel('user_disconnect');}
-    finally{await windowPolicy.applyRemote(false);if(this.visible){this.getUIContext().getRouter().back();}}
+  private leave():void{
+    if(this.exitPending||!this.visible){return;}
+    this.exitPending=true;this.visible=false;this.exitConfirming=false;this.controlEnabled=false;
+    this.retryRevision++;this.retrying=false;this.canvasFocusEpoch++;
+    this.toolsOpen=false;this.centerOpen=false;this.monitorsOpen=false;this.advancedOpen=false;this.keyboard=false;
+    this.fileBrowsing=false;this.childParent='';this.clearToolsTimer();this.clearProxyPaste();
+    this.closeTerminal(true);this.stopGamepad();this.clearLocal();
+    this.syncAutoClipboard();this.syncMicrophone();
+    if(pcHost.supported){pcKeyboardWindows.close();}
+    this.releasePageBindings();
+    if(this.surfaceId){session.clearPrimarySurface(this.surfaceId);this.surfaceId='';}
+    // cancel seals input/renderers synchronously and owns all asynchronous work.
+    // Neither completion nor a delayed lifecycle notification navigates again.
+    session.cancel('user_disconnect').catch(()=>{});
+    if(session.multiMode&&detached.hasPane()){detached.disconnected();}
+    windowPolicy.applyRemote(false);
+    this.getUIContext().getRouter().back();
   }
   private restoreViewModes():void {
     if(this.quickZoomActive){this.zoom=this.quickZoomBase;this.quickZoomActive=false;}
@@ -1573,7 +1622,7 @@ struct RemoteDesktop {
       this.ctrl=false;this.alt=false;this.shift=false;this.win=false;
     }finally{this.resetting=false;}
   }
-  private safeReset(reason:TrackpadEnd=TrackpadEnd.Reset,preserveViewModes:boolean=false):void {if(this.resetting){return;}this.clearLocal(reason,preserveViewModes);session.releaseInputs();}
+  private safeReset(reason:TrackpadEnd=TrackpadEnd.Reset,preserveViewModes:boolean=false):void {if(this.resetting){return;}this.clearLocal(reason,preserveViewModes);if(!this.exitPending){session.releaseInputs();}}
   private geometryKey:string='';
   private geometry():void {const key=`${this.stageW}/${this.stageH}/${this.frameWidth}/${this.frameHeight}`;if(key===this.geometryKey){return;}this.safeReset(TrackpadEnd.Reset,true);this.geometryKey=key;this.camera.setFrame(this.frameWidth,this.frameHeight);this.touch.setGeometry({viewportW:this.stageW,viewportH:this.stageH,frameW:this.frameWidth,frameH:this.frameHeight});this.syncVirtualGate();}
   private fitWidth():number {return Math.min(this.stageW,this.stageH*this.frameWidth/this.frameHeight);}
@@ -1663,7 +1712,7 @@ struct RemoteDesktop {
     if(this.mode===TouchMode.VirtualMouse&&!this.viewOnly){this.handleVirtualCanvas(kind,changed,now);return;}
     this.touch.handle(kind,kind===TouchEventKind.Up?changed:active,active,now);
   }
-  private sendTabletEvent(event:TabletEvent|undefined):void {if(event!==undefined&&!session.sendTablet(event)){this.safeReset();}}
+  private sendTabletEvent(event:TabletEvent|undefined):void {if(!this.exitPending&&event!==undefined&&!session.sendTablet(event)){this.safeReset();}}
   private handleTablet(kind:TouchEventKind,active:TouchPoint[],changed:TouchPoint[]):void {
     if(session.touchSupport!==2){return;}
     if(this.tabletSuppressed){return;}
@@ -1912,10 +1961,10 @@ struct RemoteDesktop {
       Stack({alignContent:Alignment.Center}){
       Stack({alignContent:Alignment.Center}){
         XComponent({id:'remoteDesktop',type:XComponentType.SURFACE,controller:this.surfaceController})
-          .width(this.fitWidth()).height(this.fitHeight()).onAreaChange((_old:Area,area:Area)=>{session.setViewport(vp2px(Number(area.width)),vp2px(Number(area.height)));})
+          .width(this.fitWidth()).height(this.fitHeight()).onAreaChange((_old:Area,area:Area)=>{if(this.exitPending){return;}session.setViewport(vp2px(Number(area.width)),vp2px(Number(area.height)));})
           .scale({x:this.videoTransform().scale,y:this.videoTransform().scale}).translate({x:this.videoTransform().x,y:this.videoTransform().y})
-          .onLoad(()=>{this.surfaceId=this.surfaceController.getXComponentSurfaceId();session.setSurface(this.surfaceId);if(!this.maybeResumeMobileDesktop()){this.beginOnSurface();}})
-          .onDestroy(()=>{const surface=this.surfaceId;this.surfaceId='';if(session.multiMode&&detached.hasPane()){session.clearPrimarySurface(surface);session.closeMultiPrimary();}else{session.surfaceDestroyed(surface);}this.syncScreenOn();})
+          .onLoad(()=>{if(this.exitPending){return;}this.surfaceId=this.surfaceController.getXComponentSurfaceId();session.setSurface(this.surfaceId);if(!this.maybeResumeMobileDesktop()){this.beginOnSurface();}})
+          .onDestroy(()=>this.onSurfaceDestroyed())
         if(pcHost.supported){
           TextInput({text:this.pasteProxyText}).id('pcPasteProxy').width(1).height(1).opacity(0.01).hitTestBehavior(HitTestMode.None).enableKeyboardOnFocus(false).copyOption(CopyOptions.None).caretColor(Color.Transparent).backgroundColor(Color.Transparent).fontColor(Color.Transparent).focusable(true).defaultFocus(true)
             .onFocus(()=>{this.canvasFocused=true;this.initialCanvasFocusDone=true;this.canvasFocusRestorePending=false;this.canvasFocusEpoch++;this.initialCanvasFocusScheduled=false;this.hardwareGates();this.syncRemoteCursor(true);}).onBlur(()=>this.canvasBlur())
@@ -1948,7 +1997,7 @@ struct RemoteDesktop {
         }
         if(usesLocalPointer(this.mode)&&this.touchCursorActive&&this.pointerControlsVisible()&&!(this.cameraMode&&this.virtualKeysReady())){
           if(this.mobileCursorView){
-            Image(this.mobileCursorView.dataUri).id('localPointerImage').width(this.mobileCursorView.widthVp).height(this.mobileCursorView.heightVp).objectFit(ImageFit.Fill)
+            Image(this.mobileCursorView.dataUri).id('localPointerImage').accessibilityLevel('no').width(this.mobileCursorView.widthVp).height(this.mobileCursorView.heightVp).objectFit(ImageFit.Fill)
               .position({left:(this.stageW-this.fitWidth()*this.zoom)/2+this.panX+this.cursorX*this.fitWidth()*this.zoom-this.mobileCursorView.hotXvp,top:(this.stageH-this.fitHeight()*this.zoom)/2+this.videoTransform().y+this.cursorY*this.fitHeight()*this.zoom-this.mobileCursorView.hotYvp})
               .hitTestBehavior(HitTestMode.None)
               .onError(()=>{if(this.remoteCursorShape){this.remoteCursorImageFailed=this.remoteCursorShape.hash;this.refreshMobileCursor();}})

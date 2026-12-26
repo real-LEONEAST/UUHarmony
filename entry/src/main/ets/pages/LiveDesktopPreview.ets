@@ -1,6 +1,6 @@
 import { remoteThumbnails } from './RemoteThumbnail';
 import { windowPolicy } from './WindowPolicy';
-import { UiColor } from './UiFoundation';
+import { UiColor, UiSpace, UiFont } from './UiFoundation';
 import { display } from '@kit.ArkUI';
 import { client, AuthView } from './AuthClient';
 import { session } from './SessionClient';
@@ -62,19 +62,19 @@ export struct LiveDesktopPreview {
   private stop(message:string):void{if(this.screenOwner){windowPolicy.setVideoScreen(this.screenOwner,false);}if(this.lockToken){deviceLockRequest.cancelToken(this.lockToken);}this.model?.stop(message);}
   build(){
     Column({space:10}){
-      Row(){Text(this.lockToken?'设备锁屏':'实时桌面预览').fontSize(17).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1);Button(this.lockToken?'取消':'停止预览').id('stopLiveDesktopPreview').enabled(!this.stopping).onClick(()=>this.stop(this.lockToken?'已取消锁屏；已发送的指令无法撤回。':'已停止实时预览。'))}.width('100%')
-      if(this.lockToken){Text(this.status).fontSize(13).fontColor(UiColor.text).width('100%')}else{
+      Row(){Text(this.lockToken?'设备锁屏':'实时桌面预览').fontSize(UiFont.heading).fontWeight(FontWeight.Medium).fontColor(UiColor.text).layoutWeight(1);Button(this.lockToken?'取消':'停止预览').id('stopLiveDesktopPreview').enabled(!this.stopping).onClick(()=>this.stop(this.lockToken?'已取消锁屏；已发送的指令无法撤回。':'已停止实时预览。'))}.width('100%')
+      if(this.lockToken){Text(this.status).fontSize(UiFont.caption).fontColor(UiColor.text).width('100%')}else{
       Stack(){
         XComponent({id:'detailDesktopPreview',type:XComponentType.SURFACE,controller:this.controller})
           .width('100%').height('100%')
           .onLoad(()=>{this.surface=this.controller.getXComponentSurfaceId();this.begin();})
           .onDestroy(()=>{this.stop('预览显示区域已关闭。');this.surface='';})
-        if(!this.live||this.lockToken.length>0){Column({space:10}){if(!this.stopping){LoadingProgress().width(30).height(30).color(UiColor.primary)}Text(this.status).fontSize(13).fontColor(UiColor.text).textAlign(TextAlign.Center)}.width('100%').height('100%').padding(16).backgroundColor(UiColor.surface)}
-      }.width('100%').aspectRatio(1.7).clip(true).borderRadius(14).backgroundColor('#03070D')
+        if(!this.live||this.lockToken.length>0){Column({space:10}){if(!this.stopping){LoadingProgress().width(30).height(30).color(UiColor.primary)}Text(this.status).fontSize(UiFont.caption).fontColor(UiColor.text).textAlign(TextAlign.Center)}.width('100%').height('100%').padding(16).backgroundColor(UiColor.surface)}
+      }.width('100%').aspectRatio(1.7).clip(true).borderRadius(UiSpace.buttonRadius).backgroundColor('#03070D')
         .onAreaChange((_old:Area,value:Area)=>{this.viewportWidth=Number(value.width);this.viewportHeight=Number(value.height);this.begin();if(this.started){this.model?.resize(this.viewportWidth,this.viewportHeight);}})
       }
-      if(this.live&&!this.lockToken){Text(this.status).id('livePreviewStatus').fontSize(12).fontColor(UiColor.secondary).width('100%')}
-      Text(this.lockToken?'锁屏请求发出后，请在电脑上确认。':'仅观看').fontSize(11).fontColor(UiColor.secondary).width('100%')
-    }.width('100%').padding(14).backgroundColor(UiColor.surface).borderRadius(18)
+      if(this.live&&!this.lockToken){Text(this.status).id('livePreviewStatus').fontSize(UiFont.captionSm).fontColor(UiColor.secondary).width('100%')}
+      Text(this.lockToken?'锁屏请求发出后，请在电脑上确认。':'仅观看').fontSize(UiFont.label).fontColor(UiColor.secondary).width('100%')
+    }.width('100%').padding(14).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
   }
 }

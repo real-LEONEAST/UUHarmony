@@ -211,6 +211,6 @@ export struct SharedFileTransfer {
       this.header()
       if(this.browsing){this.directoryPage()}else{Scroll(){this.home()}.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)}
       if(!this.browsing){Button(){Column({space:5}){Text('电脑接收目录').fontSize(UiFont.captionSm).fontColor(this.colors().secondary).width('100%');Text(this.uploadDirectory||'尚未上报，点击选择接收目录').fontSize(UiFont.captionSm).fontColor(this.colors().secondary).width('100%').maxLines(2)}.padding(UiSpace.gapSm)}.width('100%').backgroundColor(Color.Transparent).accessibilityText('选择电脑接收目录').accessibilityDescription(this.uploadDirectory||'尚未上报').onClick(()=>this.browse(true))}
-    }.padding({left:UiSpace.card,right:UiSpace.card,top:this.borrowed?UiSpace.panel:this.safeTop,bottom:this.borrowed?UiSpace.panel:this.safeBottom}).width('100%').height('100%').backgroundColor(this.borrowed?Color.Transparent:this.colors().background)
+    }.padding({left:UiSpace.panel,right:UiSpace.panel,top:this.borrowed?UiSpace.panel:this.safeTop,bottom:this.borrowed?UiSpace.panel:this.safeBottom}).width('100%').height('100%').backgroundColor(this.borrowed?Color.Transparent:this.colors().background)
   }
 }

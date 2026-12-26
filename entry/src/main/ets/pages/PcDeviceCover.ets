@@ -86,7 +86,7 @@ export struct PcDeviceCover {
       Text('可选用和桌面相同的图片。确认同步后，图片将显示在 UU 设备卡片上。')
         .fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')
       if (this.preview) {
-        Image(this.preview).objectFit(ImageFit.Contain).width('100%').height(110)
+        Image(this.preview).accessibilityText('所选设备封面预览').objectFit(ImageFit.Contain).width('100%').height(110)
       }
       Row({space: 8}) {
         Button('选择图片').enabled(this.online && !this.busy).onClick(() => { this.choose(); })

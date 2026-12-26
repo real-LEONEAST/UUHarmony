@@ -9,6 +9,10 @@
       "value": "#F4F6FA"
     },
     {
+      "name": "ui_tab_shadow",
+      "value": "#14000000"
+    },
+    {
       "name": "ui_remote_panel",
       "value": "#F5FFFFFF"
     },

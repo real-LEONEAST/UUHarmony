@@ -1,7 +1,7 @@
 import { preferences } from '@kit.ArkData';
 import { session } from './SessionClient';
 import { APP_STORE, PinnedApp, readPinnedApps, saveApps, scanApps, readAppIcon, delay } from './AppCatalog';
-import { UiColor, UiPageHeader } from './UiFoundation';
+import { UiColor, UiFont, UiPageHeader } from './UiFoundation';
 import { activeDataOwner } from './AccountDataScope';
 interface PickerRoute {deviceKey:string;deviceName:string;}
 @Entry
@@ -66,16 +66,18 @@ struct AppPicker {
     Column({space:12}){
       Row({space:8}){
         UiPageHeader({title:'添加应用',backText:'取消',onBack:()=>this.getUIContext().getRouter().back()}).layoutWeight(1)
-        Button('完成').fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary).enabled(this.loaded).onClick(()=>this.save())
+        Button('完成').accessibilityText('保存所选应用').fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary).enabled(this.loaded).onClick(()=>this.save())
       }.width('100%')
-      TextInput({text:this.search,placeholder:'查找应用'}).fontColor(UiColor.text).placeholderColor(UiColor.secondary).caretColor(UiColor.primary).backgroundColor(UiColor.surface).onChange((s:string)=>{this.search=s;})
+      TextInput({text:this.search,placeholder:'查找应用'}).accessibilityText('查找应用').fontColor(UiColor.text).placeholderColor(UiColor.secondary).caretColor(UiColor.primary).backgroundColor(UiColor.surface).onChange((s:string)=>{this.search=s;})
       if(this.message){Text(this.message).fontColor(UiColor.secondary)}
       List(){ForEach(this.apps.filter((a:PinnedApp)=>a.name.toLowerCase().includes(this.search.toLowerCase())),(a:PinnedApp)=>{
         ListItem(){Row({space:12}){
-          Checkbox().selectedColor(UiColor.primary).unselectedColor(UiColor.secondary).mark({strokeColor:UiColor.onPrimary}).select(this.checked.includes(a.id)).hitTestBehavior(HitTestMode.None)
-          if(this.images.has(a.id)){Image(this.images.get(a.id)).width(32).height(32).objectFit(ImageFit.Contain)}else{Text(a.name.slice(0,1)).width(32).textAlign(TextAlign.Center).fontColor(UiColor.primary)}
-          Text(a.name).fontColor(UiColor.text).fontSize(16).layoutWeight(1).maxLines(2)
-        }.width('100%').constraintSize({minHeight:54}).padding(8).onClick(()=>this.toggle(a.id)).onVisibleAreaChange([0,0.5],(visible:boolean,ratio:number)=>{if(visible&&ratio>0){this.icon(a.id);}})}
+          Checkbox().accessibilityLevel('no').selectedColor(UiColor.primary).unselectedColor(UiColor.secondary).mark({strokeColor:UiColor.onPrimary}).select(this.checked.includes(a.id)).hitTestBehavior(HitTestMode.None)
+          if(this.images.has(a.id)){Image(this.images.get(a.id)).accessibilityLevel('no').width(32).height(32).objectFit(ImageFit.Contain)}else{Text(a.name.slice(0,1)).accessibilityLevel('no').width(32).textAlign(TextAlign.Center).fontColor(UiColor.primary)}
+          Text(a.name).fontColor(UiColor.text).fontSize(UiFont.body).layoutWeight(1).maxLines(2)
+        }.width('100%').constraintSize({minHeight:54}).padding(8)
+          .accessibilityGroup(true).accessibilityText(a.name).accessibilitySelected(this.checked.includes(a.id))
+          .onClick(()=>this.toggle(a.id)).onVisibleAreaChange([0,0.5],(visible:boolean,ratio:number)=>{if(visible&&ratio>0){this.icon(a.id);}})}
       },(a:PinnedApp)=>a.id)}.width('100%').layoutWeight(1).scrollBar(BarState.Off)
     }.width('100%').height('100%').padding({left:16,right:16,top:this.safeTop+8,bottom:this.safeBottom+8}).backgroundColor(UiColor.background)
   }

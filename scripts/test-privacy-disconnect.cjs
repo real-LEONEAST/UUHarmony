@@ -73,7 +73,7 @@ const change = value => session.setting({ kind: 'privacy', value, confirmed: tru
     ${desktop.slice(desktop.indexOf('private quality('),desktop.indexOf('\n  }',desktop.indexOf('private customBitrate('))+4)}
   }()`),{session:live,center:{apply:async event=>{actions.push(event);return true;}},setTimeout:fn=>timers.push(fn)});
   Object.assign(ui,{visible:true,controlEnabled:true,privacyRequestId:0,securityReady:()=>true,centerView:{privacyCurrent:1,privacySupport:2},
-    preferences:{loadDevicePrivacy:()=>saved,saveDevicePrivacy:async(k,v)=>remembered.push(v)}});
+    preferences:{saveVideoQuality:async()=>{},loadDevicePrivacy:()=>saved,saveDevicePrivacy:async(k,v)=>remembered.push(v)}});
   const restore=async()=>{ui.restoreRememberedPrivacy();await new Promise(resolve=>setImmediate(resolve));};
   await restore();live.firstFrame=true;ui.centerView.privacySupport=1;await restore();
   assert.equal(actions.length,0);

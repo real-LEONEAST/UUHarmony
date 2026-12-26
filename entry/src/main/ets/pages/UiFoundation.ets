@@ -15,7 +15,12 @@ export class UiSpace {
   static readonly keyRadius: number = 8;
   static readonly sheetRadius: number = 18;
 }
+export class UiOpacity {
+  static readonly disabled: number = 0.5;
+}
 export class UiFont {
+  static readonly icon: number = 24;
+  static readonly micro: number = 10;
   static readonly title: number = 28;
   static readonly titleSm: number = 22;
   static readonly section: number = 20;
@@ -29,6 +34,7 @@ export class UiFont {
   static readonly label: number = 11;
 }
 export class UiColor {
+  static readonly tabShadow: ResourceColor = $r('app.color.ui_tab_shadow');
   static readonly remotePanel: ResourceColor = $r('app.color.ui_remote_panel');
   static readonly remoteGroup: ResourceColor = $r('app.color.ui_remote_group');
   static readonly terminalBackground: ResourceColor = $r('app.color.ui_terminal_background');
@@ -217,6 +223,7 @@ export struct UiPageHeader {
       if (this.crumb.length > 0) {
         Text(this.crumb).fontSize(UiFont.titleSm).fontWeight(FontWeight.Bold).fontColor(UiColor.secondary)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([UiColor.secondary]).accessibilityLevel('no')
       }
       Text(this.title).fontSize(UiFont.titleSm).fontWeight(FontWeight.Bold).fontColor(UiColor.text)
         .layoutWeight(1).maxLines(this.titleLines).textOverflow({ overflow: TextOverflow.Ellipsis })

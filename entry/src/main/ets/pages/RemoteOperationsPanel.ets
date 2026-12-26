@@ -4,7 +4,7 @@ import {
   hasDisplayDpiOptions, hasDisplayResolutionOptions, resolutionModeOptions, screenMetaText,
   ScreenRow, ScreenSize, superScreenActive, superScreenStatus
 } from './DisplayModel';
-import { UiColor, UiFont, UiOptionRow, UiPageHeader, UiSpace, UiToggleRow, uiPalette } from './UiFoundation';
+import { UiColor, UiFont, UiOptionRow, UiOpacity, UiPageHeader, UiSpace, UiToggleRow, uiPalette } from './UiFoundation';
 import { RemoteSystemAction } from './RemoteSystemAction';
 import { preferences } from '@kit.ArkData';
 import { APP_STORE, PinnedApp, readPinnedApps } from './AppCatalog';
@@ -50,7 +50,7 @@ struct InputPanelChoice {
       .accessibilityRole(this.segment ? AccessibilityRoleType.BUTTON : AccessibilityRoleType.RADIO)
       .accessibilitySelected(this.selected)
       .accessibilityDescription(this.hint)
-      .enabled(this.available).opacity(this.available ? 1 : 0.5)
+      .enabled(this.available).opacity(this.available ? 1 : UiOpacity.disabled)
       .onClick(() => { if (this.available) { this.onSelect(); } })
   }
 }
@@ -268,8 +268,7 @@ export struct RemoteOperationsPanel {
   private crumbLabel():string {
     const parent:string=operationsParent(this.route);
     if(parent==='ops'){return '';}
-    const label:string=parent==='display'?'显示':parent==='security'?'安全':parent==='external'?'外设':parent==='more'?'更多':'';
-    return label.length>0?label+' ›':'';
+    return parent==='display'?'显示':parent==='security'?'安全':parent==='external'?'外设':parent==='more'?'更多':'';
   }
   private title():string {
     if(this.route==='bitrate'){return '自定义码率';}
@@ -555,7 +554,7 @@ export struct RemoteOperationsPanel {
           Button('编辑方案', { type: ButtonType.Normal }).id('virtualKeysEdit').accessibilityText('编辑操控方案').layoutWeight(1).height(40)
             .fontSize(UiFont.caption).fontColor(this.landscape ? UiColor.text : UiColor.secondary)
             .borderRadius(UiSpace.chipRadius).clip(true)
-            .backgroundColor(this.landscape ? UiColor.surface : UiColor.neutralSoft)
+            .backgroundColor(this.landscape ? UiColor.neutralSoft : Color.Transparent)
             .enabled(this.landscape)
             .accessibilityDescription(this.landscape ? '编辑当前方案布局' : '横屏后可编辑方案布局')
             .onClick(this.onVirtualEdit)
@@ -565,7 +564,7 @@ export struct RemoteOperationsPanel {
               .layoutWeight(1).height(40).fontSize(UiFont.caption)
               .fontColor(this.cameraActive ? UiColor.onPrimary : UiColor.text)
               .borderRadius(UiSpace.chipRadius).clip(true)
-              .backgroundColor(this.cameraActive ? UiColor.primary : UiColor.surface)
+              .backgroundColor(this.cameraActive ? UiColor.primary : UiColor.neutralSoft)
               .enabled(this.inputControlsAllowed())
               .accessibilitySelected(this.cameraActive)
               .accessibilityDescription(this.cameraActive ? '当前为视角控制，点击切回指针' : '当前为指针操作，点击切换视角控制')
@@ -659,7 +658,7 @@ export struct RemoteOperationsPanel {
           .accessibilityLevel('no')
       }.width('100%').alignItems(VerticalAlign.Center)
     }.id(key).width('100%').height('auto').constraintSize({minHeight:50}).padding(UiSpace.gap).borderRadius(UiSpace.controlRadius)
-      .backgroundColor(UiColor.surface)
+      .backgroundColor(UiColor.neutralSoft)
       .accessibilityText(title+'，'+value)
       .enabled(this.displayModeAvailable)
       .onClick(()=>{if(this.displayModeAvailable){this.open(page);}})

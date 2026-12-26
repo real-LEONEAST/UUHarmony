@@ -20,7 +20,7 @@ import { CursorShapeData, isValidCursorShape } from './RemoteCursorModel';
 import { invoke as invokeNative, wsCall, cursorState, startVideo, stopVideo, hardStopVideo, videoStatus, videoMetrics, videoSlotMetrics, audioStop } from 'libs3c.so';
 import { MobileDesktopReturn, recoverableDesktopFailure, remoteFailureMessage } from './RemoteConnectionModel';
 import { diag, httpStatusValue } from './ConnectionDiagnostics';
-function invoke(payload:string):Promise<string>{return invokeNative(payload,false,client.activeSlot());}
+function invoke(payload:string,slot:number=client.activeSlot()):Promise<string>{return invokeNative(payload,false,slot);}
 interface WsPollFrame { type?: string; text?: string; base64?: string; }
 interface WsPollReply { status?: string; http?: number; code?: number; detail?: string; frames?: WsPollFrame[]; }
 interface WsOkReply { ok?: boolean; }
@@ -218,6 +218,7 @@ class SessionClient {
       return false;
     }finally{if(run===this.epoch&&this.multi===multi){this.multiOpening=false;}}
   }
+  get disconnectingAllWindows():boolean{return this.closing&&this.primaryClosedWithSibling;}
   disconnectAllWindows():Promise<void>{this.primaryClosedWithSibling=true;return this.cancel('user_disconnect');}
   async closeMultiPrimary():Promise<void>{this.primaryClosedWithSibling=true;this.primaryAttached=false;const multi=this.multi,id=this.primaryScreen;if(!multi||id<0){return;}this.releaseInputs();this.primaryScreen=-1;this.firstFrame=false;try{await multi.close(id,this.primarySlot);}catch(_){} }
   async switchMultiPrimary(screenId:number):Promise<boolean>{
@@ -442,7 +443,7 @@ class SessionClient {
     if(this.advancedPending>=8){return '{"error":"advanced_queue_limit"}';}this.advancedPending++;
     const switching=command.op==='peer_advanced'&&command.event!==undefined&&(command.event as DisplayAction).action==='switch_screen';
     const previousBlock=this.displayBlocked;if(switching){this.displayBlocked=true;this.releaseInputs();}
-    const run=this.epoch;let result:string='{"error":"session_changed"}';this.chain=this.chain.then(async()=>{if(run!==this.epoch||this.closing||!this.peer||this.detailOwner||!this.advancedAllowed(command)){return;}result=await invoke(JSON.stringify(command));if(switching){const state=JSON.parse(result) as DisplayState;if(state.displayEpoch!==undefined){this.displayState(state);}else{this.displayBlocked=previousBlock;}}}).catch(()=>{result='{"error":"advanced_bridge_failed"}';});await this.chain;this.advancedPending=Math.max(0,this.advancedPending-1);return result;
+    const run=this.epoch;let result:string='{"error":"session_changed"}';this.chain=this.chain.then(async()=>{if(run!==this.epoch||this.closing||!this.peer||this.detailOwner||!this.advancedAllowed(command)){return;}result=await invoke(JSON.stringify(command));if(run!==this.epoch||this.closing){result='{"error":"session_changed"}';return;}if(switching){const state=JSON.parse(result) as DisplayState;if(state.displayEpoch!==undefined){this.displayState(state);}else{this.displayBlocked=previousBlock;}}}).catch(()=>{result='{"error":"advanced_bridge_failed"}';});await this.chain;this.advancedPending=Math.max(0,this.advancedPending-1);return result;
   }
   private terminalPending:boolean=false;
   async terminalCommand(event:TerminalCommand,closing:boolean=false,current:()=>boolean=()=>true):Promise<string>{
@@ -455,7 +456,7 @@ class SessionClient {
   }
   watch:boolean=false;inputPaused:boolean=false;displayBlocked:boolean=false;displayText:string='';private displayEpoch:number=0;private metricsAt:number=0;
   private displayState(state:DisplayState):void{if(state.displayEpoch!==this.displayEpoch){this.displayEpoch=state.displayEpoch;this.pendingPointer=undefined;this.inputGeneration++;this.resetInputObservers();}this.displayBlocked=state.inputBlocked;this.displayText=displayStatus(state);}
-  pauseInput(value:boolean):void{this.inputPaused=value;if(value){this.releaseInputs();}}
+  pauseInput(value:boolean):void{if(this.closing){return;}this.inputPaused=value;if(value){this.releaseInputs();}}
   async setting(request:SettingRequest,rememberFps:boolean=true):Promise<string>{
     if(request.kind==='fps'&&rememberFps){this.pendingViewerFps=0;}
     if(this.multi&&['resolution','quality','fps','chroma'].includes(request.kind)){return '{"error":"multi_screen_setting_unavailable"}';}
@@ -563,7 +564,7 @@ class SessionClient {
   setSurface(id:string):void {if(this.surface!==id){this.surfaceVersion++;}this.surface=id;hilog.info(0x0303,'UUP0','surface_ready=%{public}d',id.length>0?1:0);}
   setViewport(width:number,height:number):void {this.surfaceWidth=width;this.surfaceHeight=height;}
   clearPrimarySurface(id:string):void {if(this.surface===id){this.surface='';this.surfaceVersion++;this.primaryAttached=false;}}
-  surfaceDestroyed(id:string):void {if(id!==this.surface){return;}this.surface='';this.surfaceVersion++;hilog.info(0x0303,'UUP0','surface_destroyed active=%{public}d',this.busy?1:0);if(this.busy&&!this.closing){hardStopVideo();this.cancel('surface_destroyed');}}
+  surfaceDestroyed(id:string):void {if(id!==this.surface){return;}this.surface='';this.surfaceVersion++;hilog.info(0x0303,'UUP0','surface_destroyed active=%{public}d',this.busy?1:0);if(this.busy&&!this.closing){this.cancel('surface_destroyed');}}
   get isClosing():boolean{return this.closing;}
   private videoFailure(v:VideoState,fallback:string):string{return 'video/'+(v.failureStage||v.phase||fallback)+' code='+(v.systemCode!==undefined&&v.systemCode!==null?v.systemCode:(v.error||0))+' kind='+(v.failureKind||'local');}
   private readVideo():VideoState {
@@ -658,9 +659,10 @@ class SessionClient {
   private pendingPointer:PendingPointer|undefined=undefined;
   private inputQueueMs:number|undefined=undefined;private coalescedPointer:number=0;
   sendInput(events:RemoteInput[]):boolean {
+    if(this.closing||!this.busy){return false;}
     const inputWindowActive=this.windowActive||this.subKeyboardActive;
     if(this.multi){return !this.multiOpening&&this.foreground&&inputWindowActive&&!this.watch&&!this.inputPaused&&this.controlOpen&&this.firstFrame&&this.multi.send(this.primaryScreen,'primary',events);}
-    if(this.filesOnly||this.catalogOnly||this.lockOnly||this.terminalOnly||this.detailOwner!==0||!this.foreground||!inputWindowActive||this.watch||this.inputPaused||this.displayBlocked||!this.firstFrame||!this.controlOpen||!this.busy||this.closing||events.length===0||events.length>256){return false;}
+    if(this.filesOnly||this.catalogOnly||this.lockOnly||this.terminalOnly||this.detailOwner!==0||!this.foreground||!inputWindowActive||this.watch||this.inputPaused||this.displayBlocked||!this.firstFrame||!this.controlOpen||events.length===0||events.length>256){return false;}
     const absolute=events.length===1&&events[0].action==='mouse_move_absolute';
     const arrivedAt=Date.now();
     if(absolute&&this.pendingPointer){
@@ -685,15 +687,17 @@ class SessionClient {
       }finally{
         if(run===this.epoch){this.lastInputSendMs=Math.max(0,Date.now()-sendStarted);this.lastInputSendAt=Date.now();}
       }
+      if(run!==this.epoch||this.closing){return;}
       if(p.error==='display_change_input_blocked'){this.displayBlocked=true;this.pendingPointer=undefined;this.inputGeneration++;this.resetInputObservers();return;}
       if(p.error){this.show('输入发送失败：'+p.error);await this.cancel('input_send_failure');return;}
       for(const e of batch){if(e.action){hilog.info(0x0303,'UUS5','input action=%{public}s sent=%{public}d',e.action,p.inputSent||0);}}
-    }finally{this.inputPending--;}}).catch(()=>{this.cancel('input_failure');});return true;
+    }finally{this.inputPending--;}}).catch(()=>{if(run===this.epoch){this.cancel('input_failure');}});return true;
   }
   private tabletMove:TabletEvent|undefined=undefined; private tabletTimer:number=-1; private tabletIds:string='';
   private discardTabletMove():void {if(this.tabletTimer>=0){clearTimeout(this.tabletTimer);this.tabletTimer=-1;}this.tabletMove=undefined;this.tabletIds='';}
   private flushTabletMove():boolean {if(this.tabletTimer>=0){clearTimeout(this.tabletTimer);this.tabletTimer=-1;}const event=this.tabletMove;this.tabletMove=undefined;if(event===undefined){return true;}return this.queueTablet(event);}
   sendTablet(event:TabletEvent):boolean {
+    if(this.closing||!this.busy){return false;}
     if(event.type===2){const ids=event.points.map((p:TabletPoint)=>p.id).join(',');if(this.tabletIds!==ids){if(!this.flushTabletMove()){return false;}this.tabletIds=ids;return this.queueTablet(event);}this.tabletMove=event;if(this.tabletTimer<0){this.tabletTimer=setTimeout(()=>{this.tabletTimer=-1;if(!this.flushTabletMove()){this.cancel('touch_send_failure');}},16);}return true;}
     if(!this.flushTabletMove()){return false;}this.tabletIds=event.type===1?event.points.map((p:TabletPoint)=>p.id).join(','):'';return this.queueTablet(event);
   }
@@ -702,17 +706,18 @@ class SessionClient {
     const run=this.epoch;const generation=this.inputGeneration;this.inputPending++;
     const names:string[]=['','start','move','end','cancel'];
     const payload:TabletWireEvent={type:names[event.type],points:event.points};
-    this.chain=this.chain.then(async()=>{try{if(run!==this.epoch||generation!==this.inputGeneration||this.inputPaused||this.watch||this.displayBlocked||this.closing){return;}const result=await this.peerCommand({op:'peer_touch',event:payload});if(result.error){await this.cancel('touch_send_failure');}}finally{this.inputPending--;}}).catch(()=>{this.cancel('touch_send_failure');});return true;
+    this.chain=this.chain.then(async()=>{try{if(run!==this.epoch||generation!==this.inputGeneration||this.inputPaused||this.watch||this.displayBlocked||this.closing){return;}const result=await this.peerCommand({op:'peer_touch',event:payload});if(run===this.epoch&&result.error){await this.cancel('touch_send_failure');}}finally{this.inputPending--;}}).catch(()=>{if(run===this.epoch){this.cancel('touch_send_failure');}});return true;
   }
   private inputResetSerial:number=0;
   private inputResets:Map<number,()=>void>=new Map();
   observeInputReset(fn:()=>void):()=>void {const id=++this.inputResetSerial;this.inputResets.set(id,fn);return ()=>{this.inputResets.delete(id);};}
   private resetInputObservers():void {this.inputResets.forEach((fn:()=>void)=>{try{fn();}catch(_){}});}
   releaseInputs():void {
+    if(this.closing){return;}
     this.discardTabletMove();this.pendingPointer=undefined;this.resetInputObservers();this.inputGeneration++;
     if(this.multi){this.multi.revoke('primary').catch(()=>{});return;}
     if(!this.peer||this.portMappingOptions){return;}const run=this.epoch;
-    this.chain=this.chain.then(async()=>{if(run!==this.epoch||!this.peer){return;}const p=await this.peerCommand({op:'peer_release_all'});hilog.info(0x0303,'UUS5','input_release=%{public}s',JSON.stringify(p));if(p.error){await this.cancel('input_release_failure');}}).catch(()=>{this.cancel('release_failure');});
+    this.chain=this.chain.then(async()=>{if(run!==this.epoch||!this.peer){return;}const p=await this.peerCommand({op:'peer_release_all'});hilog.info(0x0303,'UUS5','input_release=%{public}s',JSON.stringify(p));if(run===this.epoch&&p.error){await this.cancel('input_release_failure');}}).catch(()=>{if(run===this.epoch){this.cancel('release_failure');}});
   }
   private ws:webSocket.WebSocket|undefined=undefined;
   private wsInstance:number=0; private wsOpenVerified:boolean=false; private wsEngineConfirmed:boolean=false; private wsFirstPacket:boolean=false;
@@ -731,13 +736,13 @@ class SessionClient {
   private closeWait:(()=>void)|undefined=undefined;private closeObserved:boolean=false;
   private stateMonitors:Set<(blocked:boolean)=>void>=new Set<(blocked:boolean)=>void>();
   monitorState(fn:(blocked:boolean)=>void):()=>void{this.stateMonitors.add(fn);fn(this.busy||this.closing||this.detailOwner!==0);return ()=>{this.stateMonitors.delete(fn);};}
-  private notifyState():void{if(this.codecRetrying){return;}const blocked=this.busy||this.closing||this.detailOwner!==0;this.stateMonitors.forEach((fn:(value:boolean)=>void)=>fn(blocked));}
+  private notifyState():void{if(this.codecRetrying){return;}const blocked=this.busy||this.closing||this.detailOwner!==0;this.stateMonitors.forEach((fn:(value:boolean)=>void)=>{try{fn(blocked);}catch(_){}});}
   observe(fn:(s:string)=>void):()=>void {const id=++this.observerSerial;this.observers.set(id,fn);fn(this.text);return ()=>{this.observers.delete(id);};}
   private pollingRun:number=-1;
   private lastSignal:string='';
   private show(s:string):void {if(this.codecRetrying){this.text=s;return;}this.notifyState();const changed=s!==this.lastSignal;this.lastSignal=s;this.text=s;this.observers.forEach((fn:(value:string)=>void)=>{try{fn(s);}catch(_){}});if(changed){hilog.info(0x0303,'UUS5','signal_status=%{public}s',s);}}
-  private async command(c:Command):Promise<Reply> {c.nowMs=Date.now();return JSON.parse(await invoke(JSON.stringify(c))) as Reply;}
-  private async peerCommand(c:Command):Promise<PeerReply> {return JSON.parse(await invoke(JSON.stringify(c))) as PeerReply;}
+  private async command(c:Command):Promise<Reply> {c.nowMs=Date.now();return JSON.parse(await invoke(JSON.stringify(c),this.cleanupSlot)) as Reply;}
+  private async peerCommand(c:Command):Promise<PeerReply> {return JSON.parse(await invoke(JSON.stringify(c),this.cleanupSlot)) as PeerReply;}
   private enqueue(c:Command,run:number):void {
     if(run!==this.epoch){return;}if(this.pending>=64){this.cancel('bridge_queue_limit');return;}this.pending++;
     this.chain=this.chain.then(async()=>{try{if(run===this.epoch){await this.apply(await this.command(c),run);}}finally{this.pending--;}}).catch(()=>{if(run===this.epoch){this.cancel('bridge_failure');}});
@@ -765,9 +770,8 @@ class SessionClient {
   clearAssistance():void {this.assistanceId='';this.assistanceCode='';}
   async joinAssistance():Promise<void> {await this.joinConfirmed('assistance');}
   async joinConfirmed(deviceKey:string,retryH264:boolean=false,forceJoin:boolean=false):Promise<void>{
-    if(!retryH264){this.decoderOverride=-1;this.codecFallbackAttempted=false;this.hevcJoin2002Retries=0;this.deviceCodecOverride=this.videoPreferences?.loadDeviceCodec(deviceKey)===1?1:-1;}
-
     if(!this.foreground||this.busy||this.closing||deviceKey!==this.selected){return;}
+    if(!retryH264){this.decoderOverride=-1;this.codecFallbackAttempted=false;this.hevcJoin2002Retries=0;this.deviceCodecOverride=this.videoPreferences?.loadDeviceCodec(deviceKey)===1?1:-1;}
     this.joinBusy=false;this.joinBusyDeviceKey='';
     this.desktopOfferAt=0;
     this.controlOpenedAt=0;
@@ -833,7 +837,7 @@ class SessionClient {
           if(!assist&&!this.detailOwner){
             const busyReason='目标设备正在被其他设备控制（2002）';
             await this.cancel(busyReason);
-            if(!this.busy&&!this.closing&&this.lastFailure===busyReason){
+            if(this.epoch===run+1&&!this.busy&&!this.closing&&this.lastFailure===busyReason){
               this.joinBusy=true;this.joinBusyDeviceKey=deviceKey;
               this.show(busyReason);
             }
@@ -883,7 +887,7 @@ class SessionClient {
       this.portraitStatus=p.portraitSettings||[];this.logLegacyCapture(p.legacyCapture);if(!this.multi&&p.rtpDiagnostics){logRtpDiagnostics(p.rtpDiagnostics);}
       if(this.controlOpen&&!p.controlOpen){await this.cancel('control_channel_closed');return;}
       if(!this.controlOpen&&p.controlOpen){this.controlOpenedAt=Date.now();}
-      this.controlOpen=!!p.controlOpen;const nextTouch=p.touchSupport||((p.touchQueryExhausted)?3:0);if(this.touchSupport===2&&nextTouch!==2){this.releaseInputs();}this.touchSupport=nextTouch;this.controlEcho=!!p.echoReceived;if(this.filesOnly&&this.fileChannelOpen&&!p.fileChannelOpen){await this.cancel('file_channel_closed');return;}this.fileChannelOpen=!!p.fileChannelOpen;if(this.multi){await this.pollMulti();}const v:VideoState=(this.filesOnly||this.catalogOnly||this.lockOnly||this.terminalOnly||this.multi)?{}:this.readVideo();if(!this.filesOnly&&!this.catalogOnly&&!this.lockOnly&&!this.terminalOnly){if(this.inputPending===0||this.displayBlocked){await this.readMetrics(run);}if(run===this.epoch&&!this.multi){this.readVideo();this.logDisplayFrame();}}if(run!==this.epoch){return;}
+      this.controlOpen=!!p.controlOpen;const nextTouch=p.touchSupport||((p.touchQueryExhausted)?3:0);if(this.touchSupport===2&&nextTouch!==2){this.releaseInputs();}this.touchSupport=nextTouch;this.controlEcho=!!p.echoReceived;if(this.filesOnly&&this.fileChannelOpen&&!p.fileChannelOpen){await this.cancel('file_channel_closed');return;}this.fileChannelOpen=!!p.fileChannelOpen;if(this.multi){await this.pollMulti();if(run!==this.epoch||this.closing){return;}}const v:VideoState=(this.filesOnly||this.catalogOnly||this.lockOnly||this.terminalOnly||this.multi)?{}:this.readVideo();if(!this.filesOnly&&!this.catalogOnly&&!this.lockOnly&&!this.terminalOnly){if(this.inputPending===0||this.displayBlocked){await this.readMetrics(run);}if(run===this.epoch&&!this.multi){this.readVideo();this.logDisplayFrame();}}if(run!==this.epoch){return;}
       const state=`ICE=${p.iceState||'?'} PC=${p.connectionState||'?'} DTLS=${p.dtlsState||'?'} tracks=${p.tracksObserved||0} dcOpen=${p.dataChannelsOpen||0} CONTROL=${this.controlOpen} echo=${!!p.echoReceived} videoReq=${!!p.videoRequested} RTP=${p.mediaPackets||0} AU=${p.accessUnits||0} input=${p.inputSent||0}\n${this.videoText}`;if(state!==this.lastPeer){this.lastPeer=state;hilog.info(0x0303,'UUP0','transport=%{public}s video=%{public}s',state,this.diagnostic);}this.show(this.terminalOnly?(this.controlOpen?'终端通道已连接':'正在建立终端连接'):this.lockOnly?(this.controlOpen?'锁屏通道已连接':'正在建立锁屏连接'):this.catalogOnly?(this.controlOpen?'应用通道已连接':'正在建立安全应用连接'):this.filesOnly?(this.filesReady?'文件通道已连接':'正在建立安全文件连接'):this.firstFrame?'远程桌面已显示，可操作':this.multiOpening?'正在切换显示器，等待新画面':this.controlOpen?'已连接，等待首帧画面':'正在建立安全远控连接');
       await this.sendCandidates(p.candidates||[],run);
       if(run!==this.epoch){return;}
@@ -968,8 +972,8 @@ class SessionClient {
     this.rustOpened=false;
     const ws=webSocket.createWebSocket();this.ws=ws;this.closeObserved=false;
     const instance=++this.wsInstance;this.wsOpenVerified=false;this.wsEngineConfirmed=false;this.wsFirstPacket=false;
-    const current=():boolean=>run===this.epoch&&instance===this.wsInstance;
     let fellBack:boolean=false;
+    const current=():boolean=>!fellBack&&run===this.epoch&&instance===this.wsInstance;
     const toRust=():void=>{
       if(fellBack||!current()||this.closing){return;}
       fellBack=true;
@@ -979,9 +983,31 @@ class SessionClient {
       this.startRustSignaling(run);
     };
     diag.addSocket(run,'requested','pre_upgrade',0,0);
-    ws.on('open',(err:BusinessError,value:Object)=>{if(run!==this.epoch){ws.close().catch(()=>{});return;}const code=(value as SocketOpen).status;hilog.info(0x0303,'UUS5','ws_open offline=%{public}d status=%{public}d',this.offline?1:0,code);if(current()){this.wsOpenVerified=code===101;if(code===101){this.markTiming('ws');this.clearSignalCredentials();}diag.addSocket(run,'upgrade',this.wsPhase(),0,code);}if(code!==101){this.cancel('invalid_upgrade_status');}});
-    ws.on('message',(err:BusinessError,data:string|ArrayBuffer)=>{if(run!==this.epoch){return;}if(err){this.cancel('ws_message_error');return;}if(current()&&!this.wsFirstPacket){this.wsFirstPacket=true;diag.addSocket(run,'first_packet',this.wsPhase(),0,0);}if(typeof data==='string'){if(data.length>1048576){this.cancel('text_limit');return;}this.enqueue({op:'signal_text',text:data},run);}else{if(data.byteLength>1048576){this.cancel('binary_limit');return;}this.enqueue({op:'signal_binary',base64:new util.Base64Helper().encodeToStringSync(new Uint8Array(data))},run);}});
-    ws.on('close',(err:BusinessError,result:webSocket.CloseResult)=>{this.closeObserved=true;if(this.closeWait){this.closeWait();this.closeWait=undefined;}hilog.info(0x0303,'UUS5','ws_closed code=%{public}d',result.code);if(current()){diag.addSocket(run,'closed',this.wsPhase(),result.code,0);}if(run===this.epoch){this.cancel(result.code===1000?'remote_socket_closed':'remote_socket_lost');}});
+    ws.on('open',(err:BusinessError,value:Object)=>{
+      if(!current()){
+        if(this.ws!==ws){ws.close().catch(()=>{});}
+        return;
+      }
+      const code=(value as SocketOpen).status;
+      hilog.info(0x0303,'UUS5','ws_open offline=%{public}d status=%{public}d',this.offline?1:0,code);
+      this.wsOpenVerified=code===101;
+      if(code===101){this.markTiming('ws');this.clearSignalCredentials();}
+      diag.addSocket(run,'upgrade',this.wsPhase(),0,code);
+      if(code!==101){this.cancel('invalid_upgrade_status');}
+    });
+    ws.on('message',(err:BusinessError,data:string|ArrayBuffer)=>{if(!current()){return;}if(err){this.cancel('ws_message_error');return;}if(!this.wsFirstPacket){this.wsFirstPacket=true;diag.addSocket(run,'first_packet',this.wsPhase(),0,0);}if(typeof data==='string'){if(data.length>1048576){this.cancel('text_limit');return;}this.enqueue({op:'signal_text',text:data},run);}else{if(data.byteLength>1048576){this.cancel('binary_limit');return;}this.enqueue({op:'signal_binary',base64:new util.Base64Helper().encodeToStringSync(new Uint8Array(data))},run);}});
+    ws.on('close',(err:BusinessError,result:webSocket.CloseResult)=>{
+      // Only this socket can acknowledge its own shutdown. The closing room
+      // has already advanced epoch, but still needs the local close signal.
+      if(fellBack||instance!==this.wsInstance||(!current()&&!(this.closing&&run+1===this.epoch))){return;}
+      this.closeObserved=true;
+      if(this.closeWait){this.closeWait();this.closeWait=undefined;}
+      hilog.info(0x0303,'UUS5','ws_closed code=%{public}d',result.code);
+      if(current()){
+        diag.addSocket(run,'closed',this.wsPhase(),result.code,0);
+        this.cancel(result.code===1000?'remote_socket_closed':'remote_socket_lost');
+      }
+    });
     ws.on('error',(err:BusinessError)=>{
       hilog.warn(0x0303,'UUS5','ws_error code=%{public}d',err.code);
       if(!current()){return;}
@@ -1039,7 +1065,7 @@ class SessionClient {
     if(run!==this.epoch||this.closing){this.clearSignalCredentials();return;}
     this.stopRust();
     const handle:number=++SessionClient.wsHandleSeq;
-    this.rustSig=true;this.rustHandle=handle;this.rustOpened=false;
+    this.rustSig=true;this.rustHandle=handle;this.rustOpened=false;this.rustTickBusy=false;
     const token:string=this.signalHeaders['X-NRD-AUTH']||'';
     const url:string=this.signalUrl;
     this.clearSignalCredentials();
@@ -1051,11 +1077,12 @@ class SessionClient {
   }
   private async rustTick(run:number):Promise<void>{
     if(run!==this.epoch||!this.rustSig||this.rustTickBusy||this.closing){return;}
+    const handle=this.rustHandle;
     this.rustTickBusy=true;
     try{
-      const pollReq:WsHandleReq={op:'ws_poll',handle:this.rustHandle};
+      const pollReq:WsHandleReq={op:'ws_poll',handle:handle};
       const raw:string=await wsCall(JSON.stringify(pollReq));
-      if(run!==this.epoch||!this.rustSig||this.closing){return;}
+      if(run!==this.epoch||handle!==this.rustHandle||!this.rustSig||this.closing){return;}
       const r=JSON.parse(raw) as WsPollReply;
       const frames:WsPollFrame[]=r.frames||[];
       if(!this.rustOpened&&(r.status==='open'||(r.http===101&&frames.length>0))){
@@ -1091,7 +1118,7 @@ class SessionClient {
         this.stopRust();await this.cancel('remote_socket_closed');return;
       }
     }catch(_){}
-    finally{this.rustTickBusy=false;}
+    finally{if(this.rustHandle===handle){this.rustTickBusy=false;}}
   }
   private async sendRust(kind:string,payload:string):Promise<boolean>{
     try{
@@ -1127,12 +1154,20 @@ class SessionClient {
     // Start transport shutdown now; a stalled WebSocket close must not delay
     // closing the live WebRTC peer (and remote disconnect detection).
     const socketClosing=ws?this.closeSocket(ws):Promise.resolve();
-    const p=await this.peerCommand({op:'peer_close'});hilog.info(0x0303,'UUS5','native_close=%{public}s',JSON.stringify(p));this.peer=false;this.controlOpen=false;await socketClosing;
-    if(this.multi){await this.multi.dispose();this.multi=undefined;this.primaryScreen=-1;}
+    let p:PeerReply={};
+    try{
+      p=await this.peerCommand({op:'peer_close'});
+      hilog.info(0x0303,'UUS5','native_close=%{public}s',JSON.stringify(p));
+    }catch(_){hilog.warn(0x0303,'UUS5','peer_close_failed');}
+    this.peer=false;this.controlOpen=false;await socketClosing;
+    if(this.multi){
+      try{await this.multi.dispose();}finally{this.multi=undefined;this.primaryScreen=-1;}
+    }
     if(this.videoTask){stopVideo();let deadline:number=-1;await Promise.race([this.videoTask.then(()=>{}),new Promise<void>((resolve:()=>void)=>{deadline=setTimeout(()=>{hardStopVideo();resolve();},1800);})]);if(deadline>=0){clearTimeout(deadline);}if(this.videoSettled){this.videoTask=undefined;}this.readVideo();}
     hilog.info(0x0303,'UUS5','release ws=0 timer=0 http=0 peer_closed=%{public}d weak_released=%{public}d local_candidates=%{public}d remote_candidates=%{public}d answered=%{public}d',p.closed?1:0,p.weakReleased?1:0,this.localCandidates,this.remoteCandidates,this.answered?1:0);
   }
   private cleanupTask:Promise<void>|undefined=undefined;
+  private cleanupSlot:number|undefined=undefined;
   private lastEndedDevice:string='';private lastEndedAccount:string='';private lastEndedUntil:number=0;
   get checkingEndedDevice():string{
     return Date.now()<this.lastEndedUntil&&client.view.wallpaperAccountKey===this.lastEndedAccount?this.lastEndedDevice:'';
@@ -1166,6 +1201,7 @@ class SessionClient {
       if(delay>0){await new Promise<void>((resolve:()=>void)=>{setTimeout(resolve,delay);});}
       if(run!==this.epoch||this.busy||this.closing||!client.view.loggedIn||client.view.wallpaperAccountKey!==account){return;}
       if(await client.refreshDevices(true)){
+        if(run!==this.epoch||this.busy||this.closing||client.view.wallpaperAccountKey!==account){return;}
         const device=client.view.devices.find((row)=>row.key===target);
         if(!device||device.participants?.length===0){if(this.lastEndedDevice===target){this.lastEndedUntil=0;}return;}
       }
@@ -1177,10 +1213,32 @@ class SessionClient {
     if(this.codecRetrying&&reason!=='codec_fallback'){this.codecRetryCancelled=true;}
     if(this.cleanupTask){return this.cleanupTask;}
     if(!this.busy&&!this.peer&&!this.ws&&!this.rustSig&&this.rustTimer<0&&!this.request&&!this.videoTask&&!this.closing&&!this.selected){return Promise.resolve();}
-    this.closing=true;center.updateConnection();this.multi?.seal();this.notifyState();const task=Promise.resolve().then(()=>this.performCancel(reason));this.cleanupTask=task;
-    const complete=()=>{if(this.cleanupTask===task){this.cleanupTask=undefined;}};task.then(complete,complete);return task;
+    // Invalidate input, selection and transport callbacks in the same turn as
+    // navigation. Publish the task before calling observers that can re-enter.
+    this.closing=true;
+    this.epoch++;this.selectionSequence++;this.inputGeneration++;
+    this.discardTabletMove();this.pendingPointer=undefined;
+    const target=this.selected,account=client.view.wallpaperAccountKey||'';
+    this.cleanupSlot=client.activeSlot();
+    const task=Promise.resolve().then(()=>this.performCancel(reason,target,account));
+    this.cleanupTask=task;
+    const complete=()=>{
+      if(this.cleanupTask!==task){return;}
+      this.cleanupTask=undefined;this.cleanupSlot=undefined;this.closing=false;
+      if((reason==='user_cancel'||reason==='user_disconnect')&&target&&target===this.checkingEndedDevice&&account===this.lastEndedAccount){
+        this.refreshEndedRoom(target,this.epoch,account).catch(()=>{});
+      }
+      this.show(this.text);
+    };
+    task.then(complete,complete);
+    // These native calls only signal the workers. Graceful stop would drain
+    // queued frames into a surface which can disappear as soon as back() runs.
+    this.multi?.seal();
+    if(this.videoTask&&!this.videoSettled){try{hardStopVideo();}catch(_){stopVideo();}}
+    center.updateConnection();this.notifyState();
+    return task;
   }
-  private async performCancel(reason:string):Promise<void>{
+  private async performCancel(reason:string,target:string,account:string):Promise<void>{
     if(reason==='codec_fallback'){
       this.markTiming('fallback');
       this.lastIceTick=0;this.maxTickGap=0;this.maxQueueWait=0;this.maxPeerPoll=0;
@@ -1194,19 +1252,17 @@ class SessionClient {
     this.clearAssistance();
     const portMapping=!!this.portMappingOptions;
     if(!portMapping){try{micNative.stop();}catch(_){}}
-    this.closing=true;
-    const target=this.selected,account=client.view.wallpaperAccountKey||'';
     this.lastConnectionSummary=`stage=${this.connectionPhase} peer=${this.peer} answer=${this.answered} control=${this.controlOpen} localCandidates=${this.localCandidates} remoteCandidates=${this.remoteCandidates}`;
     try{
       if(!portMapping){try{audioStop();}catch(_){}}
       this.privacySwitchUntil=0;this.privacySwitchInventory=[];
       this.watch=false;this.inputPaused=false;this.displayBlocked=false;this.displayEpoch=0;this.displayText='';this.metricsAt=0;this.pendingViewerFps=0;center.reset();
-      this.resetInputObservers();this.epoch++;this.inputGeneration++;this.pendingPointer=undefined;this.inputQueueMs=undefined;this.coalescedPointer=0;this.lastInputSendMs=0;this.lastInputSendAt=0;this.lastLinkRttMs=0;this.lastLinkRttAt=0;this.selected='';
+      this.resetInputObservers();this.inputQueueMs=undefined;this.coalescedPointer=0;this.lastInputSendMs=0;this.lastInputSendAt=0;this.lastLinkRttMs=0;this.lastLinkRttAt=0;this.selected='';
       if(this.peer&&!portMapping){try{const released=await this.peerCommand({op:'peer_release_all'});hilog.info(0x0303,'UUS5','input_release_before_signal=%{public}s',JSON.stringify(released));}catch(_){}}
       // Disconnect ends the session. Only an explicit user action changes the privacy preference.
       if(this.peer&&!portMapping){try{const ended=await this.peerCommand({op:'peer_end_media'});hilog.info(0x0303,'UUS5','media_end=%{public}s',JSON.stringify(ended));}catch(_){}}
       try{
-        if(this.peer&&account&&/^[a-f0-9]{64}$/.test(target)){
+        if(this.peer&&account&&client.activeSlot()===this.cleanupSlot&&/^[a-f0-9]{64}$/.test(target)){
           let wait:number=-1;
           try{await Promise.race([client.refreshDevices(true),new Promise<void>((resolve:()=>void)=>{wait=setTimeout(resolve,650);})]);}
           finally{if(wait>=0){clearTimeout(wait);}}
@@ -1229,7 +1285,7 @@ class SessionClient {
       let cleanupOk=false;
       if(!portMapping){try{cleanupOk=this.videoSettled&&(JSON.parse(videoStatus()) as VideoState).reusable!==false;}catch(_){}}
       this.endedHiddenRoom=this.primaryClosedWithSibling;this.primaryClosedWithSibling=false;
-      this.answered=false;this.answerAt=0;this.controlOpenedAt=0;this.legacyEverFrame=false;this.localCandidates=0;this.remoteCandidates=0;this.lastPeer='';this.closing=false;this.filesOnly=false;this.catalogOnly=false;this.lockOnly=false;this.terminalOnly=false;this.portMappingOptions=undefined;
+      this.answered=false;this.answerAt=0;this.controlOpenedAt=0;this.legacyEverFrame=false;this.localCandidates=0;this.remoteCandidates=0;this.lastPeer='';this.filesOnly=false;this.catalogOnly=false;this.lockOnly=false;this.terminalOnly=false;this.portMappingOptions=undefined;
       this.mappingReady=false;
       this.mappingRules.forEach((rule:PortMappingOptions)=>{
         const status=this.mappingStates.get(rule.ruleId);
@@ -1239,9 +1295,8 @@ class SessionClient {
       // Notify page observers only after the terminal room state is visible.
       if(!portMapping&&account&&/^[a-f0-9]{64}$/.test(target)&&userEnded){
         this.lastEndedDevice=target;this.lastEndedAccount=account;this.lastEndedUntil=Date.now()+35000;
-        this.refreshEndedRoom(target,this.epoch,account).catch(()=>{});
       }
-      this.show(portMapping?(normal?'已停止端口映射':'端口映射已结束'):normal?(cleanupOk?'已断开，资源已释放':'已断开；视频清理未完成，请重启应用后重试'):remoteFailureMessage(reason));
+      this.text=portMapping?(normal?'已停止端口映射':'端口映射已结束'):normal?(cleanupOk?'已断开，资源已释放':'已断开；视频清理未完成，请重启应用后重试'):remoteFailureMessage(reason);
     }
   }
 }
