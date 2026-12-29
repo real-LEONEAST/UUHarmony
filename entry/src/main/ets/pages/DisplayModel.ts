@@ -12,10 +12,18 @@ export interface PrivacyState {supported:boolean;reportedMode?:string;actualStat
 export interface DisplayReportError {revision?:number;action:number|null;errorCode:number|null;typeValue:number|null;}
 export interface CaptureConfigResponse {requestSeq:number|null;configFlag:number|null;errorCode:number|null;}
 export interface SuperScreenState {state:string;enter?:boolean|null;seq?:number|null;errorCode?:number|null;error?:string|null;}
+export interface MacInventoryRow {
+  index: number;
+  screenType: number | null;
+  primary: number | null;
+  track: number | null;
+  current: boolean;
+}
 export interface MacInventorySummary {
   screenCount:number; screenTypes:number[]; missingType:number; missingTrack:number;
   missingDimensions:number; missingTiers:number; hasCurrent:boolean; currentMatched:boolean;
   trackZero:number; otherTracks:number; currentOnZero:boolean; malformed:boolean;
+  screenRows?: MacInventoryRow[];
 }
 export interface MacInventoryAnomaly {
   summary:MacInventorySummary;reason:string;blocked:boolean;

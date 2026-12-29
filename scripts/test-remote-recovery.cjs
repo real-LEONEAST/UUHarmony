@@ -669,11 +669,16 @@ test('exit sources survive real cancellation and each page action is wired separ
 
 test('Mac inventory diagnostics bound screen data, deduplicate samples and cap changing reports', () => {
   const { diag } = setup();
-  const info = { screenCount: 33, screenTypes: new Array(4096).fill(99), malformed: true };
+  const row = { index: 1, screenType: null, primary: 1, track: -1, current: true };
+  const info = { screenCount: 33, screenTypes: new Array(4096).fill(99), malformed: true,
+    screenRows: new Array(4096).fill(row) };
   const before = diag.count();
   for (let i = 0; i < 500; i++) diag.addInventory(1, info, 'screen_inventory_limit', true);
   assert.equal(diag.count(), before + 1);
   assert.match(diagnosticText(diag), /screen_types=\[99(?:,99){31}\]/);
+  const entries = diagnosticText(diag).match(/screen_rows=\[([^\]]+)\]/)[1].split(',');
+  assert.equal(entries.length, 32);
+  assert.equal(entries[0], '1:type=omitted/primary=1/track=-1/current=1');
   for (let i = 0; i < 500; i++) diag.addInventory(1, info, 'screen_inventory_limit', i % 2 === 0);
   assert.ok(diag.count() <= 80);
   assert.ok(diagnosticText(diag).length <= 16 * 1024);
@@ -682,9 +687,12 @@ test('Mac inventory diagnostics bound screen data, deduplicate samples and cap c
 test('first abnormal and last Message 7 survive missed samples, rollover, truncation, and clear safely', async () => {
   const secret = 'private-name token=hidden ' + [192,168,0,7].join('.') + ' ' + key;
   const clean = { screenCount: 1, screenTypes: [0], trackZero: 1, otherTracks: 0, currentOnZero: true,
-    name: secret, id: key, current: secret };
+    name: secret, id: key, current: secret,
+    screenRows: [{ index: 1, screenType: null, primary: 1, track: null, current: true, name: secret }] };
   const first = { reason: 'screen_track_ambiguous', blocked: true,
-    summary: { ...clean, screenCount: 2, screenTypes: [0, 0, secret], trackZero: 2 } };
+    summary: { ...clean, screenCount: 2, screenTypes: [0, 0, secret], trackZero: 2,
+      screenRows: [...clean.screenRows,
+        { index: 2, screenType: secret, primary: secret, track: 32, current: secret, id: key }] } };
   const inventory = { inventorySummary: clean, inventoryReason: '', inventoryBlocked: false, firstInventoryAnomaly: first };
   for (const closed of [false, true]) {
     const { session, diag } = setup(c => c.op === 'peer_close' ? { inventoryDiagnostics: inventory } : undefined);
@@ -694,6 +702,8 @@ test('first abnormal and last Message 7 survive missed samples, rollover, trunca
     let text = diagnosticText(diag);
     assert.match(text, /first_inventory_anomaly epoch=8 message=7 reason=screen_track_ambiguous blocked=1 screens=2 screen_types=\[0,0,-1\]/);
     assert.match(text, /last_inventory epoch=8 message=7 reason=none blocked=0 screens=1/);
+    assert.match(text, /first_inventory_anomaly [^\n]+ screen_rows=\[1:type=omitted\/primary=1\/track=omitted\/current=1,2:type=invalid\/primary=invalid\/track=invalid\/current=0\]/);
+    assert.match(text, /last_inventory [^\n]+ screen_rows=\[1:type=omitted\/primary=1\/track=omitted\/current=1\]/);
     for (let i = 0; i < 100; i++) {
       diag.addInventory(9, { ...clean, screenCount: 33, screenTypes: Array(32).fill(255) }, 'screen_inventory_limit', !!(i % 2));
     }
@@ -1357,7 +1367,8 @@ test('Mac experimental display and multi-video require an owner while unrelated 
   assert.match(sessionClient, /cancelNativeSettings\(this\.peerGeneration,\+\+this\.settingRevision\)/);
   assert.match(controls, /mac_logical_size_required/);
   assert.match(sessionSource, /Some\("privacy"\) => matches!\(v\["event"\]\["value"\]\.as_u64\(\),Some\(1\|2\)\)/);
-  assert.match(peer, /mac_primary_required/);
+  assert.match(peer, /mac_super_ready\(enter,inventory\)/);
+  assert.match(controls, /if enter && self\.mac_primary\(\)\.is_none\(\) \{ return Err\("mac_primary_required"\); \}/);
   assert.match(controls, /mac_dpi_unsupported/);
   assert.match(controls, /published_resolution_tier/);
   assert.match(peer, /fallback_failed_switch/);

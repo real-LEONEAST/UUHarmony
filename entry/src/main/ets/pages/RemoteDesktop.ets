@@ -1659,11 +1659,11 @@ struct RemoteDesktop {
     }
     this.applyDisplayMode({screenId:screen.id,dpiScale:option.value});
   }
-  private superScreenBlockedReason():string {
+  private superScreenBlockedReason(enter:boolean = !superScreenActive(this.centerView.display)):string {
     const display=this.centerView.display;
     if(session.macTarget){
       if(!session.ownedMacToolsAllowed||this.viewOnly||session.watch){return '请在自有 Mac 的操作会话中切换超级屏。';}
-      if(display?.screens.filter((s:ScreenRow)=>s.screenType===0&&s.primary).length!==1){return 'Mac 未报告唯一物理主屏，无法安全切换超级屏。';}
+      if(enter&&display?.screens.filter((s:ScreenRow)=>s.screenType===0&&s.primary).length!==1){return 'Mac 未报告唯一物理主屏，无法安全切换超级屏。';}
     }
     if(!this.controlEnabled){return '当前为观看模式，无法切换超级屏。';}
     if(this.exitPending||this.exitConfirming){return '正在退出会话，暂不可用。';}
@@ -1673,13 +1673,13 @@ struct RemoteDesktop {
     if(this.virtualScreenBusy||display?.virtualDisplay?.pending){return '正在处理普通虚拟屏请求，请稍候。';}
     if(this.superScreenBusy){return '正在切换超级屏，请稍候。';}
     if(!display?.inventoryReceived){return '电脑未报告可用显示器能力，无法使用超级屏。';}
-    if(!display?.switchCommandSupported){return '当前连接暂不支持切换显示器，超级屏不可用。';}
+    if((enter||!session.macTarget)&&!display?.switchCommandSupported){return '当前连接暂不支持切换显示器，超级屏不可用。';}
     if(display?.displayPending){return '正在切换显示器，请稍候再操作超级屏。';}
     if(superScreenPending(display)){return superScreenStatus(display);}
     return '';
   }
-  private superScreenAvailable():boolean {
-    return this.superScreenBlockedReason().length===0;
+  private superScreenAvailable(enter?:boolean):boolean {
+    return this.superScreenBlockedReason(enter).length===0;
   }
   private syncAdvancedDisplay():void {
     const next=this.advanced.view.controls;
@@ -1727,7 +1727,7 @@ struct RemoteDesktop {
     this.switchScreen(id,follow.selectedBefore);
   }
   private async applySuperScreen(enter:boolean):Promise<void>{
-    if(this.superScreenBusy||!this.superScreenAvailable()){return;}
+    if(this.superScreenBusy||!this.superScreenAvailable(enter)){return;}
     const generation=session.generation;
     const inventory=this.centerView.display?.inventoryGeneration??0;
     const selected=this.centerView.display?.selectedScreen;
@@ -1765,7 +1765,7 @@ struct RemoteDesktop {
     }
   }
   private confirmSuperScreen(enter:boolean):void{
-    const reason=this.superScreenBlockedReason();
+    const reason=this.superScreenBlockedReason(enter);
     if(reason.length>0){
       this.superScreenText=reason;
       console.info('[super_screen] blocked enter='+enter+' reason='+reason);
@@ -1779,7 +1779,7 @@ struct RemoteDesktop {
       :this.desktopName+'\n将关闭「超级屏」并恢复被控端原有显示屏，画面可能短暂中断。请勿在切换中重复操作。';
     this.showDialog({title:title,message:message,
       buttons:[{tone:'primary',value:'确定',action:()=>{
-        if(this.superScreenAvailable()&&session.selected===key&&session.generation===generation){this.applySuperScreen(enter);}
+        if(this.superScreenAvailable(enter)&&session.selected===key&&session.generation===generation){this.applySuperScreen(enter);}
       }},
       {tone:'cancel',value:'取消',action:()=>{}}]});
   }

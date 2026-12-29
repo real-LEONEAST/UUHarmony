@@ -402,7 +402,7 @@ const lifecycle = stripTypeScriptTypes(`
   class Page {
     ${methods(desktop, '  private monitorSelectionAvailable()', '  private localViewportSize(')}
     ${methods(desktop, '  private displayModeAvailable()', '  private async applyDisplayMode(')}
-    ${methods(desktop, '  private superScreenBlockedReason()', '  private confirmSuperScreen(')}
+    ${methods(desktop, '  private superScreenBlockedReason(', '  private confirmSuperScreen(')}
     ${methods(desktop, '  private async switchScreen(', '  @State private retrying:')}
   }
   class Client {
@@ -469,6 +469,19 @@ test('Mac experimental super screen follows one matching fresh ACK and never reu
     assert.deepEqual(events.slice(1),result==='ok'?[{op:'peer_advanced',action:'switch_screen',id:4,confirmed:true}]:[]);
     assert.deepEqual(modes,[]);
   }
+});
+
+test('Mac can quit an active super screen while the physical primary is hidden', async () => {
+  const { page, session, events } = superSession();
+  Object.assign(session, { macTarget: true, ownedMacToolsAllowed: true });
+  Object.assign(page.centerView.display, {
+    screens: [superRow], selectedScreen: superRow.id, superScreenActive: true, switchCommandSupported: false
+  });
+  assert.equal(page.superScreenAvailable(true), false);
+  assert.equal(page.superScreenAvailable(), true);
+  await page.applySuperScreen(false);
+  assert.deepEqual(events, [{ op: 'peer_advanced', action: 'super_screen', confirmed: true, enter: false }]);
+  assert.equal(page.superScreenAvailable(false), false);
 });
 
 test('a delayed enter ACK with the previous screen removed sends one confirmed switch even without a current frame', async () => {
@@ -635,9 +648,9 @@ test('Mac multi-screen allows ordinary virtual screens and requires a unique pri
   assert.equal(requested, -1);
   assert.ok(page.monitorRequestError.includes('唯一物理主屏'));
   macSession.ownedMacToolsAllowed=true;
-  assert.equal(page.superScreenAvailable(),false);
+  assert.equal(page.superScreenAvailable(true),false);
   display.screens[0].primary=true;
-  assert.equal(page.superScreenAvailable(),true);
+  assert.equal(page.superScreenAvailable(true),true);
   await page.switchScreen(2);
   assert.equal(requested,2);
   await page.switchScreen(1);

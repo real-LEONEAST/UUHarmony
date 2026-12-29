@@ -1073,7 +1073,6 @@ async fn set_super_screen(p:&mut Peer,e:&Value)->Value{
  if p.mac_target {
   if p.watch||p.assist||p.ending{return error("mac_desktop_only")}
   if !p.state.echo.load(Ordering::Acquire){return error("control_echo_required")}
-  if p.state.advanced.lock().unwrap().mac_primary().is_none(){return error("mac_primary_required")}
  }
  if p.channels[1].ready_state()!=RTCDataChannelState::Open{eprintln!("super_screen_blocked reason=text_channel_not_open");return error("text_channel_not_open")}
  if e["confirmed"]!=true{return error("explicit_super_screen_confirmation_required")}
@@ -1084,6 +1083,10 @@ async fn set_super_screen(p:&mut Peer,e:&Value)->Value{
  let active=display["superScreenActive"].as_bool()==Some(true);
  if enter&&active{return error("super_screen_already_active")}
  if !enter&&!active{return error("super_screen_not_active")}
+ let inventory=display["inventoryGeneration"].as_u64();
+ if p.mac_target {
+  if let Err(reason)=p.state.advanced.lock().unwrap().mac_super_ready(enter,inventory){return error(reason)}
+ }
  let sel_screen=display["selectedScreen"].as_u64()
   .and_then(|id|display["screens"].as_array().and_then(|rows|rows.iter().find(|s|s["id"].as_u64()==Some(id))))
   .or_else(||display["screens"].as_array().and_then(|rows|rows.first()));
@@ -1106,11 +1109,9 @@ async fn set_super_screen(p:&mut Peer,e:&Value)->Value{
  let (seq,packet)=if p.mac_target {
   if !mac_virtual_op_permitted(p){return error("mac_desktop_only")}
   let mut a=p.state.advanced.lock().unwrap();
-  if let Err(reason)=a.mac_topology_ready(){return error(reason)}
-  if a.mac_primary().is_none(){return error("mac_primary_required")}
-  if a.input_blocked()||a.super_screen_active()==enter||a.snapshot()["inventoryGeneration"]!=display["inventoryGeneration"]{return error("display_change_in_progress")}
+  if let Err(reason)=a.mac_super_ready(enter,inventory){return error(reason)}
   let request=p.state.center.lock().unwrap().super_screen_request(enter,w,h,dpi);
-  a.mac_super_started(request.0);
+  a.mac_super_started(request.0,enter);
   request
  }else{p.state.center.lock().unwrap().super_screen_request(enter,w,h,dpi)};
  let sent=matches!(tokio::time::timeout(Duration::from_secs(2),p.channels[1].send_text_bytes(&bytes::Bytes::from(packet))).await,Ok(Ok(_)));

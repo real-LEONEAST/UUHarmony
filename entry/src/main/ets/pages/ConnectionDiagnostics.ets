@@ -338,13 +338,14 @@ export class ConnectionDiagnostics {
     const detail = this.inventoryDetail(info, reason, blocked);
     if (!this.firstInventoryAnomaly) {
       if (first?.summary) {
-        this.firstInventoryAnomaly = prefix + this.inventoryDetail(first.summary, first.reason, first.blocked);
+        this.firstInventoryAnomaly = prefix + this.inventoryDetail(first.summary, first.reason, first.blocked) +
+          this.inventoryRowsDetail(first.summary);
       } else if (reason || info.malformed === true) {
         // Input is also blocked while waiting for the first valid frame.
-        this.firstInventoryAnomaly = prefix + detail;
+        this.firstInventoryAnomaly = prefix + detail + this.inventoryRowsDetail(info);
       }
     }
-    this.lastInventory = prefix + detail;
+    this.lastInventory = prefix + detail + this.inventoryRowsDetail(info);
     this.record(epoch, 'inventory_summary', detail, 'inventory_summary');
   }
 
@@ -366,6 +367,24 @@ export class ConnectionDiagnostics {
       ' missing_dimensions=' + count(info.missingDimensions) + ' missing_tiers=' + count(info.missingTiers) +
       ' has_current=' + (info.hasCurrent === true ? 1 : 0) + ' current_matched=' + (info.currentMatched === true ? 1 : 0) +
       ' current_on_zero=' + (info.currentOnZero === true ? 1 : 0) + ' malformed=' + (info.malformed === true ? 1 : 0);
+  }
+
+  private inventoryRowsDetail(info: MacInventorySummary): string {
+    const rows = info.screenRows;
+    if (!Array.isArray(rows) || rows.length === 0) { return ''; }
+    const boundedValue = (value: number | null, min: number, max: number): string => {
+      if (value === null) { return 'omitted'; }
+      return Number.isInteger(value) && value >= min && value <= max ? String(value) : 'invalid';
+    };
+    const parts: string[] = [];
+    for (let i = 0; i < Math.min(32, rows.length); i++) {
+      const row = rows[i];
+      if (!row || !Number.isInteger(row.index) || row.index < 1 || row.index > 32) { continue; }
+      parts.push(row.index + ':type=' + boundedValue(row.screenType, 0, 255) +
+        '/primary=' + boundedValue(row.primary, 0, 1) + '/track=' + boundedValue(row.track, -1, 31) +
+        '/current=' + (row.current === true ? 1 : 0));
+    }
+    return ' screen_rows=[' + parts.join(',') + ']';
   }
 
   addContext(epoch: number, platform: string, role: string): void {
