@@ -208,9 +208,10 @@ struct DetachedView {
   private handleKey(event: KeyEvent): boolean {
     this.gate();
     if (event.keySource !== KeySource.Keyboard || (event.type !== KeyType.Down && event.type !== KeyType.Up)) { return false; }
-    const handled = this.input.key(event.keyCode, event.type === KeyType.Down);
-    if (handled) { event.stopPropagation(); }
-    return handled;
+    if (!this.input.capturesKey(event.keyCode)) { return false; }
+    event.stopPropagation();
+    this.input.key(event.keyCode, event.type === KeyType.Down, event.metaKey);
+    return true;
   }
   private mouse(event: MouseEvent,fullCanvas:boolean=false): void {
     if (event.source !== SourceType.Mouse) { return; }
@@ -319,6 +320,7 @@ struct DetachedView {
           })
           .onTouch((event:TouchEvent)=>{const live:number[]=[];for(const t of event.touches){if(!(event.type===TouchType.Up&&event.changedTouches.some((changed:TouchObject)=>changed.id===t.id))){live.push(t.id);}}this.virtualRuntime.observeContacts(live);})
           .onKeyPreIme((event: KeyEvent) => this.handleKey(event))
+          .onKeyEvent((event: KeyEvent) => this.handleKey(event))
           .onMouse((event: MouseEvent) => this.mouse(event))
           .onAxisEvent((event: AxisEvent) => {
             if (event.source === SourceType.Mouse) {

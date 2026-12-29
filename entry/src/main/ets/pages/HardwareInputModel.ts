@@ -58,7 +58,8 @@ export class HardwareInput {
   private capture:boolean=false;private focused:boolean=false;private ready:boolean=false;
   private keys:Map<number,number>=new Map();
   private buttons:number[]=[];
-  private atomicKeys:Map<number,number>=new Map();
+  // Atomic entries have already sent Up. Only plain edit keys may repeat.
+  private atomicKeys:Map<number,'edit'|'chord'>=new Map();
   private lastAtomicRepeatAt:number=0;
   private congested:()=>boolean=()=>false;
   private macTarget:()=>boolean;
@@ -107,7 +108,11 @@ export class HardwareInput {
     for(const code of staleCodes){this.keys.delete(code);}
     return true;
   }
-  key(code:number,down:boolean):boolean {
+  // ArkUI consumption is independent of remote queue acceptance or a missing Down.
+  capturesKey(code:number):boolean {
+    return this.allowed()&&harmonyKeyToVk(code,this.macTarget(),this.modifierMode)!==undefined;
+  }
+  key(code:number,down:boolean,metaKey?:number):boolean {
     if(!this.allowed()){return false;}
     const held=this.keys.get(code);
     const vk=held??harmonyKeyToVk(code,this.macTarget(),this.modifierMode);if(vk===undefined){return false;}
@@ -115,17 +120,31 @@ export class HardwareInput {
       // Native already suppresses duplicate presses. Consume OS auto-repeat
       // locally rather than generating artificial key-up transitions.
       if(held!==undefined){
-        if(!this.atomicKeys.has(code)&&!isRepeatableNavigationKey(vk)){return true;}
+        const atomic=this.atomicKeys.get(code);
+        if(atomic==='chord'||(atomic!=='edit'&&!isRepeatableNavigationKey(vk))){return true;}
         if(this.hasPressedModifier()||this.congested()){return true;}
         if(Date.now()-this.lastAtomicRepeatAt<140){return true;}
         if(!this.sink([{action:'kbd_press',key:vk},{action:'kbd_release',key:vk}])){return false;}
         this.lastAtomicRepeatAt=Date.now();return true;
       }
+      if(!isModifierVk(vk)&&metaKey===0){
+        // A lost Meta Up must not turn the next ordinary key into a remote command.
+        for(const meta of [2076,2077]){
+          if(this.keys.has(meta)&&!this.key(meta,false)){return false;}
+        }
+      }
       if(this.keys.size>=32){return false;}
       let same:boolean=false;this.keys.forEach((value:number)=>{if(value===vk){same=true;}});
+      if(metaKey===1&&!isModifierVk(vk)&&!same&&!this.keys.has(2076)&&!this.keys.has(2077)){
+        // Only the chord's final key arrived. The snapshot has no side, so map
+        // left Meta through the user's mode and release it in the same batch.
+        const meta=harmonyKeyToVk(2076,this.macTarget(),this.modifierMode);
+        if(meta===undefined||!this.pointer.combo([meta],vk)){return false;}
+        this.keys.set(code,vk);this.atomicKeys.set(code,'chord');return true;
+      }
       if(isAtomicEditKey(vk)&&!this.hasPressedModifier()&&!same){
         if(!this.sink([{action:'kbd_press',key:vk},{action:'kbd_release',key:vk}])){return false;}
-        this.keys.set(code,vk);this.atomicKeys.set(code,vk);this.lastAtomicRepeatAt=Date.now();return true;
+        this.keys.set(code,vk);this.atomicKeys.set(code,'edit');this.lastAtomicRepeatAt=Date.now();return true;
       }
       if(!same&&!this.sink([{action:'kbd_press',key:vk}])){return false;}
       this.keys.set(code,vk);return true;

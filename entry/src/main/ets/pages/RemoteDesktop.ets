@@ -1026,6 +1026,8 @@ struct RemoteDesktop {
   private handleProxyPaste(content:string,event:PasteEvent):void {
     try{event.preventDefault?.();}catch(_){}
     this.pasteProxyText='';
+    // Only a pending plain Ctrl+V may import local clipboard data.
+    if(!this.proxyPastePending||session.macTarget){return;}
     this.clearProxyPasteTimer();
     this.proxyPastePending=false;
     if(!this.clipboardAllowed()){this.proxyPasteConsumedV=false;return;}
@@ -1039,7 +1041,7 @@ struct RemoteDesktop {
   private physicalKey(event:KeyEvent,fromDock:boolean=false):boolean {
     if(this.dragRoom>=0&&session.macTarget&&event.keySource===KeySource.Keyboard&&
        event.type===KeyType.Down&&harmonyKeyToVk(event.keyCode,true)===27){
-      this.leaveFileDrag();return false;
+      this.leaveFileDrag();event.stopPropagation();return true;
     }
     if(event.keySource===KeySource.JOYSTICK){
       if(!this.padReady() || (event.type!==KeyType.Down && event.type!==KeyType.Up)){return false;}
@@ -1049,12 +1051,14 @@ struct RemoteDesktop {
     if(event.keySource!==KeySource.Keyboard){return false;}
     this.hardwareGates();if(fromDock?!this.keyboardReady():!this.externalKeyboard||this.imeFocused||this.keyboard){return false;}
     if(event.type!==KeyType.Down&&event.type!==KeyType.Up){return false;}
+    if(!this.hardware.capturesKey(event.keyCode)){return false;}
     const vk=harmonyKeyToVk(event.keyCode,session.macTarget);
     if(vk===86&&event.type===KeyType.Up&&this.proxyPasteConsumedV){this.proxyPasteConsumedV=false;event.stopPropagation();return true;}
     let ctrlDown:boolean=this.hardware.hasPressedVk(162)||this.hardware.hasPressedVk(163);
     let altDown:boolean=this.hardware.hasPressedVk(164)||this.hardware.hasPressedVk(165);
     let shiftDown:boolean=this.hardware.hasPressedVk(160)||this.hardware.hasPressedVk(161);
-    let winDown:boolean=this.hardware.hasPressedVk(91)||this.hardware.hasPressedVk(92);
+    // getModifierKeyState only accepts Ctrl, Alt and Shift on API 26.
+    const winDown=event.metaKey===1||this.hardware.hasPressedVk(91)||this.hardware.hasPressedVk(92);
     let osModStateKnown:boolean=false;
     let osModDown:boolean=false;
     try{
@@ -1062,17 +1066,16 @@ struct RemoteDesktop {
         const osCtrl=!!event.getModifierKeyState(['Ctrl']);
         const osAlt=!!event.getModifierKeyState(['Alt']);
         const osShift=!!event.getModifierKeyState(['Shift']);
-        const osWin=!!event.getModifierKeyState(['Win']);
         osModStateKnown=true;
-        osModDown=osCtrl||osAlt||osShift||osWin;
+        osModDown=osCtrl||osAlt||osShift||event.metaKey===1;
         if(osCtrl){ctrlDown=true;}
         if(osAlt){altDown=true;}
         if(osShift){shiftDown=true;}
-        if(osWin){winDown=true;}
       }
     }catch(_){}
     if(!session.macTarget&&shouldInterceptPasteShortcut(pcHost.supported,fromDock,this.externalKeyboard,this.imeFocused,this.keyboard,vk,ctrlDown,altDown,shiftDown,winDown)){
-      if(event.type===KeyType.Down){
+      // An unconsumed pre-IME event can also reach onKeyEvent.
+      if(event.type===KeyType.Down&&!this.proxyPasteConsumedV){
         this.clearProxyPasteTimer();
         this.proxyPastePending=true;
         const seq=++this.proxyPasteSeq;
@@ -1098,13 +1101,9 @@ struct RemoteDesktop {
        osModStateKnown&&!osModDown&&this.hardware.hasPressedModifier()){
       this.hardware.releaseStaleModifiers();
     }
-    const handled=this.hardware.key(event.keyCode,event.type===KeyType.Down);if(handled){event.stopPropagation();return true;}
-    // Consume stray Tab KeyUp in PC capture mode so ArkUI cannot traverse focus.
-    if(pcHost.supported&&!fromDock&&this.externalKeyboard&&!this.keyboard&&!this.imeFocused&&this.canvasFocused&&
-       event.type===KeyType.Up&&vk===9){
-      event.stopPropagation();return true;
-    }
-    return false;
+    event.stopPropagation();
+    this.hardware.key(event.keyCode,event.type===KeyType.Down,event.metaKey);
+    return true;
   }
   @State private desktopFileProgress:string='';
   @State private desktopDropEnabled:boolean=false;
@@ -2612,13 +2611,13 @@ struct RemoteDesktop {
           TextInput({text:this.pasteProxyText}).id('pcPasteProxy').width(1).height(1).opacity(0.01).hitTestBehavior(HitTestMode.None).enableKeyboardOnFocus(false).copyOption(CopyOptions.None).caretColor(Color.Transparent).backgroundColor(Color.Transparent).fontColor(Color.Transparent).focusable(true).defaultFocus(true)
             .onFocus(()=>{this.canvasFocused=true;this.initialCanvasFocusDone=true;this.canvasFocusRestorePending=false;this.canvasFocusEpoch++;this.initialCanvasFocusScheduled=false;this.hardwareGates();this.syncRemoteCursor(true);}).onBlur(()=>this.canvasBlur())
             .onKeyPreIme((e:KeyEvent)=>e.keySource===KeySource.Keyboard?this.physicalKey(e):false)
-            .onKeyEvent((e:KeyEvent)=>e.keySource===KeySource.JOYSTICK?this.physicalKey(e):false)
+            .onKeyEvent((e:KeyEvent)=>this.physicalKey(e))
             .onFocusAxisEvent((e:FocusAxisEvent)=>this.gamepadAxis(e))
             .onPaste((content:string,event:PasteEvent)=>this.handleProxyPaste(content,event))
             .onChange((value:string)=>{if(value.length>0){this.pasteProxyText='';}})
         }
         Text('').width('100%').height('100%').backgroundColor(Color.Transparent).id('touchViewport').accessibilityText('远程桌面输入区域').focusable(!pcHost.supported).focusOnTouch(!pcHost.supported&&!this.keyboard).defaultFocus(!pcHost.supported)
-          .onFocus(()=>{this.canvasFocused=true;this.initialCanvasFocusDone=true;this.canvasFocusRestorePending=false;this.canvasFocusEpoch++;this.initialCanvasFocusScheduled=false;this.hardwareGates();this.syncRemoteCursor(true);}).onBlur(()=>this.canvasBlur()).onKeyPreIme((e:KeyEvent)=>e.keySource===KeySource.Keyboard?this.physicalKey(e):false).onKeyEvent((e:KeyEvent)=>e.keySource===KeySource.JOYSTICK?this.physicalKey(e):false)
+          .onFocus(()=>{this.canvasFocused=true;this.initialCanvasFocusDone=true;this.canvasFocusRestorePending=false;this.canvasFocusEpoch++;this.initialCanvasFocusScheduled=false;this.hardwareGates();this.syncRemoteCursor(true);}).onBlur(()=>this.canvasBlur()).onKeyPreIme((e:KeyEvent)=>e.keySource===KeySource.Keyboard?this.physicalKey(e):false).onKeyEvent((e:KeyEvent)=>this.physicalKey(e))
           .onFocusAxisEvent((e:FocusAxisEvent)=>this.gamepadAxis(e))
           .onMouse((e:MouseEvent)=>this.physicalMouse(e)).onAxisEvent((e:AxisEvent)=>this.physicalAxis(e)).onTouch((e:TouchEvent)=>this.handleTouch(e))
           .allowDrop(this.controlEnabled&&this.desktopDropEnabled?['general.file-uri','general.file','general.image','general.video','general.audio']:null)
