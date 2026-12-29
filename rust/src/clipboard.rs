@@ -13,7 +13,10 @@ pub(crate) fn decode_wire(input:&[u8])->Result<Vec<crate::protocol::WireField<'_
 pub const MAX_TEXT:usize=30*1024;
 /// Hard per-transfer cap for chunked/rich negotiation. Bounds memory and reassembly.
 pub const MAX_CLIPBOARD_BYTES:usize=1024*1024;
-fn hash(s:&str)->[u8;32]{Sha256::digest(s.as_bytes()).into()}
+fn hash(s:&str)->[u8;32]{
+ // Match the text normalization used by the system pasteboard and paste proxy.
+ if s.contains("\r\n"){Sha256::digest(s.replace("\r\n","\n")).into()}else{Sha256::digest(s.as_bytes()).into()}
+}
 fn hash_tagged(tag:u8,bytes:&[u8])->[u8;32]{let mut h=Sha256::new();h.update([tag]);h.update(bytes);h.finalize().into()}
 fn content_hash(content:&rich::RichContent)->[u8;32]{
  match content{
@@ -125,6 +128,12 @@ impl Clipboard {
  pub fn command_for_target(&mut self,v:&Value,mac:bool)->Result<(Value,Vec<(usize,Vec<u8>)>),&'static str>{self.expire();let mut out=vec![];
   self.bind_target(mac);
   let previous=self.file_version();
+  if let Some(enabled)=v["imageSync"].as_bool(){
+   self.rich.set_image_sync(enabled);
+   if !enabled&&self.incoming.as_ref().is_some_and(|i|i.content.is_image()){
+    self.incoming=None;
+   }
+  }
   if v["action"]=="status" {
    if let Some(ask)=self.expire_incoming(){out.push((1,ask));}
   }
@@ -132,7 +141,11 @@ impl Clipboard {
    // Extending a live window must preserve pending text, rich blocks and versions.
    Some("listen")=>{if v["persistent"].as_bool()==Some(true){self.persistent=true;self.window=None;}else if !self.persistent{self.window=Some(Instant::now()+Duration::from_secs(60));}out.push((0,crate::wire::echo_request_with_clipboard(1,true)));self.snapshot()},
    Some("disable")=>{self.disable();out.push((0,crate::wire::echo_request_with_clipboard(1,false)));self.snapshot()},
-   Some("send")=>{let s=v["text"].as_str().filter(|s|valid_local(s,mac)).ok_or("clipboard_text_invalid_or_over_limit")?;let h=hash(s);if v["force"]!=true&&(self.last_sent==Some(h)||self.last_applied==Some(h)){json!({"deduplicated":true,"sent":false})}else{self.invalidate_replies();let id=self.next();let rich_offer=mac;self.pending=Some((id,h));self.sent=false;self.ack=None;self.window=Some(Instant::now()+Duration::from_secs(60));out.push((0,crate::wire::echo_request_with_clipboard(1,true)));if rich_offer{let offer=self.rich.offer_any_host(id,s.to_owned())?;out.push((1,crate::wire::envelope(id,21,&offer)));}else{out.push((1,crate::wire::envelope(id,21,&text::text_request(id,s))));}json!({"seq":id,"sent":false,"remoteAck":null,"queuedMessages":out.len(),"textBytes":s.len(),"richOffer":rich_offer})}},
+   // A remote copy during an asynchronous auto-read supersedes that read,
+   // even if the new offer was a composite we intentionally did not request.
+   Some("send") if v["expectedRemoteRevision"].as_u64().is_some_and(|r|r!=self.remote_revision)=>
+    return Err("stale_clipboard_read"),
+   Some("send")=>{let s=v["text"].as_str().filter(|s|valid_local(s,mac)).ok_or("clipboard_text_invalid_or_over_limit")?;let h=hash(s);if v["force"]!=true&&(self.last_sent==Some(h)||self.last_applied==Some(h)){json!({"deduplicated":true,"sent":false})}else{self.invalidate_replies();self.rich.clear_image_request();let id=self.next();let rich_offer=mac;self.pending=Some((id,h));self.sent=false;self.ack=None;self.window=Some(Instant::now()+Duration::from_secs(60));out.push((0,crate::wire::echo_request_with_clipboard(1,true)));if rich_offer{let offer=self.rich.offer_any_host(id,s.to_owned())?;out.push((1,crate::wire::envelope(id,21,&offer)));}else{out.push((1,crate::wire::envelope(id,21,&text::text_request(id,s))));}json!({"seq":id,"sent":false,"remoteAck":null,"queuedMessages":out.len(),"textBytes":s.len(),"richOffer":rich_offer})}},
    Some("peek")=>{if let Some(i)=&self.incoming{let mut out=json!({"version":i.version,"hasFallback":self.rich.has_fallback(),"textBytes":i.content.bytes_len(),"format":i.content.format()});match &i.content{
      rich::RichContent::Text(value)=>{out["text"]=json!(value);}
      rich::RichContent::Files(paths)=>{out["paths"]=json!(paths);}
@@ -140,6 +153,17 @@ impl Clipboard {
      rich::RichContent::Rtf(value)|rich::RichContent::Png(value)|rich::RichContent::Jpeg(value)|rich::RichContent::Tiff(value)=>{
       out["text"]=json!("");out["dataBase64"]=json!(STANDARD.encode(value));}
     }out}else{json!({"error":"no_remote_clipboard_text"})}},
+   // A protected local object or a newer local copy wins. Drop precisely
+   // this version without claiming an OS write or requesting any fallback.
+   Some("discard")=>{
+    let version=v["version"].as_u64().ok_or("clipboard_version_required")?;
+    if !self.incoming.as_ref().is_some_and(|i|i.version==version&&!matches!(i.content,rich::RichContent::Files(_))){
+     return Err("stale_clipboard_version")
+    }
+    self.incoming=None;
+    self.rich.clear_incoming();
+    json!({"discarded":true})
+   }
    Some("fallback")=>{
     let version=v["version"].as_u64().ok_or("clipboard_version_required")?;
     if !self.incoming.as_ref().is_some_and(|i|i.version==version&&!matches!(i.content,rich::RichContent::Text(_))){
@@ -158,7 +182,7 @@ impl Clipboard {
   if previous.is_some()&&previous!=self.file_version(){self.invalidate_copy();}
   Ok((response,out))
  }
- pub fn mark_sent(&mut self,seq:u64,sent:bool){if let Some((id,h))=self.pending{if id==seq{self.sent=sent;if sent{if self.file_version().is_some(){self.invalidate_copy();}self.last_applied=None;self.incoming=None;self.last_sent=Some(h)}}}}
+ pub fn mark_sent(&mut self,seq:u64,sent:bool){if let Some((id,h))=self.pending{if id==seq{self.sent=sent;if sent{if self.file_version().is_some(){self.invalidate_copy();}self.last_applied=None;self.incoming=None;self.last_sent=Some(h)}else{self.pending=None;}}}}
  fn expire_incoming(&mut self)->Option<Vec<u8>> {
   self.assembly.expire();self.rpc_assembly.expire();
   let seq=&mut self.seq;
@@ -185,13 +209,31 @@ impl Clipboard {
      let result=self.rich.request_for_target(payload,&mut||{next+=1;next},self.mac_target,self.file_offers)?;self.seq=next;if let Some(value)=result.rich{incoming_content=Some(value);}else if let Some(value)=result.text{incoming_content=Some(rich::RichContent::Text(value));}for(kind,body)in result.messages{let id=self.next();replies.push(crate::wire::envelope(id,kind,&body));}if let Some((h,s))=text::read_text_request(&mut self.rpc_assembly,payload)?{incoming_content=Some(rich::RichContent::Text(s));header=Some(h);}},
     22=>{if let Some((seq,_))=self.pending{if field(payload,1).and_then(|h|number(h,1))==Some(seq){if let Some(status)=field(payload,6){if let Some(err)=number(status,1){self.ack=Some(err==1);}}}}let mut next=self.seq;let result=self.rich.response(payload,&mut||{next+=1;next})?;self.seq=next;for(kind,body)in result.messages{let id=self.next();replies.push(crate::wire::envelope(id,kind,&body));}if let Some(value)=result.rich{incoming_content=Some(value);}else if let Some(value)=result.text{incoming_content=Some(rich::RichContent::Text(value));}},_=>{}
    }
-   if let Some(content)=incoming_content{remote_change=true;if (!self.file_offers&&matches!(content,rich::RichContent::Files(_)))||!valid_content(&content)||(!self.mac_target&&content.bytes_len()>MAX_TEXT){return Err("clipboard_invalid_text");}let empty_text=matches!(&content,rich::RichContent::Text(value) if value.is_empty());if empty_text&&header.is_none(){/* Host clipboard no longer carries text (e.g. files); keep the local pasteboard. */}else if matches!(content,rich::RichContent::Files(_))||self.last_applied!=Some(content_hash(&content))||self.incoming.is_some(){self.last_sent=None;self.pending=None;self.version+=1;self.incoming=Some(Incoming{content,version:self.version,header});self.received+=1;}}
+   if let Some(content)=incoming_content{
+    remote_change=true;
+    if (!self.file_offers&&matches!(content,rich::RichContent::Files(_)))||!valid_content(&content)||
+       (!self.mac_target&&content.bytes_len()>MAX_TEXT){return Err("clipboard_invalid_text");}
+    if matches!(&content,rich::RichContent::Text(value) if value.is_empty())&&header.is_none(){continue;}
+    // A peer can echo a local send before the transport completes mark_sent.
+    // Neither an echo nor a repeated applied image is a fresh OS clipboard write.
+    let digest=content_hash(&content);
+    if matches!(content,rich::RichContent::Text(_))&&
+       (self.last_sent==Some(digest)||self.pending.is_some_and(|(_,h)|h==digest)){continue;}
+    if matches!(content,rich::RichContent::Files(_))||self.last_applied!=Some(digest)||self.incoming.is_some(){
+     self.last_sent=None;self.pending=None;self.version+=1;
+     self.incoming=Some(Incoming{content,version:self.version,header});self.received+=1;
+    }
+   }
   }if remote_change{self.remote_revision+=1;}Ok(replies)
  }
  pub fn receive(&mut self,data:&[u8])->Vec<Vec<u8>>{
   self.expire();if !self.listening(){return vec![];}
   let previous=self.file_version();
-  let out=match self.receive_inner(data){Ok(v)=>v,Err(_)=>{self.rejected+=1;self.incoming=None;self.assembly.reject_tail();self.rpc_assembly.reject_tail();self.rich.clear_incoming();vec![]}};
+  let out=match self.receive_inner(data){
+   Ok(v)=>v,
+   // Late blocks from a cancelled image must not erase a newer text transfer.
+   Err(rich::UNSOLICITED_BLOCK)=>{self.rejected+=1;vec![]}
+   Err(_)=>{self.rejected+=1;self.incoming=None;self.assembly.reject_tail();self.rpc_assembly.reject_tail();self.rich.clear_incoming();vec![]}};
   if previous.is_some()&&previous!=self.file_version(){self.invalidate_copy();}
   out
  }
@@ -398,17 +440,18 @@ where F:FnMut(usize,Vec<u8>)->Fut, Fut:std::future::Future<Output=bool> {
    for (payload,expect_format,expect_text,expect_html,expect_base64) in [
      (rich::Payload::text("中".repeat(40000)),"text",Some("中".repeat(40000)),None,None),
      (rich::Payload::text("fallback".into()).with_html("<b>html</b>".into()),"html",None,Some("<b>html</b>".to_string()),None),
-     (rich::Payload::text("fallback".into()).with_png(rich::PNG_HEADER.to_vec()),"png",None,None,Some(STANDARD.encode(rich::PNG_HEADER))),
+     (rich::Payload::default().with_png(rich::PNG_HEADER.to_vec()),"png",None,None,Some(STANDARD.encode(rich::PNG_HEADER))),
    ]{
      let mut c=Clipboard::default();
      c.command_for_target(&json!({"action":"listen"}),true).unwrap();
      let mut host=rich::State::default();
      let mut hid=1000;let offer=host.offer_any_host(900,if expect_format=="text"{"中".repeat(40000)}else{"fallback".into()}).unwrap();
      host.set_local(payload);
-     // For rich cases craft an offer that includes the rich named format alongside plain text.
+     // HTML has a text alternative. A screenshot has only raster formats.
      let offer=if expect_format=="html"||expect_format=="png"{
        let mut list=Vec::new();
        for (id,name) in [(7u64,if expect_format=="html"{"public.html"}else{"public.png"}),(4,"public.utf8-plain-text")]{
+         if expect_format=="png"&&id==4{continue;}
          let mut format=Vec::new();
          rich_tests_int(1,id,&mut format);rich_tests_string(2,name,&mut format);rich_tests_nested(1,&format,&mut list);
        }
@@ -440,27 +483,123 @@ where F:FnMut(usize,Vec<u8>)->Fut, Fut:std::future::Future<Output=bool> {
  fn rich_tests_string(field:u32,value:&str,out:&mut Vec<u8>){text::nested(field,value.as_bytes(),out);}
  fn rich_tests_nested(field:u32,payload:&[u8],out:&mut Vec<u8>){text::nested(field,payload,out);}
  #[test]
+ fn local_send_echo_is_ignored_before_and_after_transport_and_after_crlf_conversion(){
+   for mac in [false,true]{
+    let mut c=Clipboard::default();
+    let (receipt,_)=c.command_for_target(&json!({"action":"send","text":"sensitive\r\ntext"}),mac).unwrap();
+    let echo=crate::wire::envelope(1,21,&text::text_request(1,"sensitive\ntext"));
+    for sent in [false,true]{
+     if sent{c.mark_sent(receipt["seq"].as_u64().unwrap(),true);}
+     assert!(c.receive(&echo).is_empty());
+     assert_eq!(c.snapshot()["incomingAvailable"],false);
+     assert!(!c.snapshot().to_string().contains("sensitive"));
+    }
+    c.receive(&crate::wire::envelope(2,21,&text::text_request(2,"other")));
+    assert_eq!(c.command(&json!({"action":"peek"})).unwrap().0["text"],"other");
+   }
+ }
+ fn screenshot_offer()->Vec<u8>{
+   let mut f=vec![];rich_tests_int(1,7,&mut f);rich_tests_string(2,"public.png",&mut f);
+   let mut list=vec![];text::nested(1,&f,&mut list);
+   let mut clip=vec![];text::nested(1,&list,&mut clip);
+   let mut rpc=vec![];text::nested(1,&[8,1],&mut rpc);text::nested(9,&clip,&mut rpc);
+   crate::wire::envelope(1,21,&rpc)
+ }
+ #[test]
+ fn large_screenshot_is_bounded_redacted_and_never_reapplied_or_resurrected(){
+   let mut c=Clipboard::default();
+   c.command_for_target(&json!({"action":"listen","imageSync":true}),true).unwrap();
+   let mut bytes=rich::PNG_HEADER.to_vec();
+   bytes.extend_from_slice(b"sensitive-private-pixels");
+   bytes.resize(150*1024,42);
+   let mut provider=rich::State::default();
+   provider.set_local(rich::Payload::default().with_png(bytes.clone()));
+   let mut id=20;
+   let mut deliver=|c:&mut Clipboard|{
+    let ask=c.receive(&screenshot_offer()).pop().unwrap();
+    let sent=provider.request(&envelope_rpc(&ask),&mut||{id+=1;id}).unwrap();
+    assert_eq!(sent.messages.len(),3);
+    for (kind,msg) in sent.messages{c.receive(&crate::wire::envelope(2,kind,&msg));}
+   };
+   deliver(&mut c);
+   let status=c.snapshot();
+   assert_eq!(status["incomingFormat"],"png");
+   assert!(!status.to_string().contains("sensitive")&&!status.to_string().contains("dataBase64"));
+   let peek=c.command(&json!({"action":"peek"})).unwrap().0;
+   assert_eq!(peek["dataBase64"],STANDARD.encode(&bytes));
+   assert_eq!(peek["hasFallback"],false);
+   assert!(c.command(&json!({"action":"discard","version":0})).is_err());
+   let (discarded,out)=c.command(&json!({"action":"discard","version":peek["version"]})).unwrap();
+   assert!(out.is_empty()&&discarded["localPasteboardApplied"].is_null());
+   assert_eq!(c.snapshot()["incomingAvailable"],false);
+   deliver(&mut c);
+   let version=c.snapshot()["incomingVersion"].clone();
+   c.command(&json!({"action":"applied","version":version})).unwrap();
+   deliver(&mut c);
+   assert_eq!(c.snapshot()["incomingAvailable"],false);
+ }
+ #[test]
+ fn newer_remote_offer_wins_over_a_queued_local_read(){
+   let mut c=Clipboard::default();
+   c.command_for_target(&json!({"action":"listen","imageSync":false}),true).unwrap();
+   let revision=c.snapshot()["remoteRevision"].clone();
+   assert_eq!(c.receive(&screenshot_offer()).len(),1);
+   let queued=json!({"action":"send","text":"old local","expectedRemoteRevision":revision});
+   assert_eq!(c.command(&queued).unwrap_err(),"stale_clipboard_read");
+   assert!(!c.sent&&c.pending.is_none());
+   assert!(c.command(&json!({"action":"send","text":"new","expectedRemoteRevision":c.remote_revision})).is_ok());
+ }
+ #[test]
+ fn image_switch_cancels_pending_and_unread_images_without_touching_text(){
+   for pending in [true,false]{
+    let mut c=Clipboard::default();
+    c.command_for_target(&json!({"action":"listen","persistent":true}),true).unwrap();
+    let mut provider=rich::State::default();
+    provider.set_local(rich::Payload::default().with_png(rich::PNG_HEADER.to_vec()));
+    let ask=c.receive(&screenshot_offer()).pop().unwrap();
+    let sent=provider.request(&envelope_rpc(&ask),&mut||22).unwrap();
+    if pending{assert!(c.rich.receiving());}
+    else{for (kind,msg) in &sent.messages{c.receive(&crate::wire::envelope(2,*kind,msg));}
+         assert_eq!(c.snapshot()["incomingFormat"],"png");}
+    let (status,_)=c.command(&json!({"action":"status","imageSync":false})).unwrap();
+    assert_eq!(status["persistent"],true);
+    assert_eq!(status["receiving"],false);
+    assert_eq!(status["incomingAvailable"],false);
+    assert_eq!(c.receive(&screenshot_offer()).len(),1); // format ACK only
+    let text="a".repeat(MAX_TEXT+100);
+    let chunks=text::chunks(&text).unwrap();
+    for (i,chunk) in chunks.iter().enumerate(){
+     let data=text::text_chunk_request(10+i as u64,chunk,i+1<chunks.len());
+     c.receive(&crate::wire::envelope(3,21,&data));
+    }
+    if pending{for (kind,msg) in sent.messages{c.receive(&crate::wire::envelope(4,kind,&msg));}}
+    assert_eq!(c.command(&json!({"action":"peek"})).unwrap().0["text"],text);
+    c.command(&json!({"action":"status","imageSync":true})).unwrap();
+    assert_eq!(c.receive(&screenshot_offer()).len(),2);
+   }
+ }
+ #[test]
  fn local_rich_decode_failure_requests_plain_once_and_only_for_the_live_version(){
    let mut c=Clipboard::default();
    c.command_for_target(&json!({"action":"listen"}),true).unwrap();
    let mut list=vec![];
-   for (id,name) in [(7,"public.png"),(0,"public.utf8-plain-text")] {
+   for (id,name) in [(7,"public.html"),(0,"public.utf8-plain-text")] {
     let mut f=vec![];rich_tests_int(1,id,&mut f);rich_tests_string(2,name,&mut f);text::nested(1,&f,&mut list);
    }
    let mut clip=vec![];text::nested(1,&list,&mut clip);
    let mut rpc=vec![];text::nested(1,&[8,1],&mut rpc);text::nested(9,&clip,&mut rpc);
    let mut provider=rich::State::default();
-   provider.set_local(rich::Payload::text("plain".to_string()).with_png(rich::PNG_HEADER.to_vec()));
+   provider.set_local(rich::Payload::text("plain".to_string()).with_html("<p>plain</p>".into()));
    let mut ask=c.receive(&crate::wire::envelope(1,21,&rpc)).pop().unwrap();
    let mut id=20;
-   for format in ["png","text"] {
+   for format in ["html","text"] {
     assert_eq!(c.snapshot()["receiving"],true);
     let sent=provider.request(&envelope_rpc(&ask),&mut||{id+=1;id}).unwrap();
     for (kind,msg) in sent.messages{c.receive(&crate::wire::envelope(2,kind,&msg));}
     let peek=c.command(&json!({"action":"peek"})).unwrap().0;
     assert_eq!(peek["format"],format);
     let fallback=json!({"action":"fallback","version":peek["version"]});
-    if format=="png"{
+    if format=="html"{
      assert_eq!(peek["hasFallback"],true);
      assert!(c.command(&json!({"action":"fallback","version":0})).is_err());
      let (_,packets)=c.command(&fallback).unwrap();

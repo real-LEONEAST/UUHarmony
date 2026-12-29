@@ -780,6 +780,9 @@ struct RemoteDesktop {
     this.externalKeyboard=pcHost.supported;
     const context=this.getUIContext().getHostContext();
     if(context){this.preferences=new RemotePreferences(context);
+      const preferences=this.preferences;
+      this.advanced.configureImageSync(preferences.loadClipboardImageSync(),
+        (enabled:boolean)=>preferences.saveClipboardImageSync(enabled));
       this.macModifierMode=this.preferences.loadMacModifierMode();
       this.fullPortrait=this.preferences.loadFullKeyboard(false,false);
       this.fullLandscape=this.preferences.loadFullKeyboard(false,true);
