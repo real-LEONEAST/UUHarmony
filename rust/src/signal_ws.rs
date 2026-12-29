@@ -41,6 +41,7 @@ struct Status {
     state: u8, // 0 connecting, 1 open, 2 error, 3 closed
     http: u16,
     code: i32,
+    close_code: Option<u16>,
     detail: &'static str,
     alert: &'static str,
     dir: &'static str,
@@ -52,6 +53,7 @@ impl Status {
             state: 0,
             http: 0,
             code: 0,
+            close_code: None,
             detail: "",
             alert: "",
             dir: "",
@@ -338,14 +340,18 @@ pub fn open(handle: u32, url: &str, token: &str) {
                                     Ok(Ok(())) => {}
                                 }
                             }
-                            Some(Ok(Message::Close(_))) | None => {
-                                let _ = push_inbox(&inbox, In::Closed);
-                                let mut s = lock(&status);
-                                if s.state == 1 {
-                                    s.state = 3;
-                                    s.detail = "closed";
-                                    s.dir = "recv";
+                            frame @ (Some(Ok(Message::Close(_))) | None) => {
+                                let (detail, code) = crate::signal_ws_error::received_close(frame.and_then(Result::ok));
+                                {
+                                    let mut s = lock(&status);
+                                    if s.state == 1 {
+                                        s.state = 3;
+                                        s.detail = detail;
+                                        s.close_code = code;
+                                        s.dir = "recv";
+                                    }
                                 }
+                                let _ = push_inbox(&inbox, In::Closed);
                                 break;
                             }
                             Some(Ok(_)) => {}
@@ -360,14 +366,15 @@ pub fn open(handle: u32, url: &str, token: &str) {
                     outgoing = out_rx.recv() => {
                         match outgoing {
                             Some(Out::Text(t)) => {
+                                let dir = if t == "40" { "send_40" } else if t.starts_with("451-11[") { "send_control" } else { "send" };
                                 match tokio::time::timeout(SEND_TIMEOUT, sink.send(Message::Text(t))).await {
                                     Err(_) => {
-                                        set_error(&status, 0, 0, "send_timeout", "", "send");
+                                        set_error(&status, 0, 0, "send_timeout", "", dir);
                                         let _ = push_inbox(&inbox, In::Error);
                                         break;
                                     }
                                     Ok(Err(e)) => {
-                                        set_send_error(&status, &e, secure, "send");
+                                        set_send_error(&status, &e, secure, dir);
                                         let _ = push_inbox(&inbox, In::Error);
                                         break;
                                     }
@@ -375,14 +382,16 @@ pub fn open(handle: u32, url: &str, token: &str) {
                                 }
                             }
                             Some(Out::Binary(b)) => {
+                                // SignalCore only sends binary for the control attachment.
+                                let dir = "send_control";
                                 match tokio::time::timeout(SEND_TIMEOUT, sink.send(Message::Binary(b))).await {
                                     Err(_) => {
-                                        set_error(&status, 0, 0, "send_timeout", "", "send");
+                                        set_error(&status, 0, 0, "send_timeout", "", dir);
                                         let _ = push_inbox(&inbox, In::Error);
                                         break;
                                     }
                                     Ok(Err(e)) => {
-                                        set_send_error(&status, &e, secure, "send");
+                                        set_send_error(&status, &e, secure, dir);
                                         let _ = push_inbox(&inbox, In::Error);
                                         break;
                                     }
@@ -459,11 +468,11 @@ pub fn poll(handle: u32) -> Value {
         }
     }
     // Read status after draining: an error frame is queued after its detail is set.
-    let (state, http, code, detail, alert, dir) = {
+    let (state, http, code, close_code, detail, alert, dir) = {
         let s = lock(&h.status);
-        (s.name(), s.http, s.code, s.detail, s.alert, s.dir)
+        (s.name(), s.http, s.code, s.close_code, s.detail, s.alert, s.dir)
     };
-    json!({"status": state, "http": http, "code": code, "detail": detail, "alert": alert, "dir": dir, "frames": frames})
+    json!({"status": state, "http": http, "code": code, "closeCode": close_code, "detail": detail, "alert": alert, "dir": dir, "frames": frames})
 }
 
 pub fn close(handle: u32) {

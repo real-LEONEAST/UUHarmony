@@ -3679,3 +3679,72 @@ test('Rust fallback failure tries HTTPS polling on same candidate, then fails ov
   assert.equal(report.includes('tok-1'), false);
   assert.equal(report.includes('tok-2'), false);
 });
+
+test('protocol terminal precedes cancellation and never reports the payload', async () => {
+  for (const termReason of ['recv_eio_close', 'recv_sio_disconnect', 'recv_sio_connect_error', 'ack_rejected',
+    'ack_format_error', 'ack_extra_items', 'ack_missing_client_id', 'ack_missing_ice_servers', 'ack_bad_ice_id',
+    'ack_app_id_mismatch', 'parse_error']) {
+    const { session, diag } = setup();
+    const state = ['recv_eio_close', 'recv_sio_disconnect'].includes(termReason) ? 'closed' : 'failed';
+    const signal = { state, termReason, ackCode: 900005, message: 'opaque', socketConnected: true,
+      controlAck: false, textFrames: 3, offers: 0, candidateIndex: 1 };
+    await session.apply({ signal, actions: [{ kind: 'text', text: '41' }, { kind: 'close' }] }, session.epoch);
+    const report = diagnosticText(diag);
+    const ack = termReason === 'ack_rejected' ? '900005' : 'none';
+    const summary = report.indexOf('signal_terminal termReason=' + termReason + ' closeCode=none ackCode=' + ack +
+      ' state=' + state + ' socketConnected=true controlAck=false textFrames=3 offers=0 candIdx=1');
+    assert.ok(summary >= 0 && report.indexOf('cancel source=signal_closed') > summary);
+    assert.equal(report.split('signal_terminal').length, 2);
+    assert.ok(!report.includes('opaque'));
+  }
+});
+
+test('Rust WS Close, bare EOF and deferred write failures carry only bounded diagnostics', async () => {
+  for (const [detail, closeCode, dir, term] of [
+    ['closed', 1000, 'recv', 'ws_close'], ['closed', 1008, 'recv', 'ws_close'],
+    ['closed', null, 'recv', 'ws_close'], ['eof', null, 'recv', 'ws_eof'],
+    ['tls_eof', null, 'recv', 'ws_eof'], ['send_failed', null, 'send_40', 'send_40_failed'],
+    ['send_timeout', null, 'send_control', 'send_control_failed'],
+  ]) {
+    const closed = detail === 'closed' || detail === 'eof';
+    const result = { status: closed ? 'closed' : 'error', detail, closeCode, dir, reason: 'opaque',
+      frames: [{ type: closed ? 'close' : 'error' }] };
+    const { session, diag } = setup(undefined, { wsCall: async () => JSON.stringify(result) });
+    session.rustSig = true;
+    await session.apply({ signal: { state: 'control_wait', socketConnected: true, textFrames: 2,
+      controlAck: false, offers: 0, candidateIndex: 0 } }, session.epoch);
+    await session.rustTick(session.epoch);
+    const report = diagnosticText(diag);
+    assert.ok(report.includes('signal_terminal termReason=' + term + ' closeCode=' + (closeCode ?? 'none') +
+      ' ackCode=none state=control_wait socketConnected=true controlAck=false textFrames=2 offers=0 candIdx=0'));
+    assert.ok(!report.includes('opaque') && !report.includes('sdk=1000'));
+  }
+});
+
+test('handshake enqueue failure and rejection are classified before bridge cleanup', async () => {
+  for (const [action, term] of [
+    [{ kind: 'text', text: '40' }, 'send_40_failed'],
+    [{ kind: 'text', text: '451-11[opaque]' }, 'send_control_failed'],
+    [{ kind: 'binary', base64: 'AA==' }, 'send_control_failed'],
+  ]) {
+    const { session, diag } = setup();
+    session.ws = { send: async () => { if (action.kind === 'binary') throw Error('opaque'); return false; } };
+    await assert.rejects(session.apply({ actions: [action] }, session.epoch));
+    const report = diagnosticText(diag);
+    assert.ok(report.includes('termReason=' + term) && !report.includes('opaque'));
+  }
+});
+
+test('terminal whitelist drops arbitrary labels, non-integers and out-of-range codes', () => {
+  const { diag } = setup();
+  for (const code of ['900005', 1000000, -1, 123.5, NaN]) {
+    diag.addSignalTerminal(1, 'ack_rejected', { state: 'opaque', ackCode: code }, 1000);
+    diag.addSignalTerminal(1, 'ws_close', { state: 'opaque' }, code);
+  }
+  diag.addSignalTerminal(1, 'opaque', { state: 'opaque', textFrames: 'opaque', offers: -5,
+    socketConnected: 'opaque', controlAck: 'opaque', candidateIndex: 999 });
+  const report = diagnosticText(diag);
+  assert.ok(!/opaque|ackCode=\d|closeCode=\d/.test(report));
+  assert.ok(report.includes('termReason=unknown closeCode=none ackCode=none state=unknown ' +
+    'socketConnected=false controlAck=false textFrames=-1 offers=-1 candIdx=-1'));
+});

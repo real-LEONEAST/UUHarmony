@@ -28,19 +28,40 @@ impl SignalCore {
  fn view(&self)->Value{json!({"state":self.state,"message":self.message,"engineOpen":self.opened,"socketConnected":self.connected,"controlAck":self.ack,"appControlIdMatches":self.app_match,"serverIceReassigned":self.ice_changed,"remoteClientDiffersFromLocal":self.remote_differs,"pings":self.pings,"attachments":self.attachments,"answers":self.answers,"remoteCandidates":self.remote_candidates,"offers":self.offers,"localCandidates":self.local_candidates,"ignoredRoutesOrAcks":self.ignored,"offerDelayMs":self.offer_delay,"offerElapsedMs":self.offer_elapsed,"textFrames":self.text_frames,"binaryHeaders":self.binary_headers,"unknownFrames":self.unknown_frames,"events":self.events,"unknownEvents":self.unknown_events,"unknownSoac":self.unknown_soac,"signalingCandidates":self.signaling_candidates,"candidateIndex":self.candidate_index,"wsConnectTimeoutMs":self.timeout})}
  fn reply(&self,actions:Vec<Value>)->Value{json!({"signal":self.view(),"actions":actions})}
  fn wipe(&mut self){for s in [&mut self.app,&mut self.ice,&mut self.proposed,&mut self.remote,&mut self.local,&mut self.device,&mut self.room_token]{s.zeroize();}for c in &mut self.candidates{c.zeroize();}self.candidates.clear();self.shape=None;self.binary=None;self.pending_peer=None;self.early.clear();}
- fn end(&mut self,state:&str,reason:&str)->Value{
+ fn end(&mut self,state:&str,reason:&'static str)->Value{
+  let term=match reason {
+   "socket_connect_rejected"=>"recv_sio_connect_error",
+   "control_missing_peer_route"=>"ack_missing_client_id",
+   "control_missing_ice_servers"=>"ack_missing_ice_servers",
+   "invalid_server_ice_id"=>"ack_bad_ice_id",
+   "control_app_id_mismatch"=>"ack_app_id_mismatch",
+   "invalid_ack"|"invalid_ack_id"|"invalid_ack_json"|"invalid_binary_ack"=>"ack_format_error",
+   "invalid_socket_connect"|"expected_socket_connect"|"invalid_engine_open"|"expected_engine_open"|
+   "missing_heartbeat_parameters"|"invalid_event_json"|"invalid_event"|"invalid_binary_header"|
+   "invalid_binary_body"|"invalid_attachment_count"|"invalid_attachment_placeholder"|
+   "invalid_base64_bridge"|"overlapping_binary_packet"|"text_interleaves_binary_attachments"|"unsolicited_binary"=>"parse_error",
+   "cancelled_and_credentials_cleared"=>"cancelled",
+   other=>other,
+  };
+  self.end_as(state,reason,term)
+ }
+ // Keep UI messages stable. Diagnostic reasons must be compile-time constants.
+ fn end_as(&mut self,state:&str,reason:&'static str,term:&'static str)->Value{
   let active=self.active();
   self.state=state.into();self.message=reason.into();self.wipe();
   let close=json!({"kind":"close"});
+  let mut signal=self.view();
+  signal["termReason"]=json!(term);
   if active && self.capture_type==crate::port_mapping::CAPTURE_TYPE && state!="cancelled" {
    // Give session cancellation a chance to confirm the room clear before sending 41.
    self.mapping_disconnect_pending=true;
-   return self.reply(vec![close]);
+   return json!({"signal":signal,"actions":[close]});
   }
   let pending=std::mem::take(&mut self.mapping_disconnect_pending);
-  self.reply(if active||pending{vec![text("41".into()),close]}else{vec![]})
+  let actions=if active||pending{vec![text("41".into()),close]}else{vec![]};
+  json!({"signal":signal,"actions":actions})
  }
- fn fail(&mut self,s:&str)->Value{self.end("failed",s)}
+ fn fail(&mut self,s:&'static str)->Value{self.end("failed",s)}
  pub(crate) fn initial_fps(&self)->u32{self.shape.as_ref().map_or(30,|shape|shape.fps)}
  pub(crate) fn cursor_capture(&self)->Option<bool>{self.shape.as_ref().and_then(|shape|shape.cursor_capture)}
  pub(crate) fn active(&self)->bool{matches!(self.state.as_str(),"engine_wait"|"socket_wait"|"control_wait"|"offer_wait"|"ready")}
@@ -145,7 +166,8 @@ impl SignalCore {
   self.text_frames+=1;
   if t.len()>1048576{return self.fail("text_frame_limit")}
   if let Some(payload)=t.strip_prefix('2'){self.ping_at=self.now;self.pings+=1;return self.reply(vec![text(format!("3{payload}"))])}
-  if t=="41"||t=="1"{return self.end("closed","server_room_closed")}
+  if t=="1"{return self.end_as("closed","server_room_closed","recv_eio_close")}
+  if t=="41"{return self.end_as("closed","server_room_closed","recv_sio_disconnect")}
   if t.starts_with("44"){return self.fail("socket_connect_rejected")}
   if self.state=="engine_wait" {
    let Some(s)=t.strip_prefix('0')else{return self.fail("expected_engine_open")};let Ok(o)=serde_json::from_str::<Value>(s)else{return self.fail("invalid_engine_open")};
@@ -189,7 +211,21 @@ impl SignalCore {
  fn packet(&mut self,ack:Option<u64>,v:Value)->Value{
   if let Some(id)=ack {
    if self.state!="control_wait"||id!=11{self.ignored+=1;return self.reply(vec![])}
-   let Some(a)=v.as_array().filter(|a|a.len()==2&&a[0]=="success"&&a[1].is_object())else{return self.fail("control_refused_or_malformed")};let c=&a[1];
+   let Some(a)=v.as_array().filter(|a|a.len()==2&&a[0]=="success"&&a[1].is_object())else{
+     let term=match v[0].as_str() {
+      Some("success") if v.as_array().is_some_and(|a|a.len()>2)=>"ack_extra_items",
+      Some("fail"|"failed"|"error"|"denied")=>"ack_rejected",
+      _=>"ack_format_error",
+     };
+     let mut r=self.end_as("failed","control_refused_or_malformed",term);
+     if term=="ack_rejected" {
+      // Only the error code slot on a negative ACK. Never forward strings or the payload.
+      if let Some(code)=v[1].get("code").unwrap_or(&v[1]).as_u64().filter(|n|*n<=999_999) {
+       r["signal"]["ackCode"]=json!(code);
+      }
+     }
+     return r
+    };let c=&a[1];
    if c.get("app_control_id").is_some_and(|x|x.as_str()!=Some(&self.app)){return self.fail("control_app_id_mismatch")}
    self.app_match=c["app_control_id"].as_str()==Some(&self.app);
    let Some(remote)=c["client_id"].as_str().filter(|s|!s.is_empty()&&s.len()<=1024)else{return self.fail("control_missing_peer_route")};
@@ -320,6 +356,57 @@ impl Drop for SignalCore{fn drop(&mut self){self.wipe()}}
 
  fn start()->SignalCore{let mut s=SignalCore::default();s.start(json!({"client_type":3,"token":"synthetic","signaling_list":["ws://127.0.0.1:18763"],"offer_delay_ms":0}),"synthetic-local","synthetic-device",100);s}
  fn connected()->SignalCore{let mut s=start();assert_eq!(s.call(json!({"op":"signal_text","text":"0{\"sid\":\"s\",\"pingInterval\":4000,\"pingTimeout\":3000}"}))["actions"][0]["text"],"40");let r=s.call(json!({"op":"signal_text","text":"40{\"sid\":\"socket\"}"}));assert!(r["actions"][0]["text"].as_str().unwrap().starts_with("451-11["));let sent=B64.decode(r["actions"][1]["base64"].as_str().unwrap()).unwrap();assert_eq!(sent[0],4);assert_eq!(&sent[1..],options("synthetic-device"));s}
+ #[test]
+ fn negative_ack_only_allows_bounded_integer_codes() {
+  for (item,expected) in [
+   (json!({"code":900005,"message":"opaque"}),json!(900005)),
+   (json!(900005),json!(900005)),(json!({"code":"900005"}),Value::Null),
+   (json!({"code":1000000}),Value::Null),(json!({"code":-1}),Value::Null),
+   (json!({"code":1.5}),Value::Null),(json!({"other":900005}),Value::Null),
+  ] {
+   let mut s=connected();
+   let r=s.packet(Some(11),json!(["fail",item]));
+   assert_eq!(r["signal"]["termReason"],"ack_rejected");
+   assert_eq!(r["signal"]["ackCode"],expected);
+   assert!(!r.to_string().contains("opaque"));
+  }
+  let mut s=connected();
+  let r=s.packet(Some(11),json!(["success",{"client_id":"opaque","iceServers":[],"ice_id":null}]));
+  assert_eq!(r["signal"]["termReason"],"ack_bad_ice_id");
+  let mut s=connected();
+  let r=s.packet(Some(11),json!(["success",{"client_id":"opaque","iceServers":[]}]));
+  assert_eq!(r["signal"]["controlAck"],true);
+  assert!(r["signal"]["termReason"].is_null());
+ }
+ #[test]
+ fn terminal_categories_do_not_echo_frames() {
+  for (input,expected) in [
+   ("1","recv_eio_close"),("41","recv_sio_disconnect"),("44opaque","recv_sio_connect_error"),
+   (r#"4311["denied","opaque"]"#,"ack_rejected"),(r#"4311["success",null]"#,"ack_format_error"),
+   ("4311[opaque","ack_format_error"),("46x","parse_error"),
+   (r#"4311["success",{}]"#,"ack_missing_client_id"),
+   (r#"4311["success",{"client_id":"opaque"}]"#,"ack_missing_ice_servers"),
+   (r#"4311["success",{"client_id":"opaque","iceServers":[],"ice_id":""}]"#,"ack_bad_ice_id"),
+   (r#"4311["success",{},null]"#,"ack_extra_items"),
+  ] {
+   let mut s=connected();
+   let r=s.receive_text(input);
+   assert_eq!(r["signal"]["termReason"],expected);
+   assert_eq!(r["signal"]["controlAck"],false);
+   assert_eq!(r["signal"]["socketConnected"],true);
+   assert_eq!(r["signal"]["textFrames"],3);
+   assert_eq!(r["actions"][0]["text"],"41");
+   assert_eq!(r["actions"][1]["kind"],"close");
+   assert!(!r.to_string().contains("opaque"));
+  }
+  let mut s=start();
+  s.state="socket_wait".into();
+  let r=s.receive_text("40{opaque");
+  assert_eq!(r["signal"]["termReason"],"parse_error");
+  assert_eq!(r["signal"]["socketConnected"],false);
+  let mut s=ready();
+  assert_eq!(s.receive_text("41")["signal"]["controlAck"],true);
+ }
  fn ready()->SignalCore{let mut s=connected();let ack=format!("4311{}",json!(["success",{"app_control_id":s.app,"client_id":"synthetic-remote","ice_id":"synthetic-assigned-ice","iceServers":[]}]));let r=s.call(json!({"op":"signal_text","text":ack}));assert!(r["peerConfig"].is_object());assert_eq!(r["signal"]["serverIceReassigned"],true);assert_eq!(r["signal"]["appControlIdMatches"],true);s}
  #[test]fn healthy_answered_session_has_no_fifteen_minute_lifetime_but_heartbeat_still_expires(){
   let mut s=ready();let answer=format!("42{}",json!(["soac",{"client_id":s.remote,"data":{"type":"answer","app_control_id":s.app,"ice_id":s.ice,"sdp":"synthetic-answer"}}]));assert_eq!(s.call(json!({"op":"signal_text","text":answer}))["signal"]["answers"],1);

@@ -3,6 +3,30 @@ import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { connection } from '@kit.NetworkKit';
 import { MacInventoryAnomaly, MacInventorySummary } from './DisplayModel';
 
+export interface SignalSnapshot {
+  state: string;
+  ackCode?: number;
+  socketConnected?: boolean;
+  controlAck?: boolean;
+  textFrames?: number;
+  offers?: number;
+  candidateIndex?: number;
+}
+
+const SIGNAL_STATES: string[] = ['engine_wait', 'socket_wait', 'control_wait', 'offer_wait', 'ready',
+  'closed', 'failed', 'timed_out', 'cancelled'];
+const SIGNAL_TERMS: string[] = [
+  'recv_eio_close', 'recv_sio_disconnect', 'recv_sio_connect_error', 'remote_released',
+  'ack_rejected', 'ack_format_error', 'ack_app_id_mismatch', 'ack_missing_client_id', 'ack_extra_items',
+  'ack_missing_ice_servers', 'ack_bad_ice_id', 'parse_error', 'send_40_failed', 'send_control_failed',
+  'ws_close', 'ws_eof', 'ws_error', 'polling_closed', 'polling_failure',
+  'handshake_timeout', 'control_ack_timeout', 'overall_timeout', 'engine_heartbeat_timeout', 'cancelled',
+  'text_frame_limit', 'binary_frame_limit', 'attachment_limit', 'early_event_limit',
+  'candidate_before_control_ack', 'offer_before_control_ack', 'invalid_candidate', 'invalid_remote_candidate',
+  'invalid_offer', 'invalid_gzip_answer', 'missing_answer_sdp', 'hevc_level_unverified',
+  'primary_decoder_not_ready', 'invalid_room_transport', 'local_device_type_unknown', 'secure_random_failed'
+];
+
 interface DiagEvent {
   at: number;
   tag: string;
@@ -62,7 +86,7 @@ const WS_ALERTS: string[] = ['close_notify', 'unexpected_message', 'bad_record_m
   'inappropriate_fallback', 'user_canceled', 'missing_extension', 'unsupported_extension', 'unrecognised_name',
   'bad_certificate_status_response', 'unknown_psk_identity', 'certificate_required', 'no_application_protocol',
   'other_alert'];
-const WS_DIRS: string[] = ['connect', 'recv', 'send', 'pong'];
+const WS_DIRS: string[] = ['connect', 'recv', 'send', 'send_40', 'send_control', 'pong'];
 const PEER_STATES: string[] = ['new', 'checking', 'connected', 'completed', 'connecting', 'disconnected', 'failed', 'closed'];
 
 function safeWsDetail(value: string): string {
@@ -261,6 +285,21 @@ export class ConnectionDiagnostics {
     }
     this.record(epoch, 'transport', ' CONTROL=' + control + ' echo=' + (echo ? 1 : 0) +
       ' RTP=' + rtp + ' AU=' + (units > 0 ? 'received' : 'waiting') + extra, 'transport');
+  }
+
+  addSignalTerminal(epoch: number, reason: string, snapshot?: SignalSnapshot, closeCode: number = 0): void {
+    const term = SIGNAL_TERMS.includes(reason) ? reason : 'unknown';
+    const state = snapshot?.state ?? '';
+    const index = snapshot?.candidateIndex ?? -1;
+    const code = term === 'ws_close' && Number.isInteger(closeCode) && closeCode >= 1000 && closeCode <= 4999 ?
+      String(closeCode) : 'none';
+    const ack = term === 'ack_rejected' ? safeCode(snapshot?.ackCode ?? -1) : -1;
+    const detail = ' termReason=' + term + ' closeCode=' + code + ' ackCode=' + (ack < 0 ? 'none' : String(ack)) +
+      ' state=' + (SIGNAL_STATES.includes(state) ? state : 'unknown') +
+      ' socketConnected=' + (snapshot?.socketConnected === true) + ' controlAck=' + (snapshot?.controlAck === true) +
+      ' textFrames=' + safeCode(snapshot?.textFrames ?? -1) + ' offers=' + safeCode(snapshot?.offers ?? -1) +
+      ' candIdx=' + (Number.isInteger(index) && index >= 0 && index < 64 ? index : -1);
+    this.record(epoch, 'signal_terminal', detail, '');
   }
 
   addSignalMeta(epoch: number, candidates: number, wsTimeoutMs: number, candidateIndex?: number): void {

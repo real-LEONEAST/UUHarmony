@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use tokio_tungstenite::tungstenite::{error::TlsError, Error as WsError};
+use tokio_tungstenite::tungstenite::{error::{ProtocolError, TlsError}, Error as WsError, Message};
 
 // Never expose raw alerts, certificate details or transport error strings.
 pub(crate) fn alert_detail(alert: rustls::AlertDescription) -> &'static str {
@@ -61,6 +61,14 @@ pub(crate) fn io_detail(kind: std::io::ErrorKind, secure: bool) -> &'static str 
     }
 }
 
+// Preserve only the numeric status. A Close without a payload is distinct from EOF.
+pub(crate) fn received_close(frame: Option<Message>) -> (&'static str, Option<u16>) {
+    match frame {
+        Some(Message::Close(payload)) => ("closed", payload.map(|f| u16::from(f.code))),
+        _ => ("eof", None),
+    }
+}
+
 pub(crate) fn classify_error_with_alert(err: &WsError, secure: bool) -> (u16, &'static str, &'static str) {
     match err {
         WsError::Http(resp) => (resp.status().as_u16(), "http", ""),
@@ -77,6 +85,7 @@ pub(crate) fn classify_error_with_alert(err: &WsError, secure: bool) -> (u16, &'
             let detail = io_detail(io_err.kind(), secure);
             (0, detail, "")
         }
+        WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake) => (0, "eof", ""),
         WsError::Protocol(_) => (0, "protocol", ""),
         WsError::Url(_) => (0, "url", ""),
         WsError::Capacity(_) => (0, "limit", ""),
@@ -92,6 +101,17 @@ pub(crate) fn classify_error(err: &WsError, secure: bool) -> (u16, &'static str)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn close_status_excludes_free_text_and_never_fabricates_normal_close() {
+        use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+        assert_eq!(received_close(None), ("eof", None));
+        assert_eq!(received_close(Some(Message::Close(None))), ("closed", None));
+        for (code, expected) in [(CloseCode::Normal, 1000), (CloseCode::Policy, 1008)] {
+            let frame = CloseFrame { code, reason: "opaque".into() };
+            assert_eq!(received_close(Some(Message::Close(Some(frame)))), ("closed", Some(expected)));
+        }
+    }
+
     use super::*;
     use rustls::{AlertDescription, Error, InvalidMessage};
     use std::io::{Error as IoError, ErrorKind};
@@ -120,6 +140,8 @@ mod tests {
 
     #[test]
     fn missing_tls_close_notify_is_distinct_from_plain_eof_and_reset() {
+        let bare = WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake);
+        assert_eq!(classify_error(&bare, true), (0, "eof"));
         let eof = WsError::Io(ErrorKind::UnexpectedEof.into());
         assert_eq!(classify_error(&eof, true), (0, "tls_eof"));
         assert_eq!(classify_error(&eof, false), (0, "eof"));

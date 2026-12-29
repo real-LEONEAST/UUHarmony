@@ -22,11 +22,11 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CursorShapeData, isValidCursorShape } from './RemoteCursorModel';
 import { invoke as invokeNative, wsCall, revokeClipboard as revokeNativeClipboard, cancelSettings as cancelNativeSettings, cursorState, startVideo, updateVideoSurface, stopVideo, hardStopVideo, videoStatus, videoMetrics, videoSlotMetrics, audioStop } from 'libs3c.so';
 import { DesktopPlatform, MobileDesktopReturn, recoverableDesktopFailure, remoteFailureMessage } from './RemoteConnectionModel';
-import { diag, httpStatusValue } from './ConnectionDiagnostics';
+import { diag, httpStatusValue, SignalSnapshot } from './ConnectionDiagnostics';
 import { SignalPollingClient, PollingHttpRequest, PollingHttpResponse, PollingHttpTask, PollingTransport } from './SignalPolling';
 function invoke(payload:string,slot:number=client.activeSlot()):Promise<string>{return invokeNative(payload,false,slot);}
 interface WsPollFrame { type?: string; text?: string; base64?: string; }
-interface WsPollReply { status?: string; http?: number; code?: number; detail?: string; alert?: string; dir?: string; frames?: WsPollFrame[]; }
+interface WsPollReply { status?: string; closeCode?: number; http?: number; code?: number; detail?: string; alert?: string; dir?: string; frames?: WsPollFrame[]; }
 interface WsOkReply { ok?: boolean; }
 interface WsOpenReq { op: string; handle: number; url: string; token: string; }
 interface WsSendReq { op: string; handle: number; kind: string; data: string; }
@@ -40,7 +40,7 @@ interface PrivacyWallpaperCommand {op:string;roomGeneration?:number;deviceKey:st
 interface SocketOpen {status:number;message:string;}
 interface DisplayAction {action:string;dpiScale?:number;screenId?:number;id?:number;confirmed?:boolean;}
 interface Action { kind: string; url?: string; headers?: Record<string,string>; text?: string; base64?: string; cursorCaptureWire?:number; }
-interface Status { state: string; message: string; pings?: number; signalingCandidates?: number; candidateIndex?: number; controlAck?: boolean; wsConnectTimeoutMs?: number; }
+interface Status extends SignalSnapshot { message: string; termReason?: string; pings?: number; signalingCandidates?: number; wsConnectTimeoutMs?: number; }
 interface Request { id:number;url:string;headers:Record<string,string>;body:string;timeoutMs:number;participantBinding?:string; }
 interface RoomLeaveResponse { code:number; }
 interface ReconnectLeave { account:string; target:string; generation:number; task:Promise<void>; }
@@ -1570,10 +1570,17 @@ class SessionClient {
   private async sendCandidates(candidates:Object[],run:number):Promise<void> {
     for(const candidate of candidates){if(run!==this.epoch){return;}this.localCandidates++;await this.apply(await this.command({op:'signal_candidate',candidate:candidate}),run);}
   }
+  private signalSnapshot:SignalSnapshot|undefined=undefined;
   private async apply(r:Reply,run:number):Promise<void>{
     if(run!==this.epoch){return;}
     if(r.signal){
       this.connectionPhase=r.signal.state;
+      this.signalSnapshot={state:r.signal.state,ackCode:r.signal.ackCode,socketConnected:r.signal.socketConnected,controlAck:r.signal.controlAck,
+        textFrames:r.signal.textFrames,offers:r.signal.offers,candidateIndex:r.signal.candidateIndex};
+      // Record before the best-effort disconnect action can fail and hide the original cause.
+      if(r.actions?.some((action:Action):boolean=>action.kind==='close')){
+        diag.addSignalTerminal(run,r.signal.termReason??'unknown',this.signalSnapshot);
+      }
       if(r.signal.signalingCandidates!==undefined){this.signalingCandidates=r.signal.signalingCandidates;}
       if(r.signal.candidateIndex!==undefined){this.signalingCandidateIndex=r.signal.candidateIndex;}
       if(r.signal.controlAck===true||r.signal.state==='offer_wait'||r.signal.state==='ready'){this.controlAckReceived=true;this.clearPollingCredentials();}
@@ -1607,17 +1614,27 @@ class SessionClient {
       if(a.kind==='connect'&&a.url){await this.connect(a,run);}
       else if(a.kind==='text'&&(this.ws!==undefined||this.rustSig||this.pollingSig)){
         let ok:boolean=false;
-        if(this.pollingSig){ok=this.pollingClient?.sendText(a.text||'')===true;}
-        else if(this.rustSig){ok=await this.sendRust('text',a.text||'');}
-        else if(this.ws){ok=await this.ws.send(a.text||'');}
+        try{
+          if(this.pollingSig){ok=this.pollingClient?.sendText(a.text||'')===true;}
+          else if(this.rustSig){ok=await this.sendRust('text',a.text||'');}
+          else if(this.ws){ok=await this.ws.send(a.text||'');}
+        }finally{
+          if(!ok&&run===this.epoch&&(a.text==='40'||a.text?.startsWith('451-11['))){
+            diag.addSignalTerminal(run,a.text==='40'?'send_40_failed':'send_control_failed',this.signalSnapshot);
+          }
+        }
         if(!ok){throw new Error('send_failed');}
         if((a.text||'').startsWith('42')){hilog.info(0x0303,'UUS5','peer_summary=soac_send_submitted');}
       }
       else if(a.kind==='binary'&&(this.ws!==undefined||this.rustSig||this.pollingSig)){
         let sent:boolean=false;
-        if(this.pollingSig){sent=this.pollingClient?.sendBinary(a.base64||'')===true;}
-        else if(this.rustSig){sent=await this.sendRust('binary',a.base64||'');}
-        else if(this.ws){const bytes=new util.Base64Helper().decodeSync(a.base64||'');sent=await this.ws.send(bytes.buffer);}
+        try{
+          if(this.pollingSig){sent=this.pollingClient?.sendBinary(a.base64||'')===true;}
+          else if(this.rustSig){sent=await this.sendRust('binary',a.base64||'');}
+          else if(this.ws){const bytes=new util.Base64Helper().decodeSync(a.base64||'');sent=await this.ws.send(bytes.buffer);}
+        }finally{
+          if(!sent&&run===this.epoch){diag.addSignalTerminal(run,'send_control_failed',this.signalSnapshot);}
+        }
         if(a.cursorCaptureWire!==undefined){
           hilog.info(0x0303,'UUCursor','stage=initial run=%{public}d flag=%{public}d sent=%{public}d',run,a.cursorCaptureWire,sent?1:0);
         }
@@ -1721,6 +1738,7 @@ class SessionClient {
       hilog.info(0x0303,'UUS5','ws_closed code=%{public}d',result.code);
       if(current()){
         diag.addSocket(run,'closed',this.wsPhase(),result.code,0);
+        diag.addSignalTerminal(run,'ws_close',this.signalSnapshot,result.code);
         this.cancel(result.code===1000?'remote_socket_closed':'remote_socket_lost');
       }
     });
@@ -1735,6 +1753,7 @@ class SessionClient {
         diag.addProbe('live','err',err.code,st,err.message||'');
       }
       if(pre&&st===400&&!this.wsFirstPacket){toRust();return;}
+      diag.addSignalTerminal(run,'ws_error',this.signalSnapshot);
       if(pre&&!this.wsFirstPacket&&this.canFailoverCandidate()){
         fellBack=true;
         try{ws.off('open');ws.off('message');ws.off('error');ws.off('close');}catch(_){}
@@ -1930,6 +1949,7 @@ class SessionClient {
   }
   private pollingFailure(run:number,closed:boolean,detail:string,httpStatus:number=0,candIdx:number=this.signalingCandidateIndex):void{
     if(run!==this.epoch||!this.pollingSig||this.closing){return;}
+    diag.addSignalTerminal(run,closed?'polling_closed':'polling_failure',this.signalSnapshot);
     diag.addSocket(run,closed?'polling_closed':'polling_failure',this.wsPhase(),closed?1000:0,httpStatus,detail,'','',candIdx);
     this.stopPolling();
     const reason:string=closed?'remote_socket_closed':'websocket_transport_error';
@@ -1947,9 +1967,12 @@ class SessionClient {
     this.pollingSig=false;
     if(current){try{current.stop();}catch(_){}}
   }
-  private rustFailure(run:number,closed:boolean,detail:string,code:number=0,httpCode:number=0,alert:string='',dir:string=''):void{
+  private rustFailure(run:number,closed:boolean,detail:string,code:number=0,httpCode:number=0,alert:string='',dir:string='',closeCode:number=0):void{
     if(run!==this.epoch||!this.rustSig||this.closing){return;}
-    diag.addSocket(run,closed?'fallback_closed':'fallback_failure',this.wsPhase(),closed?1000:code,httpCode,detail,alert,dir,this.signalingCandidateIndex);
+    const term=dir==='send_40'?'send_40_failed':dir==='send_control'?'send_control_failed':
+      (detail==='tls_eof'||detail==='eof')?'ws_eof':closed?'ws_close':'ws_error';
+    diag.addSignalTerminal(run,term,this.signalSnapshot,closeCode);
+    diag.addSocket(run,closed?'fallback_closed':'fallback_failure',this.wsPhase(),code,httpCode,detail,alert,dir,this.signalingCandidateIndex);
     if(this.canFallbackToPolling()){
       this.startPollingSignaling(run);
       return;
@@ -1991,11 +2014,11 @@ class SessionClient {
           this.enqueue({op:'signal_binary',base64:f.base64||''},run);
         }
         else if(f.type==='close'||f.type==='error'){
-          this.rustFailure(run,f.type==='close',r.detail||'',r.code,r.http,r.alert||'',r.dir||'');return;
+          this.rustFailure(run,f.type==='close',r.detail||'',r.code,r.http,r.alert||'',r.dir||'',r.closeCode??0);return;
         }
       }
       if(r.status==='error'||r.status==='closed'||(r.status==='none'&&this.rustOpened)){
-        this.rustFailure(run,r.status==='closed',r.detail||'',r.code,r.http,r.alert||'',r.dir||'');return;
+        this.rustFailure(run,r.status==='closed',r.detail||'',r.code,r.http,r.alert||'',r.dir||'',r.closeCode??0);return;
       }
     }catch(_){
       if(handle===this.rustHandle){this.rustFailure(run,false,'io');}
@@ -2186,6 +2209,7 @@ class SessionClient {
       hilog.warn(0x0303,'UUS5','clipboard_revoke_retry_at_release');
     }
     this.pollingClient?.beginClose();
+    this.signalSnapshot=undefined;
     this.epoch++;this.selectionSequence++;this.inputGeneration++;
     this.discardTabletMove();this.pendingPointer=undefined;
     const target=this.selected==='assistance'?(this.assistanceTarget||'assistance'):this.selected;
