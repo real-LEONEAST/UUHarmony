@@ -62,7 +62,7 @@ body:
         - 不确定
 
   - type: textarea
-    id: devices
+    id: device_note
     attributes:
       label: 控制端与被控端补充（可选）
       description: 如有帮助，可补系统版本号或 UU 远程版本。
