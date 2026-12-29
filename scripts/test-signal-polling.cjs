@@ -320,7 +320,7 @@ test('SessionClient 3-layer fallback connects via HTTPS polling and never leaks 
     },
   });
 
-  assert.equal(BUILD_TAG, 'v1.2.11-macos-beta.11');
+  assert.equal(BUILD_TAG, 'v1.2.11-macos-beta.12-diag');
   Object.assign(session, { busy: true });
   const run = session.epoch;
   await session.apply({
@@ -384,7 +384,7 @@ test('SessionClient 3-layer fallback connects via HTTPS polling and never leaks 
 
   // Diagnostics contain controlled events only, zero secrets/sid/URLs.
   const report = diag.render('1.2.11(1002011)', 'HarmonyOS / 2in1');
-  assert.match(report, /buildTag=v1\.2\.11-macos-beta\.11/);
+  assert.match(report, /buildTag=v1\.2\.11-macos-beta\.12-diag/);
   assert.match(report, /event=polling_requested .* candIdx=0/);
   assert.match(report, /event=polling_open .* candIdx=0/);
   assert.equal(report.includes('super-secret-token-xyz'), false);

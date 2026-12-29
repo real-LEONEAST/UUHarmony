@@ -691,7 +691,7 @@ class SessionClient {
     if(!state.inventorySummary){return;}
     diag.addInventory(epoch,state.inventorySummary,reason,blocked,state.firstInventoryAnomaly);
     const first=state.firstInventoryAnomaly;
-    if(this.warnedInventoryEpoch!==epoch&&(first?.summary||reason||blocked||state.inventorySummary.malformed)){
+    if(this.warnedInventoryEpoch!==epoch&&(first?.summary||reason||state.inventorySummary.malformed)){
       this.warnedInventoryEpoch=epoch;
       const detail=first?.summary?diag.inventoryDetail(first.summary,first.reason,first.blocked):
         diag.inventoryDetail(state.inventorySummary,reason,blocked);

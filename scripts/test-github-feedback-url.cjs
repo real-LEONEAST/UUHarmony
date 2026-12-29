@@ -92,13 +92,13 @@ function parseBugReportYaml(yaml) {
   return fields;
 }
 
-function makeDiag() {
+function makeDiag(clipboard = []) {
   return vm.runInNewContext(diagCode, {
     Date,
     bundleManager: { BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 }, async getBundleInfoForSelf() { return { versionName: '1.2.10', versionCode: 1002010 }; } },
     deviceInfo: { deviceType: '2in1', sdkApiVersion: 26, firstApiVersion: 20 },
     connection: { getDefaultNetSync() { return {}; }, getNetCapabilitiesSync() { return { bearerTypes: [1] }; } },
-    pasteboard: { MIMETYPE_TEXT_PLAIN: 'text/plain', createData: () => ({}), getSystemPasteboard: () => ({ async setData() {} }) },
+    pasteboard: { MIMETYPE_TEXT_PLAIN: 'text/plain', createData: (_, text) => text, getSystemPasteboard: () => ({ async setData(text) { clipboard.push(text); } }) },
   });
 }
 
@@ -601,5 +601,67 @@ test('smart linkage prefills exact YAML options for Mac, assist 2001, TLS, Windo
     const q = parseQuery(r.url);
     assert.equal(q.get('controlled_device'), 'HarmonyOS PC（鸿蒙电脑）');
     assert.equal(q.has('network'), false);
+  }
+});
+
+test('settings copy and GitHub feedback keep the failed handshake and inventory under both limits', async () => {
+  const settings = readPage('AppSettings.ets');
+  const methods = settings.slice(settings.indexOf('  private async copyDiagnostics('), settings.indexOf('  onBackPress()')) +
+    settings.slice(settings.indexOf('  private async submitGithubFeedback('), settings.indexOf('  private async openQingqiStore('));
+  for (const [term, ack, close] of [['ack_rejected', 900005, 0], ['ws_close', undefined, 1008]]) {
+    const clipboard = [];
+    const { diag, BUILD_TAG } = makeDiag(clipboard);
+    const headers = { 'x-param-plat': '1', 'x-param-vn': '4.49.0.6162', 'x-param-vc': '6162', secret: 'opaque' };
+    diag.addJoin('normal', headers, 200, 0, '', 3);
+    diag.addSignalMeta(3, 3, 12000, 0);
+    diag.addSocket(3, 'fallback_upgrade', 'pre_upgrade', 0, 101);
+    diag.addSocket(3, 'first_packet', 'post_upgrade_waiting_engineio', 0, 0);
+    diag.addSocket(3, 'engineio_confirmed', 'after_engineio', 0, 0);
+    for (let i = 0; i < 100; i++) diag.addSession(3, 'heartbeat', '', i);
+    diag.addSignalTerminal(3, term, { state: 'failed', socketConnected: true, controlAck: false,
+      ackCode: ack, textFrames: 3, offers: 0, candidateIndex: 0, raw: 'opaque' }, close);
+    diag.addSession(3, 'cancel', 'signal_closed');
+    diag.addJoin('normal', headers, 200, 0, '', 5);
+    diag.addSignalMeta(5, 1, 8000, 0);
+    const info = { screenCount: 32, screenTypes: Array(32).fill(255), name: 'opaque', id: 'opaque', malformed: false };
+    diag.addInventory(5, info, '', true);
+    assert.ok(!diag.render('', '').includes('first_inventory_anomaly'));
+    const first = { summary: info, reason: 'screen_track_ambiguous', blocked: true };
+    diag.addInventory(5, info, '', false, first);
+    for (let i = 0; i < 150; i++) diag.addInventory(5, info, '', i % 2 === 0);
+    assert.equal(diag.count(), 80);
+    let url = '';
+    const harness = vm.runInNewContext(stripTypeScriptTypes('new class {\n' + methods + '\n}()'), {
+      diag, BUILD_TAG, deviceInfo: { deviceType: '2in1', sdkApiVersion: 26 },
+      buildGithubFeedbackUrl: feedback.buildGithubFeedbackUrl,
+      openExternal: async (_, target) => { url = target; return true; },
+    });
+    Object.assign(harness, { saving: false, copying: false, copyRevision: 0, version: '1.2.10', versionCode: 1002010,
+      getUIContext: () => ({ getHostContext: () => ({}), getPromptAction: () => ({ showToast() {} }) }) });
+    await harness.copyDiagnostics();
+    await harness.submitGithubFeedback();
+    assert.equal(clipboard.length, 2);
+    assert.ok(clipboard[0].length <= 16384 && clipboard[0].includes('\n...\n'));
+    assert.ok(Buffer.byteLength(url, 'utf8') <= 6000);
+    const prefilled = parseQuery(url).get('diagnostics');
+    assert.ok(prefilled.includes(feedback.CLIPBOARD_FALLBACK_NOTE));
+    for (const report of [...clipboard, prefilled]) {
+      for (const row of [
+        'buildTag=v1.2.11-macos-beta.12-diag',
+        'join attempt=3 kind=normal platform=pc wire=1 version=4.49.0.6162 build=6162 http=200 code=0 reason=none',
+        'epoch=3 signal_meta candidates=3 wsTimeoutMs=12000 candIdx=0',
+        'ws epoch=3 event=fallback_upgrade phase=pre_upgrade sdk=0 http=101', 'ws epoch=3 event=first_packet ',
+        'ws epoch=3 event=engineio_confirmed phase=after_engineio',
+        'epoch=3 signal_terminal termReason=' + term + ' closeCode=' + (close || 'none') + ' ackCode=' + (ack ?? 'none') +
+          ' state=failed socketConnected=true controlAck=false textFrames=3 offers=0 candIdx=0',
+        'first_inventory_anomaly epoch=5 message=7 reason=screen_track_ambiguous blocked=1',
+        'last_inventory epoch=5 message=7 reason=none blocked=0',
+      ]) assert.ok(report.includes(row), 'missing ' + row);
+      assert.ok(!report.includes('opaque'));
+      assert.equal(report.split('signal_terminal').length, 2);
+    }
+    diag.clear();
+    for (let i = 0; i < 90; i++) diag.addSession(7, 'heartbeat', '', i);
+    assert.doesNotMatch(await diag.report(), /signal_terminal|inventory|join attempt|signal_meta|engineio_confirmed/);
   }
 });

@@ -56,7 +56,7 @@ export interface JoinRequestProfile {
 }
 
 // Set explicitly for each prerelease. The bundle version stays independent.
-export const BUILD_TAG: string = 'v1.2.11-macos-beta.11';
+export const BUILD_TAG: string = 'v1.2.11-macos-beta.12-diag';
 const SESSION_EVENTS: string[] = ['cancel', 'first_render', 'mask_on', 'mask_off', 'inventory_rejected',
   'inventory_restored', 'stats_skipped', 'surface_destroy', 'surface_rebind', 'surface_frame', 'onBackground',
   'onForeground', 'surface_ready', 'heartbeat', 'stopRust', 'reconnect'];
@@ -192,6 +192,9 @@ function clock(ms: number): string {
 
 export class ConnectionDiagnostics {
   private events: DiagEvent[] = [];
+  // References into the same 80 events. Retain one handshake per active and last terminated attempt.
+  private handshake: Map<string, DiagEvent> = new Map<string, DiagEvent>();
+  private terminal: DiagEvent[] = [];
   private firstInventoryAnomaly: string = '';
   private lastInventory: string = '';
   private began: number = Date.now();
@@ -233,7 +236,8 @@ export class ConnectionDiagnostics {
     if (!this.firstInventoryAnomaly) {
       if (first?.summary) {
         this.firstInventoryAnomaly = prefix + this.inventoryDetail(first.summary, first.reason, first.blocked);
-      } else if (reason || info.malformed === true || blocked) {
+      } else if (reason || info.malformed === true) {
+        // Input is also blocked while waiting for the first valid frame.
         this.firstInventoryAnomaly = prefix + detail;
       }
     }
@@ -392,10 +396,27 @@ export class ConnectionDiagnostics {
     });
   }
 
+  private protectedEvent(e: DiagEvent): boolean {
+    return this.terminal.includes(e) || this.handshake.get(e.tag === 'join' ? 'join' : e.event) === e;
+  }
+
   private push(event: DiagEvent): void {
+    if (event.tag === 'join') {
+      this.handshake.clear();
+      this.handshake.set('join', event);
+    } else if (event.event === 'signal_meta' || (event.tag === 'ws' &&
+      ['upgrade', 'fallback_upgrade', 'first_packet', 'engineio_confirmed', 'polling_open'].includes(event.event))) {
+      this.handshake.set(event.event, event);
+    } else if (event.event === 'signal_terminal') {
+      this.terminal = [event];
+      this.handshake.forEach((item: DiagEvent): void => {
+        if (item.epoch === event.epoch) { this.terminal.push(item); }
+      });
+    }
     this.events.push(event);
     if (this.events.length > MAX_EVENTS) {
-      this.events.splice(0, this.events.length - MAX_EVENTS);
+      const drop = this.events.findIndex((item: DiagEvent): boolean => !this.protectedEvent(item));
+      this.events.splice(drop, 1);
     }
   }
 
@@ -424,6 +445,8 @@ export class ConnectionDiagnostics {
 
   clear(): void {
     this.events = [];
+    this.handshake.clear();
+    this.terminal = [];
     this.firstInventoryAnomaly = '';
     this.lastInventory = '';
     this.lastStates.clear();
@@ -452,6 +475,7 @@ export class ConnectionDiagnostics {
     if (this.events.length === 0) {
       lines.push('(no events; reproduce the failure first)');
     }
+    const eventStart = lines.length;
     for (let i = 0; i < this.events.length; i++) {
       const e: DiagEvent = this.events[i];
       const at: string = ((e.at - this.began) / 1000).toFixed(2) + 's';
@@ -477,12 +501,25 @@ export class ConnectionDiagnostics {
           ' phase=' + e.phase + ' sdk=' + e.sdkCode + ' http=' + e.httpStatus + detailSuffix + dirSuffix + alertSuffix + candSuffix);
       }
     }
-    let text: string = lines.join('\n');
-    if (text.length > MAX_REPORT_CHARS) {
-      const head = lines.slice(0, headerLines).join('\n') + '\n...\n';
-      text = head + text.slice(head.length - MAX_REPORT_CHARS);
+    const text = lines.join('\n');
+    if (text.length <= MAX_REPORT_CHARS) { return text; }
+    // Drop whole, oldest nonessential lines first. Never slice a terminal or inventory row.
+    const kept = lines.slice(0, headerLines);
+    kept.push('---', '...');
+    let size = kept.join('\n').length;
+    for (let i = 0; i < this.events.length; i++) {
+      if (this.protectedEvent(this.events[i])) { size += 1 + lines[eventStart + i].length; }
     }
-    return text;
+    const tail: string[] = [];
+    for (let i = this.events.length - 1; i >= 0; i--) {
+      const line = lines[eventStart + i];
+      if (this.protectedEvent(this.events[i])) { tail.push(line); }
+      else if (size + line.length + 1 <= MAX_REPORT_CHARS) {
+        size += line.length + 1;
+        tail.push(line);
+      }
+    }
+    return kept.concat(tail.reverse()).join('\n');
   }
 
   private async appVersion(): Promise<string> {

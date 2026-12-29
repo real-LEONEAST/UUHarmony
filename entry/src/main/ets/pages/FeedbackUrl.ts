@@ -197,6 +197,34 @@ function extractHeaderLines(lines: string[]): string[] {
   return lines.slice(0, Math.min(8, lines.length));
 }
 
+// The last failed handshake can be far from the tail after a retry or a long display trace.
+// Pick at most one row per stage, only from that attempt, after the secondary redaction pass.
+function handshakeLines(lines: string[]): number[] {
+  const indices: number[] = [];
+  let end = lines.length - 1;
+  let attempt = '';
+  for (let i = end; i >= 0; i--) {
+    const terminal = /\] epoch=(\d+) signal_terminal /.exec(lines[i]);
+    if (terminal) {
+      attempt = terminal[1];
+      indices.push(i);
+      end = i - 1;
+      break;
+    }
+  }
+  const seen: string[] = [];
+  for (let i = end; i >= 0; i--) {
+    const match = /\] (?:join attempt|(?:ws )?epoch)=(\d+) (kind=|signal_meta |event=(?:upgrade|fallback_upgrade|polling_open|first_packet|engineio_confirmed) )/.exec(lines[i]);
+    if (!match) { continue; }
+    if (!attempt) { attempt = match[1]; }
+    if (match[1] !== attempt || seen.includes(match[2])) { continue; }
+    indices.unshift(i);
+    seen.push(match[2]);
+    if (match[2] === 'kind=') { break; }
+  }
+  return indices;
+}
+
 function clampSuffixSafe(value: string, start: number): string {
   let idx: number = Math.max(0, Math.min(value.length, start));
   if (idx > 0 && idx < value.length) {
@@ -484,6 +512,13 @@ export function buildGithubFeedbackUrl(input: FeedbackUrlInput): FeedbackUrlResu
     headLines = headLines.slice(0, headLines.length - 1);
   }
   tailPool = lines.slice(headLines.length);
+  const priority = handshakeLines(tailPool);
+  // Shrink the optional context only for unusually small custom URL limits.
+  while (priority.length > 0) {
+    const evidence = priority.map((index: number): string => tailPool[index]);
+    if (utf8ByteLength(buildCandidate(headLines, evidence)) <= maxUrlBytes) { break; }
+    priority.shift();
+  }
 
   // Binary search the maximum number of trailing lines that fit within maxUrlBytes.
   let lo: number = 0;
@@ -491,7 +526,8 @@ export function buildGithubFeedbackUrl(input: FeedbackUrlInput): FeedbackUrlResu
   let bestUrl: string = '';
   while (lo <= hi) {
     const mid: number = Math.floor((lo + hi) / 2);
-    const tail: string[] = mid > 0 ? tailPool.slice(tailPool.length - mid) : [];
+    const tail = tailPool.filter((line: string, index: number): boolean =>
+      index >= tailPool.length - mid || priority.includes(index));
     const candidate: string = buildCandidate(headLines, tail);
     if (utf8ByteLength(candidate) <= maxUrlBytes) {
       bestUrl = candidate;
@@ -502,7 +538,7 @@ export function buildGithubFeedbackUrl(input: FeedbackUrlInput): FeedbackUrlResu
   }
 
   // If no full trailing line fits (e.g., a single huge line), keep a bounded suffix.
-  if (hi <= 0 && tailPool.length > 0) {
+  if (hi <= 0 && tailPool.length > 0 && priority.length === 0) {
     const lastLine: string = tailPool[tailPool.length - 1];
     const headText: string = headLines.length > 0 ? headLines.join('\n') + '\n' : '';
     const prefix: string = CLIPBOARD_FALLBACK_NOTE + '\n\n' + headText + OMITTED_MIDDLE_LINE + '\n';
