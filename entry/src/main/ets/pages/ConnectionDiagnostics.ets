@@ -332,16 +332,20 @@ export class ConnectionDiagnostics {
     this.record(epoch, event, event.startsWith('inventory_') ? detail + ' message=7' : detail, group);
   }
 
+  isInventoryAnomaly(info: MacInventorySummary, reason: string): boolean {
+    // A healthy mapping is also input-blocked while waiting for its first frame.
+    return (!!reason && reason !== 'none') || info.malformed === true;
+  }
+
   addInventory(epoch: number, info: MacInventorySummary, reason: string, blocked: boolean,
     first?: MacInventoryAnomaly | null): void {
     const prefix = 'epoch=' + safeCode(epoch);
     const detail = this.inventoryDetail(info, reason, blocked);
     if (!this.firstInventoryAnomaly) {
-      if (first?.summary) {
+      if (first?.summary && this.isInventoryAnomaly(first.summary, first.reason)) {
         this.firstInventoryAnomaly = prefix + this.inventoryDetail(first.summary, first.reason, first.blocked) +
           this.inventoryRowsDetail(first.summary);
-      } else if (reason || info.malformed === true) {
-        // Input is also blocked while waiting for the first valid frame.
+      } else if (this.isInventoryAnomaly(info, reason)) {
         this.firstInventoryAnomaly = prefix + detail + this.inventoryRowsDetail(info);
       }
     }

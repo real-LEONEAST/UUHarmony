@@ -402,7 +402,7 @@ const lifecycle = stripTypeScriptTypes(`
   class Page {
     ${methods(desktop, '  private monitorSelectionAvailable()', '  private localViewportSize(')}
     ${methods(desktop, '  private displayModeAvailable()', '  private async applyDisplayMode(')}
-    ${methods(desktop, '  private superScreenBlockedReason(', '  private confirmSuperScreen(')}
+    ${methods(desktop, '  private superScreenBlockedReason(', '  private ownedFilesAvailable(')}
     ${methods(desktop, '  private async switchScreen(', '  @State private retrying:')}
   }
   class Client {
@@ -482,6 +482,46 @@ test('Mac can quit an active super screen while the physical primary is hidden',
   await page.applySuperScreen(false);
   assert.deepEqual(events, [{ op: 'peer_advanced', action: 'super_screen', confirmed: true, enter: false }]);
   assert.equal(page.superScreenAvailable(false), false);
+});
+
+test('Mac secondary switch followed by a super-only inventory permits only a confirmed exit without a frame', async () => {
+  const { page, session, events, sample } = superSession();
+  Object.assign(session, { macTarget: true, ownedMacToolsAllowed: true, selected: 'owner', windowFocused: true });
+  const primary = { ...ordinary, id: 7, primary: true }, secondary = { ...ordinary, id: 8 };
+  page.centerView.display.screens = [primary, secondary];
+  await page.switchScreen(8);
+  Object.assign(page.centerView.display, { selectedScreen: 8, currentReported: 8, displayPending: false,
+    changeKind: 'switch', remoteSwitchConfirmed: true, videoFrameObserved: true });
+  await page.applySuperScreen(true);
+  page.controlEnabled = page.hasFrame = session.firstFrame = false;
+  await sample({ screens: [{ ...superRow, id: 9 }], superScreenActive: true, currentReported: 9,
+    requestedScreen: 8, changeKind: 'switch', superScreenExitOnly: true, switchCommandSupported: true });
+  assert.deepEqual(events.map(e => e.action), ['switch_screen', 'super_screen']);
+  assert.equal(page.superScreenBlockedReason(false), '');
+  assert.equal(page.superScreenAvailable(true), false);
+  assert.equal(page.displayModeAvailable(), false);
+  assert.equal(page.centerView.display.inputBlocked, true);
+  for (const [target, key, value] of [[session,'watch',true], [session,'multiMode',true],
+    [session,'ownedMacToolsAllowed',false], [session,'controlOpen',false], [session,'hasEstablishedVideo',false],
+    [session,'appForeground',false], [page,'viewOnly',true], [page,'exitPending',true],
+    [page.centerView.display,'displayPending',true], [page.centerView.display,'superScreenExitOnly',false]]) {
+    const original = target[key];
+    target[key] = value;
+    assert.equal(page.superScreenAvailable(false), false, key);
+    target[key] = original;
+  }
+  let confirm;
+  page.showDialog = dialog => { confirm = dialog.buttons[0].action; };
+  page.confirmSuperScreen(false);
+  session.generation++;
+  confirm();
+  assert.equal(events.length, 2);
+  page.confirmSuperScreen(false);
+  confirm();
+  await new Promise(setImmediate);
+  assert.deepEqual(events.slice(2), [{ op: 'peer_advanced', action: 'super_screen', confirmed: true, enter: false }]);
+  assert.equal(page.controlEnabled, false);
+  assert.equal(page.centerView.display.inputBlocked, true);
 });
 
 test('a delayed enter ACK with the previous screen removed sends one confirmed switch even without a current frame', async () => {

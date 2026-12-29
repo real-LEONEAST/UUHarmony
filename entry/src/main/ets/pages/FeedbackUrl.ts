@@ -508,6 +508,13 @@ export function buildGithubFeedbackUrl(input: FeedbackUrlInput): FeedbackUrlResu
     return compose(parts.join('\n'));
   };
 
+  // Keep complete row details on the clipboard. In the URL, remove the
+  // optional row lists before sacrificing a handshake or a video snapshot.
+  const handshake = handshakeLines(tailPool).map((index: number): string => tailPool[index]);
+  if (utf8ByteLength(buildCandidate(headLines, handshake)) > maxUrlBytes) {
+    headLines = headLines.map((line: string): string =>
+      /^(first_inventory_anomaly|last_inventory) /.test(line) ? line.replace(/ screen_rows=\[[^\]]*\]$/, '') : line);
+  }
   // Reserve room for at least the note and some tail lines if header itself is too long.
   while (headLines.length > 0 && utf8ByteLength(buildCandidate(headLines, [])) > maxUrlBytes) {
     headLines = headLines.slice(0, headLines.length - 1);

@@ -41,7 +41,7 @@ export interface DisplayState extends MacInventoryDiagnostics {
   changeKind?:string|null;displayEpoch:number;displayPending:boolean;inputBlocked:boolean;
   reportError?:DisplayReportError|null;captureConfigResponse?:CaptureConfigResponse|null;
   videoFrameObserved:boolean;resolutionMatched:boolean;streamFrameCompatible?:boolean;streamWithinBudget?:boolean|null;streamFrameReceived?:boolean;displayError?:string|null;screenBlocker:string;privacy:PrivacyState;error?:string;
-  superScreenActive?:boolean;superScreen?:SuperScreenState|null;displayMode?:DisplayModeStatus|null;screenFallback?:ScreenFallback|null;virtualDisplay?:VirtualDisplayState|null;
+  superScreenActive?:boolean;superScreenExitOnly?:boolean;superScreen?:SuperScreenState|null;displayMode?:DisplayModeStatus|null;screenFallback?:ScreenFallback|null;virtualDisplay?:VirtualDisplayState|null;
 }
 export function currentFrameReady(rendered:number,renderedEpoch:number|undefined,videoEpoch:number|undefined,displayEpoch:number,width:number,height:number,blocked:boolean):boolean {
   return rendered>0&&renderedEpoch!==undefined&&renderedEpoch===displayEpoch&&videoEpoch===displayEpoch&&width>0&&height>0&&!blocked;

@@ -679,7 +679,9 @@ test('settings copy and GitHub feedback keep the failed handshake and inventory 
     diag.addSession(3, 'cancel', 'signal_closed');
     diag.addJoin('normal', headers, 200, 0, '', 5);
     diag.addSignalMeta(5, 1, 8000, 0);
-    const info = { screenCount: 32, screenTypes: Array(32).fill(255), name: 'opaque', id: 'opaque', malformed: false };
+    const screenRows = Array.from({ length: 32 }, (_, i) => ({ index: i + 1, screenType: null,
+      primary: null, track: null, current: i === 0, name: 'opaque', id: 'opaque' }));
+    const info = { screenCount: 32, screenTypes: Array(32).fill(255), screenRows, name: 'opaque', id: 'opaque', malformed: false };
     diag.addInventory(5, info, '', true);
     assert.ok(!diag.render('', '').includes('first_inventory_anomaly'));
     const first = { summary: info, reason: 'screen_track_ambiguous', blocked: true };
@@ -699,6 +701,9 @@ test('settings copy and GitHub feedback keep the failed handshake and inventory 
     await harness.submitGithubFeedback();
     assert.equal(clipboard.length, 2);
     assert.ok(clipboard[0].length <= 16384 && clipboard[0].includes('\n...\n'));
+    for (const full of clipboard) {
+      assert.equal(full.match(/32:type=omitted\/primary=omitted\/track=omitted\/current=0\]/g)?.length, 2);
+    }
     assert.ok(Buffer.byteLength(url, 'utf8') <= 6000);
     const prefilled = parseQuery(url).get('diagnostics');
     assert.ok(prefilled.includes(feedback.CLIPBOARD_FALLBACK_NOTE));

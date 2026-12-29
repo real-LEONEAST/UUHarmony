@@ -155,7 +155,29 @@ fn dpi_entry(v:u64)->Option<i64>{let x=v as u32 as i32;(1..=10000).contains(&x).
 fn parse_dpi_scale(d:&[u8])->Option<Value>{let fs=fields(d).ok()?;let mut current=None;let mut recommended=None;let mut dpis:Vec<i64>=vec![];for f in fs{match(f.number,f.value){(1,WireValue::Varint(v))=>current=dpi_entry(v),(2,WireValue::Varint(v))=>recommended=dpi_entry(v),(3,WireValue::Varint(v))=>{if dpis.len()<64{if let Some(x)=dpi_entry(v){dpis.push(x)}}},(3,WireValue::Bytes(b))=>{let mut off=0;while off<b.len()&&dpis.len()<64{match crate::protocol::varint(b,&mut off){Ok(v)=>{if let Some(x)=dpi_entry(v){dpis.push(x)}},Err(_)=>break}}},_=>{}}}Some(json!({"currentDpi":current,"recommendedDpi":recommended,"dpis":dpis}))}
 struct Change{screen_type:Option<u64>,scale_seq:Option<u64>,registration_seq:Option<u64>,registration_ack:Option<bool>,id:u64,kind:&'static str,generation:u64,capture_generation:u64,sent:bool,reported:bool,frame:bool,matched:bool,target:Option<(u64,u64)>,began:Instant,error:Option<&'static str>}
 struct PrivacyTransition { mode:u64, old:u64, screens:Vec<u64>, began:Instant }
-struct MacSuperRequest { seq:u64, generation:u64, enter:bool, began:Instant }
+struct MacSuperRequest {
+ seq:u64, generation:u64, enter:bool, began:Instant,
+ previous_primary:Option<u64>, candidate_primary:Option<u64>,
+}
+#[derive(Default,PartialEq)]
+enum MacFallback {
+ #[default] Available,
+ // A failed RPC cannot establish a new physical target.
+ PreviousPrimary(Option<u64>),
+ Attempted,
+}
+impl Change {
+ fn terminal_switch_error(&self)->Option<&'static str>{
+  if self.kind!="switch"{return None}
+  let error=self.error?;
+  match error{
+   "super_screen_rejected"|"screen_switch_report_or_frame_timeout"|"video_track_registration_rejected"|
+   "screen_removed"|"display_send_incomplete"=>Some(error),
+   "screen_track_not_negotiated" if self.began.elapsed()>=Duration::from_secs(2)=>Some(error),
+   _=>None,
+  }
+ }
+}
 #[derive(Debug,PartialEq)]
 pub struct FallbackSwitch{pub id:u64,pub seq:u64,pub epoch:u64,pub packet:Vec<u8>}
 #[derive(Default)]pub struct AdvancedControls{
@@ -164,8 +186,10 @@ pub struct FallbackSwitch{pub id:u64,pub seq:u64,pub epoch:u64,pub packet:Vec<u8
  first_inventory_anomaly:Option<Value>, inventory_reason:&'static str, inventory_blocked:bool,
  inventory_read_only:bool, rejected_inventories:u64, last_inventory_rejection:Option<&'static str>,
  interrupted_screen:Option<(u64,u64)>,
+ // Both survive rejected lists, which clear the selectable rows and capture.
+ pending_capture:Option<u64>, known_virtual_ids:std::collections::BTreeSet<u64>,
  mac_super_pending:Option<MacSuperRequest>, mac_super_restored_primary:Option<u64>,
- privacy_transition:Option<PrivacyTransition>,screens:Vec<Value>,current:Option<u64>,capture:Option<u64>,inventory_received:bool,generation:u64,capture_generation:u64,rejected:u64,epoch:u64,sequence:u64,change:Option<Change>,report_error:Option<Value>,capture_config_response:Option<Value>,message_fields:std::collections::BTreeMap<u32,u64>,mac_target:bool,mac_multi:bool,mac_assist:bool,mac_removal_origin:Option<u64>,conflicting_track:bool,screen_fallback:Option<Value>,fallback_attempted:bool,pub(crate) virtual_ops:crate::virtual_display::VirtualDisplayOps}
+ privacy_transition:Option<PrivacyTransition>,screens:Vec<Value>,current:Option<u64>,capture:Option<u64>,inventory_received:bool,generation:u64,capture_generation:u64,rejected:u64,epoch:u64,sequence:u64,change:Option<Change>,report_error:Option<Value>,capture_config_response:Option<Value>,message_fields:std::collections::BTreeMap<u32,u64>,mac_target:bool,mac_multi:bool,mac_assist:bool,mac_removal_origin:Option<u64>,conflicting_track:bool,screen_fallback:Option<Value>,fallback:MacFallback,pub(crate) virtual_ops:crate::virtual_display::VirtualDisplayOps}
 fn physical_screen(s:&Value)->bool{s["screenType"].as_u64()==Some(0)}
 fn mac_selectable_screen(s:&Value)->bool{matches!(s["screenType"].as_u64(),Some(0..=2))}
 impl AdvancedControls{
@@ -239,8 +263,21 @@ impl AdvancedControls{
    if let Some(id)=self.active_id(){self.begin(id,"transport",None);self.mark_sent(true);}
   }
  }
+ fn observe_capture(&mut self,id:u64){
+  // A capture can precede its inventory, including a row filtered from the
+  // previous list. A second capture alone cannot confirm the new mapping.
+  if self.mac_target && !self.mac_multi &&
+     (self.pending_capture.is_some() || self.active_id().is_some_and(|active|active!=id)){
+   self.pending_capture=Some(id);
+  }else if !self.screens.iter().any(|s|s["id"]==id){return}
+  self.capture=Some(id);
+  self.capture_generation+=1;
+ }
  fn mac_track_ambiguous(&self)->bool{
-  if !self.mac_target||self.mac_multi||!self.inventory_received{return false}
+  if !self.mac_target||self.mac_multi{return false}
+  if self.pending_capture.is_some(){return true}
+  if !self.inventory_received{return false}
+  if self.inventory_summary.as_ref().is_some_and(|i|i.track_zero>1){return true}
   let Some(active)=self.active_id() else{return false};
   let mut mapped=self.screens.iter().filter(|s|s["videoTrackIndex"]==0);
   self.conflicting_track || mapped.next().is_none_or(|s|s["id"]!=active) || mapped.next().is_some()
@@ -271,18 +308,19 @@ impl AdvancedControls{
    "inventoryReason":self.inventory_reason,"inventoryBlocked":self.inventory_blocked,"inventoryGeneration":self.generation})
  }
  fn reject_inventory(&mut self,err:&'static str){
+     if let Some(request)=self.mac_super_pending.as_mut(){request.candidate_primary=None;}
      self.last_inventory_rejection=Some(err);
      // Repeated loginwindow updates must not invalidate queued keys or tear
      // down a held button. Only unsafe interruptions advance the input fence.
      // An empty follow-up cannot clear a real routing conflict. Conversely a
      // malformed envelope before the first usable single stream is not a latch.
-     self.mapping_uncertain|=(self.mac_assist && err!="screen_geometry_missing") ||
+     self.mapping_uncertain|=err=="screen_type_missing" || (self.mac_assist && err!="screen_geometry_missing") ||
       !self.stable_stream() || self.mac_track_ambiguous() ||
       self.inventory_summary.as_ref().is_some_and(|i|i.screen_count>0 && !i.single_stream());
      // loginwindow can omit all geometry. Only an explicit physical track 0
      // matching current may recover a latched conflict without a full list.
      // This never confirms a switch, changes topology or authorizes old frames.
-     let rebind=self.mapping_uncertain && err=="screen_geometry_missing" &&
+     let rebind=self.mapping_uncertain && self.pending_capture.is_none() && err=="screen_geometry_missing" &&
       self.can_use_single_stream() && !self.virtual_ops.pending() &&
       self.change.as_ref().is_none_or(|c|c.kind=="transport") &&
       self.inventory_summary.as_ref().is_some_and(MacInventory::explicit_physical_zero);
@@ -360,7 +398,7 @@ impl AdvancedControls{
    continue;
   }
   let WireValue::Bytes(p)=f.value else{continue};match f.number{
-  12=>{fields(p)?;self.report_error=Some(json!({"revision":self.message_fields.get(&12),"action":num(p,1),"errorCode":num(p,2).map(|v|v as u32 as i32),"typeValue":num(p,4).map(|v|v as u32 as i32)}));},19=>{fields(p)?;self.capture_config_response=Some(json!({"requestSeq":num(p,1).map(|v|v as i64),"configFlag":num(p,2).map(|v|v as i64),"errorCode":num(p,3).map(|v|v as u32 as i32)}));},8=>{fields(p)?;if num(p,1).unwrap_or(0)==0{let id=num(p,2).unwrap_or(0);if self.screens.iter().any(|s|s["id"]==id){self.capture=Some(id);self.capture_generation+=1;}}},22=>{if let Some(c)=self.change.as_mut(){if c.registration_seq.is_some()&&blob(p,1).and_then(|h|num(h,1))==c.registration_seq{if let Some(r)=blob(p,11){fields(r)?;c.registration_ack=Some(num(r,1).unwrap_or(0)==0);}}}},_=>{}
+  12=>{fields(p)?;self.report_error=Some(json!({"revision":self.message_fields.get(&12),"action":num(p,1),"errorCode":num(p,2).map(|v|v as u32 as i32),"typeValue":num(p,4).map(|v|v as u32 as i32)}));},19=>{fields(p)?;self.capture_config_response=Some(json!({"requestSeq":num(p,1).map(|v|v as i64),"configFlag":num(p,2).map(|v|v as i64),"errorCode":num(p,3).map(|v|v as u32 as i32)}));},8=>{fields(p)?;if num(p,1).unwrap_or(0)==0{let id=num(p,2).unwrap_or(0);self.observe_capture(id);}},22=>{if let Some(c)=self.change.as_mut(){if c.registration_seq.is_some()&&blob(p,1).and_then(|h|num(h,1))==c.registration_seq{if let Some(r)=blob(p,11){fields(r)?;c.registration_ack=Some(num(r,1).unwrap_or(0)==0);}}}},_=>{}
  }}
  if self.mac_target{self.virtual_ops.observe_rpc(d,&self.screens);}
  Ok(())}
@@ -394,6 +432,13 @@ impl AdvancedControls{
      self.capture.is_none_or(|id| id == current) &&
      self.inventory_summary.as_ref().is_some_and(MacInventory::defaults_with_secondary_track);
    let mut screens=vec![];let mut ids=std::collections::BTreeSet::new();for f in fields(p)?{if let(1,WireValue::Bytes(s))=(f.number,f.value){if screens.len()>=MAX_SCREENS{return Err("screen_inventory_limit")};let id=num(s,1).unwrap_or(0);if id>i32::MAX as u64||!ids.insert(id){return Err("screen_id_invalid_or_duplicate")};let name=blob(s,10).map(std::str::from_utf8).transpose().map_err(|_|"screen_name_utf8")?.unwrap_or("");if name.len()>512||name.chars().any(char::is_control){return Err("screen_name_limit")};
+   // Check before geometry and before either default-type path. Rejection
+   // clears self.screens, so the last selectable list is not type history.
+   if self.mac_target && (self.known_virtual_ids.contains(&id) || self.virtual_ops.removing_id()==Some(id) ||
+       (self.waiting_for_mac_super() && self.mac_removal_origin==Some(id))) &&
+      !fields(s)?.iter().any(|f|f.number==5){
+    return Err("screen_type_missing")
+   }
    // init_resolution is the connection snapshot, not the first advertised mode.
    let reported_initial=blob(s,6).and_then(rect);
    let current_rect=blob(s,4);
@@ -424,14 +469,6 @@ impl AdvancedControls{
    let initial=self.screens.iter().find(|s|s["id"]==id).and_then(|s|s.get("initial")).filter(|s|s.is_object()).cloned().or(reported_initial);let geometry=initial.clone().or_else(||current_size.clone()).ok_or("screen_geometry_missing")?;let track=num(s,12).unwrap_or(0)as i64;if !(-1..MAX_SCREENS as i64).contains(&track){return Err("screen_track_invalid")};
     let resolutions=screen_resolutions(s,self.mac_target);let mut screen_type=parse_screen_type(s);
     if defaulted_topology && screen_type.is_none() {
-     // Omission cannot reclassify a known virtual screen or excuse an
-     // incomplete report while that screen is being removed.
-     if previous_active.is_some_and(|(active, kind)| active == id && matches!(kind, 1 | 2)) ||
-      self.screens.iter().any(|row| row["id"] == id && matches!(row["screenType"].as_u64(), Some(1 | 2))) ||
-      self.virtual_ops.removing_id() == Some(id) ||
-      (self.waiting_for_mac_super() && self.mac_removal_origin == Some(id)) {
-      return Err("screen_type_missing");
-     }
      screen_type = Some(0);
     }else if self.mac_target&&id==current&&screen_type.is_none()&&!fields(s)?.iter().any(|f|f.number==5){
      // A partial inventory only establishes basic input on the current stream.
@@ -474,7 +511,10 @@ impl AdvancedControls{
    let replaced=(self.inventory_read_only||self.basic_input_only||basic||retired||rebind_defaulted)&&self.change.as_ref().is_none_or(|c|c.kind!="switch")&&
     previous_active.is_some_and(|(id,kind)|id!=current||
      !screens.iter().any(|s|s["id"]==id&&s["screenType"]==kind));
-    let rebind = replaced || (rebind_defaulted && !self.inventory_received) ||
+    let capture_confirmed = self.pending_capture==Some(current) && current_valid && !conflicting_track &&
+     self.inventory_summary.as_ref().is_some_and(|i|i.current_on_zero && i.track_zero==1);
+    let rebind = (capture_confirmed && self.change.as_ref().is_none_or(|c|c.kind!="switch")) ||
+     replaced || (rebind_defaulted && !self.inventory_received) ||
      (default_with_secondary && (!self.basic_input_only || !self.inventory_received));
     if rebind&&removed_virtual.is_none()&&(conflicting_track||
     screens.iter().filter(|s|s["videoTrackIndex"]==0).count()!=1||
@@ -486,7 +526,17 @@ impl AdvancedControls{
    self.basic_input_only=basic;
    self.conflicting_track=conflicting_track;
    self.interrupted_screen=None;
-   self.mac_super_restored_primary = (defaulted_topology && screens.len() == 1).then_some(current);
+   if capture_confirmed{self.capture=self.pending_capture.take();}
+   if self.mac_target{
+    self.known_virtual_ids.extend(screens.iter()
+     .filter(|s|matches!(s["screenType"].as_u64(),Some(1|2))).filter_map(|s|s["id"].as_u64()));
+   }
+   let inferred=(defaulted_topology && screens.len()==1).then_some(current);
+   if let Some(request)=self.mac_super_pending.as_mut().filter(|r|!r.enter){
+    request.candidate_primary=inferred;
+   }else if inferred!=self.mac_super_restored_primary{
+    self.mac_super_restored_primary=None;
+   }
    self.screens=screens;
    self.current=current_valid.then_some(current);
    self.inventory_received=true;
@@ -510,11 +560,11 @@ impl AdvancedControls{
    // Mapping can change again during a hotplug. Never reuse a frame from
    // before a conflicting report, even when a later report reuses the ID.
    if c.error==Some("screen_removed"){return;}
-   if s["screenType"].as_u64()!=c.screen_type || (self.fallback_attempted && !c.frame && self.screen_fallback.is_some() &&
+   if s["screenType"].as_u64()!=c.screen_type || (self.fallback==MacFallback::Attempted && !c.frame && self.screen_fallback.is_some() &&
        (s["primary"]!=true || self.screens.iter().filter(|row|row["primary"]==true&&physical_screen(row)).count()!=1)){
     c.reported=false;c.frame=false;c.matched=false;c.error=Some("screen_removed");return;
    }
-   let mapped=unique && !self.conflicting_track && s["videoTrackIndex"]==0;
+   let mapped=unique && !self.conflicting_track && self.pending_capture.is_none() && s["videoTrackIndex"]==0;
    if c.reported && (!mapped || (self.capture_generation>c.capture_generation && self.capture!=Some(c.id))) {
     c.reported=false;c.frame=false;c.matched=false;c.error=Some("screen_removed");return;
    }
@@ -581,24 +631,45 @@ impl AdvancedControls{
  pub fn stream_scale_seq(&self)->Option<u64>{self.change.as_ref().and_then(|c|c.scale_seq)}
  pub fn is_stream_scale(&self)->bool{self.change.as_ref().is_some_and(|c|c.kind=="stream_scale")}
  fn arm_switch(&mut self,id:u64)->(u64,Vec<u8>){self.begin(id,"switch",None);self.sequence+=1;let seq=4_000_000+self.sequence;if let Some(c)=self.change.as_mut(){c.registration_seq=Some(seq+100_000);}let mut action=vec![];crate::wire::int(1,8,&mut action);crate::wire::bytes(2,json!({"screen_id":id}).to_string().as_bytes(),&mut action);(seq,crate::wire::envelope(seq,3,&action))}
- pub fn mac_primary(&self)->Option<u64>{
+ fn reported_primary(&self)->Option<u64>{
   if self.basic_input_only{return None}
   let mut primary=self.screens.iter().filter(|s|s["primary"]==true&&physical_screen(s));
   let id=primary.next()?["id"].as_u64()?;
   primary.next().is_none().then_some(id)
  }
+ pub fn mac_primary(&self)->Option<u64>{
+  let id=self.reported_primary()?;
+  if self.mac_super_pending.as_ref().is_some_and(|r|r.candidate_primary==Some(id)&&r.previous_primary!=Some(id)){
+   return None
+  }
+  Some(id)
+ }
+ // A removed switch target leaves no selected screen. Check the wire
+ // mapping directly, since mac_track_ambiguous needs a selection.
+ fn unique_mac_route(&self)->bool{
+  self.inventory_received && !self.conflicting_track && self.pending_capture.is_none() &&
+   self.current.is_some_and(|id|self.capture.is_none_or(|capture|capture==id)) &&
+   self.inventory_summary.as_ref().is_some_and(|i|i.current_on_zero && i.track_zero==1)
+ }
+ fn mac_super_exit_only(&self)->bool{
+  self.mac_target && !self.mac_multi && !self.mac_assist && self.mac_topology_ready().is_ok() &&
+   self.inventory_received && self.screens.iter().filter(|s|s["screenType"]==2).count()==1 &&
+   self.change.as_ref().and_then(Change::terminal_switch_error).is_some()
+ }
  pub fn mac_super_ready(&self, enter:bool, generation:Option<u64>) -> Result<(), &'static str> {
   self.mac_topology_ready()?;
   if enter && self.mac_primary().is_none() { return Err("mac_primary_required"); }
-  if self.input_blocked() || self.super_screen_active() == enter || generation != Some(self.generation) {
+  if self.mac_multi || self.super_screen_active()==enter || generation!=Some(self.generation) ||
+     (self.input_blocked() && (enter || !self.mac_super_exit_only())) {
    return Err("display_change_in_progress");
   }
   Ok(())
  }
  pub fn mac_super_started(&mut self,seq:u64,enter:bool){
   self.mac_removal_origin=self.active_id().filter(|id|self.screens.iter().any(|s|s["id"]==*id&&s["screenType"]==2));
-  self.mac_super_pending=Some(MacSuperRequest{seq,generation:self.generation,enter,began:Instant::now()});
-  self.fallback_attempted=false;
+  self.mac_super_pending=Some(MacSuperRequest{seq,generation:self.generation,enter,began:Instant::now(),
+   previous_primary:self.mac_primary(),candidate_primary:None});
+  self.fallback=MacFallback::Available;
   self.screen_fallback=None;
  }
  // An RPC ACK does not establish a new capture. Require a fresh inventory;
@@ -606,19 +677,28 @@ impl AdvancedControls{
  pub fn resolve_mac_super(&mut self,reply:&mut Value){
   let Some(request)=self.mac_super_pending.as_ref() else{return};
   if reply["seq"]!=request.seq || reply["enter"].as_bool()!=Some(request.enter){return}
-  if reply["state"]=="ok" && self.generation>request.generation && self.inventory_received &&
+  let timed_out=request.began.elapsed()>=Duration::from_secs(15);
+  if !timed_out && reply["state"]=="ok" && self.generation>request.generation && self.inventory_received &&
       self.screens.iter().filter(|s|s["screenType"]==2).count()==usize::from(request.enter) &&
-      (request.enter || self.mac_primary().is_some()){
+      (request.enter || (self.unique_mac_route() && self.reported_primary().is_some())){
+   self.mac_super_restored_primary=if request.enter{None}else{request.candidate_primary};
    self.mac_super_pending=None;
    return
   }
   if reply["state"]!="error"{
-   if request.began.elapsed()<Duration::from_secs(15){reply["state"]=json!("pending");return}
+   if !timed_out{reply["state"]=json!("pending");return}
    reply["state"]=json!("error");reply["error"]=json!("super_screen_ack_timeout");
   }
+  let previous=request.previous_primary;
+  if request.candidate_primary.is_some(){
+   // Retain only a primary verified before this exit. Its registration
+   // still requires a new inventory and a frame from the fallback epoch.
+   self.mac_super_restored_primary=previous.filter(|id|Some(*id)==request.candidate_primary);
+   if self.mac_super_restored_primary.is_none(){self.basic_input_only=true;}
+  }
   self.mac_super_pending=None;
-  if self.fallback_attempted{return}
-  let Some(primary)=self.mac_primary() else{return};
+  self.fallback=MacFallback::PreviousPrimary(previous);
+  let Some(primary)=previous.filter(|id|self.mac_primary()==Some(*id)) else{return};
   if self.active_id()==Some(primary)&&!self.input_blocked(){return}
   let id=self.active_id().unwrap_or(primary);
   self.begin(id,"switch",None);
@@ -651,7 +731,7 @@ impl AdvancedControls{
    if !owned{return Err("mac_desktop_only")}
    if self.mac_primary().is_none(){return Err("mac_primary_required")}
   }
-  self.screen_fallback=None;self.fallback_attempted=false;Ok(self.arm_switch(id))}
+  self.screen_fallback=None;self.fallback=MacFallback::Available;Ok(self.arm_switch(id))}
  pub fn active_switch_seq(&self)->Option<u64>{self.change.as_ref().filter(|c|c.kind=="switch").and_then(|c|c.registration_seq).and_then(|seq|seq.checked_sub(100_000))}
  // Capture the generation immediately before action 8. Reports from the
  // previous source during stop / track registration cannot confirm a switch.
@@ -667,14 +747,15 @@ impl AdvancedControls{
   true
  }
  pub fn fallback_failed_switch(&mut self)->Option<FallbackSwitch>{
-  if self.fallback_attempted||self.waiting_for_mac_super(){return None}
-  let (requested,error)={let c=self.change.as_ref()?;if c.kind!="switch"{return None}let error=c.error?;let terminal=match error{
-   "super_screen_rejected"|"screen_switch_report_or_frame_timeout"|"video_track_registration_rejected"|"screen_removed"|"display_send_incomplete"=>true,
-   "screen_track_not_negotiated"=>c.began.elapsed()>=Duration::from_secs(2),
-   _=>false,
-  };if !terminal{return None}(c.id,error)};
+  if self.fallback==MacFallback::Attempted||self.waiting_for_mac_super()||self.pending_capture.is_some(){return None}
+  let c=self.change.as_ref()?;
+  let requested=c.id;
+  let error=c.terminal_switch_error()?;
   let fallback=self.mac_primary()?;
-  self.fallback_attempted=true;
+  if let MacFallback::PreviousPrimary(previous)=self.fallback{
+   if previous!=Some(fallback)||!self.unique_mac_route(){return None}
+  }
+  self.fallback=MacFallback::Attempted;
   let(seq,packet)=self.arm_switch(fallback);
   let epoch=self.epoch;
   self.screen_fallback=Some(json!({"screenId":fallback,"requestedScreen":requested,"reason":error}));
@@ -704,6 +785,7 @@ impl AdvancedControls{
   if let Some(c)=&mut self.change{if c.sent&&c.reported&&new_frame{c.frame=true;c.matched=size_matches;if c.kind=="switch"||c.kind=="stream_scale"||size_matches{c.error=None;}}let pending=!c.frame||(c.kind!="stream_scale"&&!c.matched);if c.began.elapsed()>=Duration::from_secs(12)&&pending&&c.error.is_none(){c.error=Some(if c.kind=="switch"||c.kind=="stream_scale"{"screen_switch_report_or_frame_timeout"}else{"resolution_not_observed"});}}}
  pub fn snapshot(&self)->Value{let c=self.change.as_ref();json!({"screens":self.screens,"inventoryReceived":self.inventory_received,
  "inventoryReadOnly":self.inventory_read_only&&!self.basic_input_only,"basicInputOnly":self.basic_input_only,"trackAmbiguous":self.mac_track_ambiguous(),
+ "superScreenExitOnly":self.mac_super_exit_only(),
  "firstInventoryAnomaly":self.first_inventory_anomaly,"inventoryReason":self.inventory_reason,"inventoryBlocked":self.inventory_blocked,
  "inventorySummary":self.inventory_summary,"rejectedInventories":self.rejected_inventories,"lastInventoryRejection":self.last_inventory_rejection,
  "inventoryGeneration":self.generation,"currentReported":self.current,"captureReported":self.capture,"selectedScreen":self.active_id(),"switchCommandSupported":self.inventory_received&&!self.basic_input_only,"switchCommandSent":c.is_some_and(|c|c.kind=="switch"&&c.sent),"requestedScreen":c.map(|c|c.id),"changeKind":c.map(|c|c.kind),"displayEpoch":self.epoch,"remoteSwitchConfirmed":c.filter(|c|c.kind=="switch").map(|c|c.reported),"videoFrameObserved":c.is_some_and(|c|c.frame),"resolutionMatched":c.is_some_and(|c|c.matched),"streamFrameCompatible":c.is_some_and(|c|c.kind=="stream_scale"&&c.frame),"displayPending":c.is_some_and(|c|(!c.frame||(c.kind!="stream_scale"&&!c.matched))&&c.error.is_none()),"inputBlocked":self.input_blocked(),"displayError":c.and_then(|c|c.error),"superScreenActive":self.super_screen_active(),"trackRegistrationAck":c.and_then(|c|c.registration_ack),"screenFallback":self.screen_fallback,"virtualDisplay":self.virtual_ops.snapshot(),"screenBlocker":"","touchMappingVerified":false,"privacy":{"supported":false,"requested":null,"reportedMode":null,"actualState":null,"error":null,"blocker":"Windows privacy controls remain unverified and disabled."},"reportError":self.report_error,"captureConfigResponse":self.capture_config_response,"messageFieldCounts":self.message_fields,"rejectedMessages":self.rejected})}
@@ -831,6 +913,183 @@ impl AdvancedControls{
   s
  }
  fn observe_screens(a:&mut AdvancedControls,rows:&[Vec<u8>],current:u64){let mut p=vec![];for row in rows{crate::wire::bytes(1,row,&mut p);}crate::wire::int(2,current,&mut p);a.observe(&crate::wire::envelope(1,7,&p));}
+ fn primary_row(id:u64,track:i64,kind:Option<u64>)->Vec<u8>{
+  let mut row=screen_with(id,track,kind,&[]);
+  if id!=0{crate::wire::int(7,1,&mut row);}
+  row
+ }
+
+ #[test]
+ fn mac_conflicting_capture_revokes_commands_until_fresh_mapping_and_frame(){
+  for restore in [7,8]{
+   let mut mac=AdvancedControls::default();mac.set_mac_target(true);
+   let mut primary=vec![];
+   crate::wire::int(1,7,&mut primary);
+   crate::wire::int(7,1,&mut primary);
+   crate::wire::bytes(4,&rect_bytes(960,540,1920,1080),&mut primary);
+   let rows=[primary,screen_with(8,1,None,&[])];
+   observe_screens(&mut mac,&rows,7);
+   mac.observe_frame(true,true);
+   let old=json!({"displayEpoch":mac.epoch(),"rejectedInventories":mac.rejected_inventories});
+   assert!(!mac.input_blocked()&&mac.input_current(&old));
+   mac.observe(&crate::wire::envelope(2,8,&[16,8]));
+   assert_eq!(mac.snapshot()["captureReported"],8);
+   assert!(mac.input_blocked()&&mac.mac_track_ambiguous()&&!mac.input_current(&old));
+   observe_screens(&mut mac,&rows,7);
+   mac.observe_frame(true,true);
+   assert!(mac.input_blocked());
+   observe_screens(&mut mac,&[],0);
+   observe_screens(&mut mac,&rows,7);
+   mac.observe_frame(true,true);
+   assert!(mac.input_blocked(),"an intervening rejection cannot forget capture 8");
+   if restore==7{
+    mac.observe(&crate::wire::envelope(3,8,&[16,7]));
+    assert!(mac.input_blocked(),"Message 8 alone cannot restore input");
+   }
+   let before=mac.epoch();
+   if restore==7{observe_screens(&mut mac,&rows,7);}
+   else{observe_screens(&mut mac,&[primary_row(7,1,None),screen_with(8,0,None,&[])],8);}
+   assert_eq!(mac.active_id(),Some(restore));
+   assert!(mac.epoch()>before&&mac.input_blocked());
+   mac.observe_frame(false,false);assert!(mac.input_blocked());
+   mac.observe_frame(true,true);assert!(!mac.input_blocked()&&!mac.input_current(&old));
+  }
+ }
+
+ #[test]
+ fn mac_omissions_never_reclassify_a_known_virtual_or_super_id(){
+  for kind in [1,2]{
+   for interrupted in [false,true]{
+    let mut mac=AdvancedControls::default();mac.set_mac_target(true);
+    let good=[primary_row(7,0,Some(0)),screen_with(8,-1,Some(kind),&[])];
+    observe_screens(&mut mac,&good,7);
+    if interrupted{observe_screens(&mut mac,&[],0);}
+    for (current,rows) in [
+     (8,vec![screen_with(8,0,None,&[]),screen_with(7,1,None,&[])]),
+     (8,vec![primary_row(8,0,None),screen_with(7,1,None,&[])]),
+     (8,vec![primary_row(8,0,None)]),
+     (7,vec![primary_row(7,0,None),screen_with(8,-1,None,&[])]),
+    ]{
+     observe_screens(&mut mac,&rows,current);
+     mac.observe_frame(true,true);
+     assert!(mac.input_blocked()&&!mac.basic_input_only);
+     assert_eq!(mac.mac_primary(),None);
+     assert_eq!(mac.snapshot()["switchCommandSupported"],false);
+     assert!(mac.fallback_failed_switch().is_none());
+    }
+    observe_screens(&mut mac,&good,7);
+    assert_eq!(mac.screens[1]["screenType"],kind);
+    assert_eq!(mac.super_screen_active(),kind==2);
+    assert_eq!(mac.mac_primary(),Some(7));
+   }
+  }
+ }
+
+ #[test]
+ fn mac_secondary_switch_then_super_only_allows_exit_without_unlocking(){
+  let mut mac=AdvancedControls::default();mac.set_mac_target(true);
+  observe_screens(&mut mac,&[primary_row(7,0,Some(0)),screen_with(8,-1,Some(0),&[])],7);
+  mac.prepare_owned_switch(&json!({"id":8,"confirmed":true}),true).unwrap();
+  mac.mark_sent(true);
+  observe_screens(&mut mac,&[primary_row(7,-1,Some(0)),screen_with(8,0,Some(0),&[])],8);
+  mac.observe_frame(true,true);
+  assert_eq!(mac.active_id(),Some(8));
+  mac.mac_super_ready(true,Some(mac.generation)).unwrap();
+  mac.mac_super_started(40,true);
+  observe_screens(&mut mac,&[screen_with(9,0,Some(2),&[])],9);
+  assert!(mac.mac_super_ready(false,Some(mac.generation)).is_err());
+  mac.resolve_mac_super(&mut json!({"seq":40,"state":"ok","enter":true}));
+  mac.observe_frame(true,true);
+  assert_eq!(mac.snapshot()["displayError"],"screen_removed");
+  assert_eq!(mac.snapshot()["superScreenExitOnly"],true);
+  assert!(mac.input_blocked()&&mac.fallback_failed_switch().is_none());
+  assert!(mac.mac_super_ready(true,Some(mac.generation)).is_err());
+  assert!(mac.mac_super_ready(false,Some(mac.generation-1)).is_err());
+  mac.set_mac_assist(true);assert!(mac.mac_super_ready(false,Some(mac.generation)).is_err());mac.set_mac_assist(false);
+  mac.set_mac_multi(true);assert!(mac.mac_super_ready(false,Some(mac.generation)).is_err());mac.set_mac_multi(false);
+  assert!(mac.prepare_owned_switch(&json!({"id":9,"confirmed":true}),true).is_err());
+  mac.mac_super_ready(false,Some(mac.generation)).unwrap();
+  assert!(mac.input_blocked());
+  mac.mac_super_started(41,false);
+  assert_eq!(mac.snapshot()["superScreenExitOnly"],false);
+  observe_screens(&mut mac,&[primary_row(7,0,None)],7);
+  mac.resolve_mac_super(&mut json!({"seq":41,"state":"ok","enter":false}));
+  let fb=mac.fallback_failed_switch().unwrap();assert_eq!(fb.id,7);
+  assert!(mac.input_blocked()&&mac.start_switch_send(fb.seq,fb.epoch));mac.mark_sent(true);
+  observe_screens(&mut mac,&[primary_row(7,0,None)],7);
+  assert!(mac.input_blocked());mac.observe_frame(true,true);assert!(!mac.input_blocked());
+ }
+
+ #[test]
+ fn mac_failed_or_timed_out_exit_cannot_promote_a_candidate_primary(){
+  for state in ["error","pending","ok"]{
+   for previous in [None,Some(7),Some(6)]{
+    let mut mac=AdvancedControls::default();mac.set_mac_target(true);
+    let mut rows=vec![screen_with(9,0,Some(2),&[])];
+    if let Some(id)=previous{rows.push(primary_row(id,-1,Some(0)));}
+    observe_screens(&mut mac,&rows,9);
+    mac.mac_super_started(52,false);
+    let candidate=[primary_row(7,0,None)];
+    observe_screens(&mut mac,&candidate,7);
+    assert!(mac.input_blocked()&&mac.fallback_failed_switch().is_none());
+    if state!="error"{mac.mac_super_pending.as_mut().unwrap().began=Instant::now()-Duration::from_secs(16);}
+    let mut reply=json!({"seq":52,"enter":false,"state":state});
+    mac.resolve_mac_super(&mut reply);
+    assert_eq!(reply["state"],"error");
+    if state!="error"{assert_eq!(reply["error"],"super_screen_ack_timeout");}
+    assert!(!mac.waiting_for_mac_super());
+    if previous==Some(7){
+     let fb=mac.fallback_failed_switch().unwrap();assert_eq!(fb.id,7);
+     assert!(mac.start_switch_send(fb.seq,fb.epoch));mac.mark_sent(true);
+     observe_screens(&mut mac,&candidate,7);
+     assert!(mac.input_blocked());mac.observe_frame(true,true);assert!(!mac.input_blocked());
+    }else{
+     assert_eq!(mac.mac_primary(),None);
+     assert!(mac.fallback_failed_switch().is_none());
+     observe_screens(&mut mac,&candidate,7);
+     assert!(mac.mac_primary().is_none()&&mac.fallback_failed_switch().is_none());
+     assert!(mac.input_blocked());
+    }
+   }
+  }
+ }
+
+ #[test]
+ fn mac_super_exit_does_not_spend_fallback_on_duplicate_zero_tracks(){
+  let mut mac=AdvancedControls::default();mac.set_mac_target(true);
+  observe_screens(&mut mac,&[screen_with(9,0,Some(2),&[])],9);
+  mac.mac_super_started(53,false);
+  let primary=primary_row(7,0,Some(0));
+  let ack=json!({"seq":53,"state":"ok","enter":false});
+  observe_screens(&mut mac,&[primary.clone(),screen_with(8,0,Some(0),&[])],7);
+  assert_eq!(mac.inventory_diagnostics()["inventoryReason"],"screen_track_ambiguous");
+  let mut reply=ack.clone();mac.resolve_mac_super(&mut reply);
+  assert_eq!(reply["state"],"pending");
+  assert!(mac.input_blocked()&&mac.waiting_for_mac_super()&&mac.fallback_failed_switch().is_none());
+  observe_screens(&mut mac,&[primary.clone(),screen_with(8,-1,Some(0),&[])],7);
+  let mut reply=ack;mac.resolve_mac_super(&mut reply);
+  assert_eq!(reply["state"],"ok");
+  let fb=mac.fallback_failed_switch().unwrap();assert_eq!(fb.id,7);
+  assert!(mac.start_switch_send(fb.seq,fb.epoch));mac.mark_sent(true);
+  observe_screens(&mut mac,&[primary],7);
+  assert!(mac.input_blocked());mac.observe_frame(true,true);
+  assert!(!mac.input_blocked()&&mac.fallback_failed_switch().is_none());
+ }
+
+ #[test]
+ fn mac_normal_frame_wait_keeps_first_anomaly_for_a_real_track_conflict(){
+  let mut mac=AdvancedControls::default();mac.set_mac_target(true);
+  observe_screens(&mut mac,&[primary_row(7,0,None),screen_with(8,1,None,&[])],7);
+  let initial=mac.inventory_diagnostics();
+  assert_eq!(initial["inventoryReason"],"");assert_eq!(initial["inventoryBlocked"],true);
+  assert!(initial["firstInventoryAnomaly"].is_null());
+  observe_screens(&mut mac,&[primary_row(7,0,Some(0)),screen_with(8,0,Some(0),&[])],7);
+  let first=&mac.inventory_diagnostics()["firstInventoryAnomaly"];
+  assert_eq!(first["reason"],"screen_track_ambiguous");
+  assert_eq!(first["summary"]["trackZero"],2);
+  assert_eq!(first["summary"]["screenRows"][1]["track"],0);
+ }
+
  #[test]fn mac_inventory_keeps_known_screens_and_requires_owned_switch_for_super(){
   let rows=[screen_with(0,0,Some(0),&[(800,1280,1600,2560)]),screen_with(4,-1,Some(1),&[(1920,1080,1920,1080)]),screen_with(7,-1,Some(2),&[(2560,1600,2560,1600)]),screen_with(9,-1,None,&[(1280,720,1280,720)])];
   let mut mac=AdvancedControls::default();mac.set_mac_target(true);observe_screens(&mut mac,&rows,0);
@@ -942,12 +1201,13 @@ impl AdvancedControls{
   crate::wire::bytes(1, &row, &mut restored);
   let report = crate::wire::envelope(2, 7, &restored);
   mac.observe(&report);
-  assert_eq!(mac.mac_primary(), Some(0));
+  assert_eq!(mac.mac_primary(), None);
   assert!(mac.input_blocked());
   assert!(mac.fallback_failed_switch().is_none());
   let mut confirmed = exit_ack;
   mac.resolve_mac_super(&mut confirmed);
   assert_eq!(confirmed["state"], "ok");
+  assert_eq!(mac.mac_primary(), Some(0));
   assert!(!mac.waiting_for_mac_super());
   let fallback = mac.fallback_failed_switch().unwrap();
   assert_eq!(fallback.id, 0);

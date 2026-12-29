@@ -667,6 +667,102 @@ test('exit sources survive real cancellation and each page action is wired separ
   }
 });
 
+test('Mac capture conflicts revoke queued input until the matching inventory epoch is rendered', async () => {
+  const metrics = liveMetrics();
+  let display = { ...goodList(), selectedScreen: 7, currentReported: 7, changeKind: 'transport' };
+  const { session, calls } = setup(c => c.op === 'peer_metrics' ? sampleNetwork(display) : undefined,
+    { videoStatus: videoState, videoMetrics: () => JSON.stringify(metrics), center: { sample() {} } });
+  Object.assign(session, { peer: true, answered: true, cursorTargetOs: 'mac', peerGeneration: 8 });
+  session.displayState(display);
+  session.readVideo();
+  assert.ok(session.sendInput(mouse));
+  display = { ...display, captureReported: 8, trackAmbiguous: true, inputBlocked: true,
+    rejectedInventories: 1, lastInventoryRejection: 'screen_track_ambiguous' };
+  session.displayState(display);
+  await session.chain;
+  assert.equal(calls.filter(c => c.op === 'peer_input').length, 0);
+  session.readVideo();
+  assert.equal(session.sendInput(mouse), false);
+  display = { ...display, trackAmbiguous: false, selectedScreen: 8, currentReported: 8, displayEpoch: 3 };
+  metrics.videoEpoch = 3;
+  await session.sampleMetrics(session.epoch);
+  session.readVideo();
+  assert.equal(session.sendInput(mouse), false);
+  metrics.renderedEpoch = 3;
+  display.inputBlocked = false;
+  await session.sampleMetrics(session.epoch);
+  session.readVideo();
+  assert.ok(session.sendInput(mouse));
+  await session.chain;
+  const sent = calls.filter(c => c.op === 'peer_input');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].displayEpoch, 3);
+  assert.equal(sent[0].rejectedInventories, 1);
+});
+
+test('Mac rejected types and failed or ambiguous super exits keep input locked without a client fallback', async () => {
+  for (const state of [
+    { ...badList('screen_type_missing'), inventorySummary: { screenCount: 2, missingType: 2 } },
+    ...['error', 'pending'].map(status => ({ ...goodList(), selectedScreen: null, changeKind: 'switch',
+      inputBlocked: true, displayError: 'screen_removed', superScreen: { state: status, seq: 52, enter: false },
+      basicInputOnly: status === 'error', trackAmbiguous: status === 'pending',
+      screens: [{ id: 7, screenType: 0, primary: true, videoTrackIndex: 0 },
+        ...(status === 'pending' ? [{ id: 8, screenType: 0, videoTrackIndex: 0 }] : [])] }))
+  ]) {
+    const { session, calls } = setup(undefined, { videoStatus: videoState, videoMetrics: () => JSON.stringify(liveMetrics()) });
+    Object.assign(session, { peer: true, answered: true, cursorTargetOs: 'mac', peerGeneration: 8,
+      latestDisplay: state, controlEcho: true, macTools: true });
+    session.displayState(state);
+    session.readVideo();
+    assert.equal(session.sendInput(mouse), false);
+    if (state.superScreen) {
+      assert.equal(session.advancedAllowed({ op: 'peer_advanced', event: { action: 'switch_screen', id: 7 } }), false);
+    }
+    await session.chain;
+    assert.ok(!calls.some(c => c.op === 'peer_advanced' || c.op === 'peer_input'));
+  }
+});
+
+test('Mac exit-only request without a frame remains room-bound and never enables input', async () => {
+  const display = { ...goodList(), inputBlocked: true, superScreenActive: true, superScreenExitOnly: true,
+    displayError: 'screen_removed', changeKind: 'switch', screens: [{ id: 9, screenType: 2 }] };
+  const { session, calls } = setup(() => ({ ...display, superScreen: { state: 'pending', enter: false } }));
+  Object.assign(session, { peer: true, peerGeneration: 73, cursorTargetOs: 'mac', macTools: true, controlEcho: true,
+    windowActive: true, firstFrame: false, displayBlocked: true, latestDisplay: display, releaseInputs() {} });
+  const exit = { op: 'peer_advanced', event: { action: 'super_screen', enter: false, confirmed: true } };
+  const stale = session.advancedCommand(exit);
+  session.peerGeneration++;
+  assert.equal(JSON.parse(await stale).error, 'session_changed');
+  assert.equal(calls.length, 0);
+  assert.equal(session.sendInput(mouse), false);
+  await session.advancedCommand(exit);
+  assert.deepEqual(calls, [{ ...exit, roomGeneration: 74 }]);
+  assert.equal(session.displayBlocked, true);
+  assert.equal(session.firstFrame, false);
+  assert.equal(session.sendInput(mouse), false);
+});
+
+test('Mac first-frame wait leaves the first real Message 7 anomaly and its sanitized rows intact', () => {
+  const warnings = [];
+  const { diag, session } = setup(undefined, { hilog: { info() {}, warn(...args) { warnings.push(args); }, error() {} } });
+  const row = { index: 1, screenType: null, primary: 1, track: null, current: true, name: 'opaque' };
+  const ready = { screenCount: 2, screenTypes: [0, 0], screenRows: [row], trackZero: 1 };
+  for (const first of [null, { summary: ready, reason: '', blocked: true }, { summary: ready, reason: 'none', blocked: true }]) {
+    session.recordInventory(7, { inventorySummary: ready, firstInventoryAnomaly: first }, '', true);
+    assert.doesNotMatch(diagnosticText(diag), /first_inventory_anomaly/);
+    assert.equal(warnings.length, 0);
+  }
+  const bad = { ...ready, trackZero: 2, screenRows: [row, { ...row, index: 2, track: 0, current: false }] };
+  session.recordInventory(7, { inventorySummary: ready,
+    firstInventoryAnomaly: { summary: bad, reason: 'screen_track_ambiguous', blocked: true } }, 'screen_geometry_missing', true);
+  assert.equal(warnings.length, 1);
+  assert.match(JSON.stringify(warnings), /first_inventory_anomaly.*reason=screen_track_ambiguous/);
+  const report = diagnosticText(diag);
+  assert.match(report, /first_inventory_anomaly epoch=7 message=7 reason=screen_track_ambiguous blocked=1 .*track_zero=2 .*2:type=omitted\/primary=1\/track=0\/current=0\]/);
+  assert.match(report, /last_inventory epoch=7 message=7 reason=screen_geometry_missing/);
+  assert.doesNotMatch(report, /opaque/);
+});
+
 test('Mac inventory diagnostics bound screen data, deduplicate samples and cap changing reports', () => {
   const { diag } = setup();
   const row = { index: 1, screenType: null, primary: 1, track: -1, current: true };

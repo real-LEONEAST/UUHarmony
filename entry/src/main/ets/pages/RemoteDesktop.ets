@@ -1665,7 +1665,11 @@ struct RemoteDesktop {
       if(!session.ownedMacToolsAllowed||this.viewOnly||session.watch){return '请在自有 Mac 的操作会话中切换超级屏。';}
       if(enter&&display?.screens.filter((s:ScreenRow)=>s.screenType===0&&s.primary).length!==1){return 'Mac 未报告唯一物理主屏，无法安全切换超级屏。';}
     }
-    if(!this.controlEnabled){return '当前为观看模式，无法切换超级屏。';}
+    // A terminal switch can revoke firstFrame. Only the native-approved exit
+    // may run without a usable frame. The input and display-mode gates stay shut.
+    const exitOnly=session.macTarget&&!enter&&display?.superScreenExitOnly===true&&superScreenActive(display)&&
+      session.controlOpen&&session.hasEstablishedVideo&&session.appForeground&&this.visible&&!this.directLockFlow;
+    if(!this.controlEnabled&&!exitOnly){return '正在等待可操作的远程画面，暂时无法切换超级屏。';}
     if(this.exitPending||this.exitConfirming){return '正在退出会话，暂不可用。';}
     if(session.multiMode){return '独立窗口模式暂不支持超级屏。';}
     if(this.screenBusy){return '正在切换显示器，请稍候再操作超级屏。';}
@@ -1721,6 +1725,7 @@ struct RemoteDesktop {
     }
     if(targets.length!==1){return;}
     this.superScreenFollow=undefined;
+    if(session.macTarget&&display.screens.filter((s:ScreenRow)=>s.screenType===0&&s.primary).length!==1){return;}
     const id=targets[0].id;
     if(!session.macTarget&&display.selectedScreen===id&&!display.inputBlocked){return;}
     console.info('[super_screen] auto_switch seq='+follow.seq+' screen='+id);

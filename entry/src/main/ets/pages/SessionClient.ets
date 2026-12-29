@@ -691,8 +691,9 @@ class SessionClient {
   private recordInventory(epoch:number,state:MacInventoryDiagnostics,reason:string,blocked:boolean):void{
     if(!state.inventorySummary){return;}
     diag.addInventory(epoch,state.inventorySummary,reason,blocked,state.firstInventoryAnomaly);
-    const first=state.firstInventoryAnomaly;
-    if(this.warnedInventoryEpoch!==epoch&&(first?.summary||reason||state.inventorySummary.malformed)){
+    const native=state.firstInventoryAnomaly;
+    const first=native?.summary&&diag.isInventoryAnomaly(native.summary,native.reason)?native:undefined;
+    if(this.warnedInventoryEpoch!==epoch&&(first||diag.isInventoryAnomaly(state.inventorySummary,reason))){
       this.warnedInventoryEpoch=epoch;
       const detail=first?.summary?diag.inventoryDetail(first.summary,first.reason,first.blocked):
         diag.inventoryDetail(state.inventorySummary,reason,blocked);
