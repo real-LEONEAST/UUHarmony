@@ -18,14 +18,46 @@ pub struct Packet { pub seq: u16, pub timestamp: u32, pub marker: bool, pub payl
 pub struct Output { pub units: Vec<Vec<u8>>, pub pli: bool, pub timestamps: Vec<u32> }
 
 const MAX_RTP_PAYLOAD: usize = 65_536;
-const MAX_REORDER_PACKETS: usize = 128;
-// Keep the old retained payload budget. The incoming packet can add at most
-// MAX_RTP_PAYLOAD bytes before the buffer is drained or a gap is skipped.
-const MAX_REORDER_BYTES: usize = 32 * MAX_RTP_PAYLOAD;
-// Keep the original limit for bursts spanning many frame timestamps so they
-// cannot crowd out the capture adapter's 64-frame orientation history.
-const MAX_REORDER_FRAME_RUNS: usize = 32;
-const REORDER_WAIT: Duration = Duration::from_millis(40);
+// One default NACK interval (100 ms), RTT and a burst from a large IDR.
+const MAX_REORDER_PACKETS: usize = 1024;
+const MAX_REORDER_BYTES: usize = 8 * 1024 * 1024;
+// Leave headroom in the 64-frame orientation history even at 144 Hz.
+const MAX_REORDER_FRAME_RUNS: usize = 48;
+const REORDER_WAIT: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+pub struct FrameCounts {
+    pub accepted: u64,
+    pub rejected: u64,
+    pub keyframes: u64,
+}
+impl FrameCounts {
+    pub fn note(&mut self, key: bool, accepted: bool) {
+        self.accepted += u64::from(accepted);
+        self.rejected += u64::from(!accepted);
+        self.keyframes += u64::from(key);
+    }
+    pub fn total(&self) -> u64 { self.accepted + self.rejected }
+}
+
+#[derive(Default)]
+pub struct ReorderStats {
+    pub repaired: u64, pub skipped: u64, pub late: u64, pub max_wait_ms: u64,
+    pub jitter_ms: f64,
+    last: Option<(Instant, u32)>,
+    // Only consulted for previously unseen old packets. Do not count duplicates as late repairs.
+    gaps: VecDeque<(Instant, u16, u16)>,
+}
+impl ReorderStats {
+    // RFC 3550 transit variation on the 90 kHz video clock, before reordering.
+    pub fn arrival(&mut self, at: Instant, ts: u32) {
+        if let Some((previous, stamp)) = self.last.replace((at, ts)) {
+            let delta = at.saturating_duration_since(previous).as_secs_f64() * 1000.0
+                - f64::from(ts.wrapping_sub(stamp) as i32) / 90.0;
+            self.jitter_ms += (delta.abs() - self.jitter_ms) / 16.0;
+        }
+    }
+}
 
 struct PendingPacket {
     packet: Packet,
@@ -34,11 +66,12 @@ struct PendingPacket {
 
 pub struct Receiver {
     codec: Codec,
+    pub stats: ReorderStats,
     next: Option<u16>, pending: Vec<PendingPacket>, pending_bytes: usize, timestamp: Option<u32>,
     au: Vec<u8>, fragment: Option<u16>, damaged: bool, last_packet:Instant,
 }
 impl Default for Receiver {
-    fn default() -> Self { Self { codec: Codec::H264, next: None, pending: Vec::new(), pending_bytes: 0, timestamp: None, au: Vec::new(), fragment: None, damaged: false, last_packet:Instant::now() } }
+    fn default() -> Self { Self { codec: Codec::H264, stats: ReorderStats::default(), next: None, pending: Vec::new(), pending_bytes: 0, timestamp: None, au: Vec::new(), fragment: None, damaged: false, last_packet:Instant::now() } }
 }
 impl Receiver {
     pub fn new(codec:Codec)->Self {Self{codec,..Self::default()}}
@@ -54,7 +87,16 @@ impl Receiver {
             return out;
         }
         let next = *self.next.get_or_insert(p.seq);
-        if p.seq.wrapping_sub(next) >= 32768 || self.pending.iter().any(|q| q.packet.seq == p.seq) {
+        if p.seq.wrapping_sub(next) >= 32768 {
+            if self.stats.gaps.iter().any(|&(at, first, count)| {
+                now.saturating_duration_since(at) < Duration::from_secs(2) && p.seq.wrapping_sub(first) < count
+            }) { self.stats.late += 1; }
+            return out;
+        }
+        if p.seq == next && !self.pending.is_empty() {
+            self.stats.repaired += 1;
+            self.record_wait(now);
+        } else if self.pending.iter().any(|q| q.packet.seq == p.seq) {
             return out;
         }
         self.last_packet = now;
@@ -62,7 +104,7 @@ impl Receiver {
         self.pending.push(PendingPacket { packet: p, arrival: now });
         self.drain(&mut out);
         while self.reorder_buffer_full() {
-            self.skip_gap(&mut out);
+            self.skip_gap(now, &mut out);
         }
         out
     }
@@ -80,7 +122,7 @@ impl Receiver {
         // Pending packets stay in arrival order. Skipping one gap never renews
         // the wait for packets still buffered behind another gap.
         while self.reorder_deadline().is_some_and(|deadline| now >= deadline) {
-            self.skip_gap(out);
+            self.skip_gap(now, out);
         }
     }
     pub fn expire(&mut self) -> Output {
@@ -89,14 +131,24 @@ impl Receiver {
     fn expire_at(&mut self,now:Instant)->Output {
         let mut out=Output::default();
         self.expire_reorder_at(now, &mut out);
-        if !self.au.is_empty() && now.duration_since(self.last_packet)>=Duration::from_millis(200) {
+        if self.pending.is_empty() && !self.au.is_empty() && now.duration_since(self.last_packet)>=REORDER_WAIT {
             self.au.clear();self.fragment=None;self.damaged=true;out.pli=true;
         }
         out
     }
-    fn skip_gap(&mut self, out: &mut Output) {
+    pub fn pending_ms(&self, now: Instant) -> u64 {
+        self.pending.first().map_or(0, |p| now.saturating_duration_since(p.arrival).as_millis() as u64)
+    }
+    fn record_wait(&mut self, now: Instant) {
+        self.stats.max_wait_ms = self.stats.max_wait_ms.max(self.pending_ms(now));
+    }
+    fn skip_gap(&mut self, now: Instant, out: &mut Output) {
+        self.record_wait(now);
+        self.stats.skipped += 1;
         let next = self.next.unwrap();
         self.next = self.pending.iter().map(|p| p.packet.seq).min_by_key(|seq| seq.wrapping_sub(next));
+        if self.stats.gaps.len() == 64 { self.stats.gaps.pop_front(); }
+        self.stats.gaps.push_back((now, next, self.next.unwrap().wrapping_sub(next)));
         self.au.clear(); self.fragment = None; self.damaged = true; out.pli = true;
         self.drain(out);
     }
@@ -199,6 +251,41 @@ impl<T> Latest<T> {
 mod tests {
     use super::*;
     fn p(seq:u16, ts:u32, marker:bool, payload:&[u8])->Packet { Packet{seq,timestamp:ts,marker,payload:payload.into(),padding_only:false} }
+    #[test] fn constant_space_counts_survive_long_sessions() {
+        let mut counts = FrameCounts::default();
+        for i in 0..120_000 { counts.note(i % 60 == 0, i % 10 != 0); }
+        assert_eq!(std::mem::size_of_val(&counts), 3 * std::mem::size_of::<u64>());
+        assert_eq!((counts.total(), counts.accepted, counts.rejected, counts.keyframes), (120_000, 108_000, 12_000, 2_000));
+    }
+    #[test] fn video_jitter_handles_timestamp_wrap() {
+        let now = Instant::now();
+        let mut stats = ReorderStats::default();
+        stats.arrival(now, u32::MAX - 899);
+        stats.arrival(now + Duration::from_millis(10), 0);
+        assert_eq!(stats.jitter_ms, 0.0);
+        stats.arrival(now + Duration::from_millis(36), 900);
+        assert_eq!(stats.jitter_ms, 1.0);
+    }
+    #[test] fn retransmission_after_120ms_recovers_idr_and_immediately_drains_burst() {
+        let now = Instant::now();
+        let mut r = Receiver::default();
+        r.push_at(p(65533, 1, false, &[24,0,2,0x67,1,0,2,0x68,2]), now);
+        r.push_at(p(65534, 1, false, &[0x7c,0x85,1]), now);
+        for seq in 0..192 {
+            let o = r.push_at(p(seq, 1, seq == 191, &[0x7c,if seq == 191 {0x45} else {5},3]), now);
+            assert!(!o.pli && o.units.is_empty());
+        }
+        let repair = now + Duration::from_millis(120);
+        assert!(!r.expire_at(repair).pli);
+        let o = r.push_at(p(65535, 1, false, &[0x7c,5,2]), repair);
+        let mut expected = vec![0,0,0,1,0x67,1,0,0,0,1,0x68,2,0,0,0,1,0x65,1,2];
+        expected.extend([3; 192]);
+        assert!(!o.pli);
+        assert_eq!(o.units, vec![expected]);
+        assert_eq!((r.stats.repaired, r.stats.skipped, r.stats.max_wait_ms), (1, 0, 120));
+        assert_eq!(r.reorder_deadline(), None);
+        assert_eq!(r.push_at(p(192, 2, true, &[0x61]), repair).units.len(), 1);
+    }
     #[test] fn single_stap_and_boundary() {
         let mut r=Receiver::default();
         assert!(r.push(p(1,1,false,&[0x67,1])).units.is_empty());
@@ -212,15 +299,15 @@ mod tests {
         let o=r.push(p(0,1,false,&[0x7c,5,2])); assert_eq!(o.units[0],vec![0,0,0,1,0x65,1,2,3]);
         assert!(r.push(p(0,1,false,&[0x61])).units.is_empty());
         r.push(p(2,2,false,&[0x7c,0x85,1]));r.push(p(4,2,true,&[0x7c,0x45,3]));
-        let o=r.expire_at(Instant::now()+Duration::from_millis(50));assert!(o.pli);assert!(o.units.is_empty());
+        let o=r.expire_at(Instant::now()+REORDER_WAIT);assert!(o.pli);assert!(o.units.is_empty());
         assert_eq!(r.push(p(5,3,true,&[0x65])).units.len(),1);
     }
     #[test] fn missing_tail_and_reorder_window_are_bounded() {
         let mut r = Receiver::default();
         let now = Instant::now();
         r.push_at(p(0, 1, false, &[0x7c, 0x85, 1]), now);
-        assert!(!r.expire_at(now + Duration::from_millis(199)).pli);
-        let later = now + Duration::from_millis(200);
+        assert!(!r.expire_at(now + REORDER_WAIT - Duration::from_millis(1)).pli);
+        let later = now + REORDER_WAIT;
         assert!(r.expire_at(later).pli);
 
         let last = 1 + MAX_REORDER_PACKETS as u16;
@@ -273,6 +360,8 @@ mod tests {
                 r.expire_at(deadline)
             };
             assert!(output.pli);
+            assert_eq!(r.stats.skipped, 2);
+            assert_eq!(r.stats.late, u64::from(late_packet));
             assert_eq!(output.units, vec![vec![0, 0, 0, 1, 0x65, 4]]);
             assert_eq!(output.timestamps, vec![2]);
             assert_eq!(r.reorder_deadline(), None);
@@ -351,10 +440,10 @@ mod tests {
         for (i,p) in payloads.iter().enumerate().take(4){r.push(packet(i as u16,1,false,p.to_vec()));}
         let tail=packet(5,1,true,payloads[5].to_vec());
         assert!(r.push(tail.clone()).units.is_empty());assert!(r.push(tail).units.is_empty());
-        let o=r.expire_at(Instant::now()+Duration::from_millis(50));assert!(o.pli);assert!(o.units.is_empty());
+        let o=r.expire_at(Instant::now()+REORDER_WAIT);assert!(o.pli);assert!(o.units.is_empty());
         assert_eq!(r.push(packet(6,2,true,vec![38,1,9])).units.len(),1);
         r.push(packet(7,3,false,vec![98,1,0x93,7]));
-        assert!(r.expire_at(Instant::now()+Duration::from_millis(201)).pli);
+        assert!(r.expire_at(Instant::now()+REORDER_WAIT).pli);
         let mut r=Receiver::new(Codec::H265);r.push(packet(0,0,false,vec![98,1,0x93,7]));
         let o=r.push(packet(1,0,true,vec![98,2,0x53,8]));assert!(o.pli);assert!(o.units.is_empty());
     }

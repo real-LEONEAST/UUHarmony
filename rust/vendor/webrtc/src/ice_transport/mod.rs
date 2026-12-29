@@ -99,7 +99,7 @@ impl RTCIceTransport {
     /// A remote peer-reflexive address can acquire a signaled type during trickle ICE.
     pub async fn get_selected_candidate_route(
         &self,
-    ) -> Option<(RTCIceCandidatePair, Option<ice::url::ProtoType>)> {
+    ) -> Option<(RTCIceCandidatePair, Option<ice::url::ProtoType>, Option<std::time::Duration>)> {
         use ice::candidate::CandidateType;
         use crate::ice_transport::ice_candidate_type::RTCIceCandidateType;
 
@@ -118,7 +118,7 @@ impl RTCIceTransport {
                 remote.typ = typ.into();
             }
         }
-        Some((RTCIceCandidatePair::new(local, remote), pair.local.relay_transport()))
+        Some((RTCIceCandidatePair::new(local, remote), pair.local.relay_transport(), pair.current_round_trip_time()))
     }
 
     /// Start incoming connectivity checks based on its configured role.

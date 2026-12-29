@@ -94,12 +94,12 @@ fn mac_video_pli_due(
     active && watchdog.poll(Instant::now(), rendered, need_idr, std::mem::take(loss), unlocked)
 }
 
-async fn send_video_pli(weak: &std::sync::Weak<RTCPeerConnection>, ssrc: u32) {
+async fn send_video_pli(weak: std::sync::Weak<RTCPeerConnection>, ssrc: u32) -> bool {
     if let Some(pc) = weak.upgrade() {
-        let _ = pc.write_rtcp(&[Box::new(webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication {
+        pc.write_rtcp(&[Box::new(webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication {
             sender_ssrc: 0, media_ssrc: ssrc,
-        })]).await;
-    }
+        })]).await.is_ok_and(|bytes| bytes > 0)
+    } else { false }
 }
 
 extern "C" {fn s5_audio_push(seq:u16,timestamp:u32,data:*const u8,size:usize);fn s5_audio_stop();}
@@ -401,11 +401,12 @@ async fn open(c:RTCConfiguration,room_generation:u64,mac_target:bool,mac_watch:b
  }if multi_video{*state.multi.lock().unwrap()=crate::multistream::Streams::new(video_sections);}if data_only{state.center.lock().unwrap().revoke_unlock();}let readers:Arc<Mutex<Vec<JoinHandle<()>>>>=Arc::default();let video_readers=Arc::new(Mutex::new((0..video_sections).map(|_|Vec::<(u64,JoinHandle<()>)>::new()).collect::<Vec<_>>()));
  let (packets,mut media)=mpsc::channel::<(u64,Instant,webrtc::rtp::packet::Packet,u8)>(512);let (multi_packets,mut multi_media)=mpsc::channel::<(crate::multistream::Route,Instant,webrtc::rtp::packet::Packet,u8)>(512);let (stop,mut done)=watch::channel(false);
  let st=state.clone();let weak=Arc::downgrade(&pc);
- let processor=tokio::spawn(async move {if multi_video{let mut caps:Vec<Option<(crate::multistream::Route,crate::capture::Capture)>>=(0..video_sections).map(|_|None).collect();let mut ssrc=vec![0u32;video_sections];let mut pli=vec![Instant::now()-Duration::from_secs(1);video_sections];let mut pli_attempts=vec![0u8;video_sections];let mut route_started=vec![Instant::now();video_sections];let mut watchdogs=vec![crate::keyframe::Watchdog::default();video_sections];let log=crate::capture::Report;let mut tick=tokio::time::interval(Duration::from_millis(40));
+ let processor=tokio::spawn(async move {if multi_video{let mut caps:Vec<Option<(crate::multistream::Route,crate::capture::Capture)>>=(0..video_sections).map(|_|None).collect();let mut ssrc=vec![0u32;video_sections];let mut pli=vec![Instant::now()-Duration::from_secs(1);video_sections];let mut pli_attempts=vec![0u8;video_sections];let mut route_started=vec![Instant::now();video_sections];let mut watchdogs:Vec<_>=(0..video_sections).map(|_| crate::keyframe::Watchdog::default()).collect();
+ let mut sampled=vec![Instant::now()-Duration::from_secs(1);video_sections];let mut tick=tokio::time::interval(Duration::from_millis(40));
  loop {
   let reorder_deadline = caps.iter().flatten().filter_map(|(_, cap)| cap.reorder_deadline()).min();
   tokio::select! {
-   p=multi_media.recv()=>{let Some((route,queued,p,cvo_id))=p else{break};let guard=st.multi.lock().unwrap();if !guard.route_current(route){continue}let i=route.track;if caps[i].as_ref().map(|v|v.0)!=Some(route){unsafe{s5_video_slot_begin_epoch(route.slot,route.generation,route.epoch)};caps[i]=Some((route,crate::capture::Capture::for_slot(route.epoch,route.slot,route.generation,codec)));route_started[i]=Instant::now();watchdogs[i].reset_route();}unsafe{s5_video_slot_rtp_queue_sample(route.slot,route.generation,queued.elapsed().as_millis() as u64)};ssrc[i]=p.header.ssrc;st.packets.fetch_add(1,Ordering::Relaxed);caps[i].as_mut().unwrap().1.push(p,cvo_id,&log);drop(guard);},
+   p=multi_media.recv()=>{let Some((route,queued,p,cvo_id))=p else{break};let guard=st.multi.lock().unwrap();if !guard.route_current(route){continue}let i=route.track;if caps[i].as_ref().map(|v|v.0)!=Some(route){unsafe{s5_video_slot_begin_epoch(route.slot,route.generation,route.epoch)};caps[i]=Some((route,crate::capture::Capture::for_slot(route.epoch,route.slot,route.generation,codec)));route_started[i]=Instant::now();pli_attempts[i]=0;watchdogs[i].reset_route();}unsafe{s5_video_slot_rtp_queue_sample(route.slot,route.generation,queued.elapsed().as_millis() as u64)};ssrc[i]=p.header.ssrc;st.packets.fetch_add(1,Ordering::Relaxed);caps[i].as_mut().unwrap().1.push(p,cvo_id,queued);drop(guard);},
    _=crate::capture::wait_for_reorder_deadline(reorder_deadline)=>{
     let now = Instant::now();
     let multi = st.multi.lock().unwrap();
@@ -414,7 +415,7 @@ async fn open(c:RTCConfiguration,room_generation:u64,mac_target:bool,mac_watch:b
      if !multi.route_current(*route) {
       *active = None;
      } else if cap.reorder_deadline().is_some_and(|deadline| deadline <= now) {
-      cap.expire(&log);
+      cap.expire();
      }
     }
    },
@@ -422,7 +423,7 @@ async fn open(c:RTCConfiguration,room_generation:u64,mac_target:bool,mac_watch:b
     let unlocked = mac_target && st.center.try_lock().is_ok_and(|mut c| c.take_video_unlock());
     for i in 0..video_sections {
      let (route,last_ssrc)={let m=st.multi.lock().unwrap();(m.route(i),m.stats[i].ssrc)};
-     let Some(route)=route else { caps[i]=None; continue };
+     let Some(route)=route else { caps[i]=None; watchdogs[i].reset_route(); continue };
      if caps[i].as_ref().map(|v|v.0)!=Some(route) {
       unsafe{s5_video_slot_begin_epoch(route.slot,route.generation,route.epoch)};
       caps[i]=Some((route,crate::capture::Capture::for_slot(route.epoch,route.slot,route.generation,codec)));
@@ -433,7 +434,7 @@ async fn open(c:RTCConfiguration,room_generation:u64,mac_target:bool,mac_watch:b
      }
      if !st.multi.lock().unwrap().route_current(route){caps[i]=None;continue}
      let cap=&mut caps[i].as_mut().unwrap().1;
-     cap.expire(&log);
+     cap.expire();
      let (width,height)={let m=st.multi.lock().unwrap();m.preferences(route.screen).map(|(_,_,w,h)|(w,h)).unwrap_or((0,0))};
      let observed=if width==0||height==0 {
       unsafe{s5_video_slot_observed(route.slot,route.generation,route.epoch,0,0)}
@@ -441,13 +442,19 @@ async fn open(c:RTCConfiguration,room_generation:u64,mac_target:bool,mac_watch:b
       let(mut w,mut h)=(0,0);
       (unsafe{s5_video_slot_observed_size(route.slot,route.generation,route.epoch,&mut w,&mut h)})&&portrait_aspect_matches(w,h,width,height)
      };
-     let stats=cap.stats();
-     let accepted=stats["accepted"].as_u64().unwrap_or(0);
+     if !mac_target {
+      match watchdogs[i].finish() {
+       Some(true)=>pli_attempts[i]=pli_attempts[i].saturating_add(1),
+       Some(false)=>cap.request_pli=true,
+       None=>(),
+      }
+     }
+     let stats=(sampled[i].elapsed()>=Duration::from_millis(200)).then(|| cap.stats(&watchdogs[i]));
      {
       let mut m=st.multi.lock().unwrap();
       if !m.route_current(route){continue}
       m.mark_observed(route,observed);
-      m.stats[i].capture=stats;
+      if let Some(stats)=stats {m.stats[i].capture=stats;sampled[i]=Instant::now();}
      }
      if ssrc[i]==0 {continue}
      let due=if mac_target {
@@ -455,16 +462,12 @@ async fn open(c:RTCConfiguration,room_generation:u64,mac_target:bool,mac_watch:b
        mac_video_pli_due(&mut watchdogs[i],Some(route),route.epoch,&mut cap.request_pli,unlocked)
      }else{
       (cap.request_pli&&pli[i].elapsed()>=Duration::from_millis(250))||
-       crate::multistream::startup_pli_due(route_started[i].elapsed(),pli[i].elapsed(),accepted,pli_attempts[i])
+       crate::multistream::startup_pli_due(route_started[i].elapsed(),pli[i].elapsed(),cap.frames.accepted,pli_attempts[i])
      };
-     if due {
-      if mac_target {
-       if !st.multi.lock().unwrap().route_current(route){continue}
-       if !crate::keyframe::send_while_open(&mut done,send_video_pli(&weak,ssrc[i])).await{return}
-      }else{send_video_pli(&weak,ssrc[i]).await;}
+     if due && st.multi.lock().unwrap().route_current(route) &&
+        watchdogs[i].send(done.clone(),send_video_pli(weak.clone(),ssrc[i])) {
       cap.request_pli=false;
       pli[i]=Instant::now();
-      pli_attempts[i]=pli_attempts[i].saturating_add(1);
      }
     }
    },
@@ -473,8 +476,10 @@ async fn open(c:RTCConfiguration,room_generation:u64,mac_target:bool,mac_watch:b
   return;
  }
  if data_only{let _=done.changed().await;return;}
- let mut cap=crate::capture::Capture::new(codec);let log=crate::capture::Report;let mut tick=tokio::time::interval(Duration::from_millis(40));let mut ssrc=0;let mut last_pli=Instant::now()-Duration::from_millis(250);let mut pli_attempts=0u8;let mut epoch=0;let mut recovering=false;
+ let mut cap=crate::capture::Capture::new(codec);let mut tick=tokio::time::interval(Duration::from_millis(40));let mut ssrc=0;let mut last_pli=Instant::now()-Duration::from_millis(250);let mut pli_attempts=0u8;let mut epoch=0;let mut recovering=false;
   let mut watchdog=crate::keyframe::Watchdog::default();
+  let mut sampled=Instant::now()-Duration::from_secs(1);
+  let mut sent_startup=false;
   let mut first_packet_at: Option<Instant> = None;
   let mut startup_rendered = false;
   loop {let current_epoch=st.advanced.lock().unwrap().epoch();if epoch!=current_epoch{epoch=current_epoch;cap=crate::capture::Capture::for_epoch(epoch,codec);pli_attempts=0;last_pli=Instant::now()-Duration::from_millis(250);recovering=true;watchdog.reset_route();}
@@ -483,10 +488,15 @@ async fn open(c:RTCConfiguration,room_generation:u64,mac_target:bool,mac_watch:b
    tokio::select!{p=media.recv()=>{let Some((packet_epoch,queued,p,cvo_id))=p else{break};unsafe{s5_video_rtp_queue_sample(queued.elapsed().as_millis().min(u64::MAX as u128) as u64)};let (current,allowed)={let a=st.advanced.lock().unwrap();(a.epoch(),a.accepts_media())};if !allowed||packet_epoch!=current{continue;}
     if epoch!=current||(ssrc!=0&&ssrc!=p.header.ssrc){epoch=current;cap=crate::capture::Capture::for_epoch(epoch,codec);unsafe{s26_discontinuity()};recovering=true;watchdog.reset_route();}
     first_packet_at.get_or_insert_with(Instant::now);
-    ssrc=p.header.ssrc;st.packets.fetch_add(1,Ordering::Relaxed);st.traffic.lock().unwrap().packet(p.header.ssrc,p.header.sequence_number,p.payload.len());cap.push(p,cvo_id,&log);},
-    _=crate::capture::wait_for_reorder_deadline(reorder_deadline)=>cap.expire(&log),
-    _=tick.tick()=>{cap.expire(&log);video_tick=true;},_=done.changed()=>{break}}
-   let stats=cap.stats();*st.legacy_capture.lock().unwrap()=cap.counters();st.aus.store(stats["accepted"].as_u64().unwrap_or(0)+stats["queue_rejected"].as_u64().unwrap_or(0),Ordering::Relaxed);
+    ssrc=p.header.ssrc;st.packets.fetch_add(1,Ordering::Relaxed);st.traffic.lock().unwrap().packet(p.header.ssrc,p.header.sequence_number,p.payload.len());cap.push(p,cvo_id,queued);},
+    _=crate::capture::wait_for_reorder_deadline(reorder_deadline)=>cap.expire(),
+    _=tick.tick()=>{cap.expire();video_tick=true;},_=done.changed()=>{break}}
+   st.aus.store(cap.frames.total(),Ordering::Relaxed);
+   if video_tick && sampled.elapsed()>=Duration::from_millis(200) {
+    let sample=cap.counters(&watchdog);
+    *st.legacy_capture.lock().unwrap()=sample;
+    sampled=Instant::now();
+   }
    if mac_target {
     // Sample even with no incoming RTP. Never switch/restart capture or drop
     // the held picture just because a Mac reports a lock-state transition.
@@ -495,13 +505,20 @@ async fn open(c:RTCConfiguration,room_generation:u64,mac_target:bool,mac_watch:b
      if allowed {
       let unlocked=st.center.try_lock().is_ok_and(|mut c| c.take_video_unlock());
       if mac_video_pli_due(&mut watchdog,None,epoch,&mut cap.request_pli,unlocked) {
-       if !crate::keyframe::send_while_open(&mut done,send_video_pli(&weak,ssrc)).await{return}
+       watchdog.send(done.clone(),send_video_pli(weak.clone(),ssrc));
       }
      }
     }
     continue;
    }
-   if stats["accepted"].as_u64().unwrap_or(0)>0{recovering=false;}
+   if cap.frames.accepted>0{recovering=false;}
+   if video_tick {
+    match watchdog.finish() {
+     Some(true) if sent_startup=>pli_attempts=pli_attempts.saturating_add(1),
+     Some(false)=>cap.request_pli=true,
+     _=>(),
+    }
+   }
    // Receiving an access unit does not guarantee the decoder has rendered a frame.
    let startup_pli = !startup_rendered && first_packet_at.is_some_and(|started| {
        crate::multistream::startup_pli_due(started.elapsed(), last_pli.elapsed(), 0, pli_attempts)
@@ -509,7 +526,10 @@ async fn open(c:RTCConfiguration,room_generation:u64,mac_target:bool,mac_watch:b
        startup_rendered = unsafe { s5_video_observed(epoch, 0, 0) };
        !startup_rendered
    };
-   if ssrc!=0&&(startup_pli||((cap.request_pli||recovering)&&last_pli.elapsed()>=Duration::from_millis(250))){send_video_pli(&weak,ssrc).await;cap.request_pli=false;last_pli=Instant::now();if startup_pli{pli_attempts=pli_attempts.saturating_add(1);}}
+   if ssrc!=0&&(startup_pli||((cap.request_pli||recovering)&&last_pli.elapsed()>=Duration::from_millis(250))) &&
+      watchdog.send(done.clone(),send_video_pli(weak.clone(),ssrc)) {
+    cap.request_pli=false;last_pli=Instant::now();sent_startup=startup_pli;
+   }
   }
  });
  let st=state.clone();let rs=readers.clone();let video_tasks=video_readers.clone();
@@ -1428,6 +1448,8 @@ fn call_inner(v:Value, port_mapping:Option<BoundMapping>)->Value{
         .await.ok().flatten()
    });
    out["connectionInfo"] = json!(info);
+   #[cfg(feature="rtp-diagnostics")]
+   {out["nackWrites"]=json!(p.pc.dtls_transport().nack_writes());}
    let connected=p.ice_timing.connected.load(Ordering::Relaxed);
    if connected>0 && connected!=u64::MAX {
     out["iceCheckingAt"]=json!(p.ice_timing.checking.load(Ordering::Relaxed));

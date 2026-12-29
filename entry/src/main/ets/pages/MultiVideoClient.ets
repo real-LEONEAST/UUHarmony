@@ -1,4 +1,5 @@
 import { client } from './AuthClient';
+import { DecoderSample, LegacyCaptureCounters } from './ControlCenter';
 import { RtpDiagnostics, logRtpDiagnostics } from './RtpDiagnostics';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { invoke as invokeNative, reserveVideoSlot, startVideoSlot, videoSlotMetrics, videoSlotStatus, stopVideoSlot, hardStopVideoSlot } from 'libs3c.so';
@@ -20,6 +21,7 @@ export interface MultiStreamView {
     error: string | null;
 }
 interface MultiCaptureStats {
+    performance?: LegacyCaptureCounters;
     packets_received?: number;
     access_units?: number;
     accepted?: number;
@@ -143,7 +145,7 @@ export class MultiVideoClient {
         }
         return -1;
     }
-    log(state: MultiSnapshot): void {
+    log(state: MultiSnapshot, sample?: (screen: number, video: DecoderSample, capture: LegacyCaptureCounters) => void): void {
         const report=state.reportError;
         const reportKey=report?[report.action,report.errorCode,report.typeValue].join('/'):'none';
         if(reportKey!==this.lastReportDiagnostic){this.lastReportDiagnostic=reportKey;if(report){hilog.info(0x0303,'UUDisplayFrame','kind=1 action=%{public}d errorCode=%{public}d type=%{public}d actionKnown=%{public}d codeKnown=%{public}d typeKnown=%{public}d',report.action??-1,report.errorCode??-1,report.typeValue??-1,report.action===null||report.action===undefined?0:1,report.errorCode===null||report.errorCode===undefined?0:1,report.typeValue===null||report.typeValue===undefined?0:1);}}
@@ -169,10 +171,11 @@ export class MultiVideoClient {
             continue;
         }
         try {
-            const metrics = JSON.parse(videoSlotMetrics(stream.renderSlot, stream.generation)) as SlotMetrics;
+            const metrics = JSON.parse(videoSlotMetrics(stream.renderSlot, stream.generation)) as DecoderSample;
             hilog.info(0x0303, 'UUMultiVideo', 'screen=%{public}d track=%{public}d slot=%{public}d generation=%{public}d epoch=%{public}d rendered=%{public}d width=%{public}d height=%{public}d at=%{public}d', stream.screenId, stream.trackIndex === null ? -1 : stream.trackIndex, stream.renderSlot, stream.generation, stream.mediaEpoch, metrics.rendered || 0, metrics.width || 0, metrics.height || 0, Date.now());
             const track = (state.tracks || []).find((item: MultiTrackStats) => item.trackIndex === stream.trackIndex);
             const capture = track?.capture;
+            if (sample && capture?.performance) { sample(stream.screenId, metrics, capture.performance); }
             hilog.info(0x0303, 'UUMultiVideo', 'screen=%{public}d track=%{public}d epoch=%{public}d rtp=%{public}d rtpBytes=%{public}d capturePackets=%{public}d au=%{public}d accepted=%{public}d rejected=%{public}d pli=%{public}d errors=%{public}d', stream.screenId, stream.trackIndex === null ? -1 : stream.trackIndex, stream.mediaEpoch, track?.packets || 0, track?.bytes || 0, capture?.packets_received || 0, capture?.access_units || 0, capture?.accepted || 0, capture?.queue_rejected || 0, capture?.reassembly_pli_events || 0, capture?.errors?.length || 0);
         }
         catch (_) { }

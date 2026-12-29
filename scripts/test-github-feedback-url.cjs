@@ -604,6 +604,62 @@ test('smart linkage prefills exact YAML options for Mac, assist 2001, TLS, Windo
   }
 });
 
+function simulateFreeze(diag) {
+  const sample = (nowMs, lastFrameMs, count, gaps, needIdr) => {
+    diag.addVideo(5, {
+      nowMs, lastFrameMs, generation: 9, videoEpoch: 11, renderedEpoch: 11, running: true,
+      codec: 2, hardware: true, width: 2880, height: 1800, codecName: 'opaque',
+      accepted: count + 2, submitted: count + 1, decoded: count, rendered: count,
+      rtpQueueMs: 3, queueMs: 11, decoderMs: 6, discarded: 5, renderGaps: gaps,
+      renderGapMs: gaps ? 860 : 0, needIdr, idrReason: 3, idrMs: needIdr ? 590 : 800,
+    }, {
+      epoch: 11, completeAus: count + 5, payloadBytes: nowMs * 2000, queueRejected: 9,
+      gapWaitMs: 0, gapMaxMs: 252, gapRepaired: 6, gapSkipped: 1, late: 2, jitterMs: 4,
+      missing: 2, cause: 'rtp', feedback: { planned: 8, sent: 5, failed: 2, timeout: 1 },
+      screenName: 'opaque', token: 'opaque',
+    }, { local: 'host', remote: 'relay', ip: '10.1.2.3', rttMs: 44, sdp: 'opaque' }, [27, 26, 1]);
+  };
+  sample(1000, 998, 12, 0, false);
+  sample(2000, 1998, 72, 0, false);
+  sample(2600, 1998, 72, 0, true);
+  sample(2900, 2858, 73, 1, false);
+  sample(4000, 3999, 139, 1, false);
+}
+
+test('freeze snapshots include rates, feedback outcomes and both edges without exposing bridge data', () => {
+  const { diag } = makeDiag();
+  simulateFreeze(diag);
+  const report = diag.render('', '');
+  assert.match(report, /video_perf .*dt=1100 .*kbps=16000 .*frames=66\/66\/66\/66\/66/);
+  assert.match(report, /freeze_before .*ice=host\/relay rtt=44 .*h265\/hw 2880x1800 frames=60\/60\/60\/60\/60/);
+  assert.match(report, /freeze_gap .*age=602 q=3\/11 dec=6 drop=9\/5 gap=0\/252\/6\/1\/2 lost=2 jitter=4 needIdr=1\/rtp\/590 nack=27\/26\/1 pli=8\/5\/2\/1/);
+  assert.match(report, /freeze_after gapMs=860 .*needIdr=0\/rtp\/800/);
+  assert.doesNotMatch(report, /opaque|10\.1\.2\.3/);
+  diag.clear();
+  assert.doesNotMatch(diag.render('', ''), /video_perf|freeze_/);
+  const secret = 'opaque-token=10.1.2.3';
+  diag.addVideo(6, { running: true, generation: 1, nowMs: 1, videoEpoch: 1, codec: 1, hardware: false,
+    idrReason: 3, idrMs: secret, width: secret, decoded: 0, rendered: 0 },
+    { epoch: 1, payloadBytes: 0, cause: secret, gapWaitMs: secret, completeAus: secret },
+    { local: secret, remote: 'srflx', rttMs: secret }, [secret, secret, secret]);
+  const safe = diag.render('', '');
+  assert.match(safe, /ice=\?\/srflx rtt=\? .*h264\/sw/);
+  assert.doesNotMatch(safe, /opaque|10\.1\.2\.3|NaN|undefined/);
+});
+
+test('a gap hidden between polls is retained and new media epochs reset interval baselines', () => {
+  const { diag } = makeDiag();
+  const sample = (epoch, nowMs, renderGaps, count) => diag.addVideo(3, {
+    nowMs, lastFrameMs: nowMs - 1, videoEpoch: epoch, renderedEpoch: epoch, running: true,
+    renderGaps, renderGapMs: 650, rendered: count, decoded: count, submitted: count,
+  }, { epoch, payloadBytes: count * 1000, completeAus: count, accepted: count });
+  sample(1, 1000, 0, 9);
+  sample(1, 1700, 1, 10);
+  assert.match(diag.render('', ''), /freeze_after gapMs=650/);
+  sample(2, 1800, 2, 1);
+  assert.match(diag.render('', ''), /video_perf .*dt=0 .*kbps=0 .*frames=0\/0\/0\/0\/0/);
+});
+
 test('settings copy and GitHub feedback keep the failed handshake and inventory under both limits', async () => {
   const settings = readPage('AppSettings.ets');
   const methods = settings.slice(settings.indexOf('  private async copyDiagnostics('), settings.indexOf('  onBackPress()')) +
@@ -628,6 +684,7 @@ test('settings copy and GitHub feedback keep the failed handshake and inventory 
     assert.ok(!diag.render('', '').includes('first_inventory_anomaly'));
     const first = { summary: info, reason: 'screen_track_ambiguous', blocked: true };
     diag.addInventory(5, info, '', false, first);
+    simulateFreeze(diag);
     for (let i = 0; i < 150; i++) diag.addInventory(5, info, '', i % 2 === 0);
     assert.equal(diag.count(), 80);
     let url = '';
@@ -647,7 +704,8 @@ test('settings copy and GitHub feedback keep the failed handshake and inventory 
     assert.ok(prefilled.includes(feedback.CLIPBOARD_FALLBACK_NOTE));
     for (const report of [...clipboard, prefilled]) {
       for (const row of [
-        'buildTag=v1.2.11-macos-beta.12-diag',
+        'buildTag=v1.2.11-macos-beta.12-perf-diag',
+        'video_perf ', 'freeze_before ', 'freeze_gap ', 'freeze_after gapMs=860 ', 'needIdr=1/rtp/590', 'pli=8/5/2/1',
         'join attempt=3 kind=normal platform=pc wire=1 version=4.49.0.6162 build=6162 http=200 code=0 reason=none',
         'epoch=3 signal_meta candidates=3 wsTimeoutMs=12000 candIdx=0',
         'ws epoch=3 event=fallback_upgrade phase=pre_upgrade sdk=0 http=101', 'ws epoch=3 event=first_packet ',

@@ -215,6 +215,39 @@ test('Mac basic input cannot authorize display commands or move queued events in
   assert.equal(calls.some(c => c.op === 'peer_input'), false);
 });
 
+test('video ingress has no per-packet JSON/history scan and never awaits an RTCP write', () => {
+  const rust = name => fs.readFileSync(path.join(__dirname, '../rust/src', name), 'utf8');
+  const adapter = rust('capture.rs');
+  const peer = rust('peer.rs');
+  const processor = peer.slice(peer.indexOf('let processor=tokio::spawn'), peer.indexOf('pc.on_track('));
+  assert.match(processor, /st\.aus\.store\(cap\.frames\.total\(\)/);
+  assert.match(processor, /if video_tick && sampled\.elapsed\(\)>=Duration::from_millis\(200\) \{\s*let sample=cap\.counters/);
+  assert.doesNotMatch(processor, /send_video_pli\([^\n]*\.await|send_while_open|cap\.stats\(\)/);
+  assert.doesNotMatch(adapter.slice(adapter.indexOf(' fn output('), adapter.indexOf(' pub fn counters(')),
+    /json!|\.aus\b|\.remove\(0\)|\.stats\(/);
+  assert.match(adapter, /self\.frames\.note\(key, rc == 0\)/);
+});
+
+test('the decoder poll exports performance only for the active media epoch without a separate stats call', () => {
+  const metrics = { ...liveMetrics(), codec: 1, hardware: true, submitted: 19, accepted: 20 };
+  const { session, diag, calls } = setup(undefined, { videoStatus: videoState, videoMetrics: () => JSON.stringify(metrics) });
+  const peer = { connectionInfo: { local: 'srflx', remote: 'host', rttMs: 35, address: '10.0.0.9' },
+    nackWrites: [9,8,1], legacyCapture: { epoch: 1, completeAus: 20, payloadBytes: 3000, device: key } };
+  session.readVideo(peer);
+  assert.doesNotMatch(diagnosticText(diag), /video_perf/);
+  peer.legacyCapture.epoch = 2;
+  session.readVideo(peer);
+  metrics.nowMs += 1200;
+  metrics.lastFrameMs += 1200;
+  peer.legacyCapture.completeAus += 50;
+  peer.legacyCapture.payloadBytes += 1500000;
+  for (const name of ['accepted','submitted','decoded','rendered']) metrics[name] += 49;
+  session.readVideo(peer);
+  assert.match(diagnosticText(diag), /video_perf .*dt=1200 ice=srflx\/host rtt=35 kbps=10000 h264\/hw 1920x1080 frames=50\/49\/49\/49\/49 .*nack=9\/8\/1/);
+  assert.doesNotMatch(diagnosticText(diag), /10\.0\.0\.9|a{64}/);
+  assert.equal(calls.filter(c => c.op === 'peer_metrics').length, 0);
+});
+
 test('CONTROL and TEXT dispatch the same display observer and publish the single decoder epoch', () => {
   const peer = fs.readFileSync(path.join(__dirname, '../rust/src/peer.rs'), 'utf8');
   const handler = peer.slice(peer.indexOf('control.on_message('), peer.indexOf('text.on_message('));
@@ -700,7 +733,7 @@ test('session diagnostics allow only fixed labels and numbers even for hostile i
     assert.ok(diagnosticText(diag).includes('target_platform=' + target + ' role=' + role));
   }
   const report = diag.render(secret, secret, secret);
-  assert.match(report, /buildTag=v1\.2\.11-macos-beta\.12-diag/);
+  assert.match(report, /buildTag=v1\.2\.11-macos-beta\.12-perf-diag/);
   assert.match(report, /decoder_error code=-7 system=-8 decoded=10 rendered=9/);
   assert.match(report, /message=7 reason=unknown blocked=0 screens=-1 screen_types=\[-1,-1,-1,99,2\]/);
   assert.doesNotMatch(report, /hidden|token=|password=|example\.net|a{64}|private/);

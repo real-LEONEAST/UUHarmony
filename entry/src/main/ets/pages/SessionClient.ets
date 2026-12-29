@@ -10,7 +10,7 @@ import micNative from 'libuumic.so';
 import { FilesEvent } from './RemoteFiles';
 import { AdvancedCommand, ClipboardEvent } from './AdvancedClient';
 import { DisplayState, MacInventoryDiagnostics, displayStatus, currentFrameReady, inventoryReadOnly } from './DisplayModel';
-import { center, SettingRequest, SettingReply, NetworkSample, ConnectionInfo, DecoderSample } from './ControlCenter';
+import { center, SettingRequest, SettingReply, NetworkSample, ConnectionInfo, DecoderSample, LegacyCaptureCounters } from './ControlCenter';
 import { TabletEvent, TabletPoint } from './TabletTouch';
 import { RemoteInput } from './MobileInput';
 import { http, webSocket } from '@kit.NetworkKit';
@@ -49,8 +49,7 @@ interface Reply { roomJoined?:boolean; roomGeneration?:number; leaveGeneration?:
 interface SurfaceRecovery {run:number;owner:number;decoder:number;attached:boolean;}
 interface VideoState {generation?:number;ready?:boolean;codec?:number;running?:boolean;released?:boolean;rendered?:number;decoded?:number;submitted?:number;width?:number;height?:number;error?:number;phase?:string;failureStage?:string|null;systemCode?:number|null;failureKind?:string|null;firstAccessUnit?:boolean;firstSps?:boolean;firstPps?:boolean;firstIdr?:boolean;codecName?:string;hardware?:boolean;reusable?:boolean;maxWidth?:number;maxHeight?:number;}
 interface PortraitFrameStatus {screenId:number;width:number;height:number;seq:number;sent:boolean;ack:boolean|null;error:string|null;renderWidth?:number|null;renderHeight?:number|null;exactOutput?:boolean|null;withinBudget?:boolean|null;aspectCompatible?:boolean|null;}
-interface LegacyCaptureCounters {epoch:number;packets:number;padding:number;payloadBytes:number;completeAus:number;accepted:number;queueRejected:number;noPicture:number;profileRejected:number;timestampRejected:number;oversizeRejected:number;otherNalRejected:number;metadataRejected:number;reassemblyPli:number;}
-interface PeerReply {inventoryDiagnostics?:MacInventoryDiagnostics;iceCheckingAt?:number;iceConnectedAt?:number;portMapping?:PortMappingStatus;portMappings?:PortMappingStatus[];stopped?:boolean;remaining?:number;sent?:boolean;connectionInfo?:ConnectionInfo|null;rtpDiagnostics?:RtpDiagnostics;legacyCapture?:LegacyCaptureCounters|null;portraitSettings?:PortraitFrameStatus[];touchSupport?:number;touchQueryExhausted?:boolean;fileChannelOpen?:boolean;controlOpen?:boolean;echoReceived?:boolean;echoSent?:boolean;videoRequested?:boolean;mediaPackets?:number;accessUnits?:number;inputSent?:number;mediaError?:boolean; offer?:string; candidates?:Object[]; error?:string; iceState?:string;dtlsState?:string;connectionState?:string;answered?:boolean;closed?:boolean;weakReleased?:boolean;tracksObserved?:number;dataChannelsOpen?:number; }
+interface PeerReply {nackWrites?:number[];inventoryDiagnostics?:MacInventoryDiagnostics;iceCheckingAt?:number;iceConnectedAt?:number;portMapping?:PortMappingStatus;portMappings?:PortMappingStatus[];stopped?:boolean;remaining?:number;sent?:boolean;connectionInfo?:ConnectionInfo|null;rtpDiagnostics?:RtpDiagnostics;legacyCapture?:LegacyCaptureCounters|null;portraitSettings?:PortraitFrameStatus[];touchSupport?:number;touchQueryExhausted?:boolean;fileChannelOpen?:boolean;controlOpen?:boolean;echoReceived?:boolean;echoSent?:boolean;videoRequested?:boolean;mediaPackets?:number;accessUnits?:number;inputSent?:number;mediaError?:boolean; offer?:string; candidates?:Object[]; error?:string; iceState?:string;dtlsState?:string;connectionState?:string;answered?:boolean;closed?:boolean;weakReleased?:boolean;tracksObserved?:number;dataChannelsOpen?:number; }
 interface EmptyIceConfig {iceServers:string[];}
 interface FileDiagnostic {state?:string;error?:string;sentMessages?:number;correlatedAcks?:number;entries?:Object[];}
 interface Candidate { candidate:string;sdpMid:string;sdpMLineIndex:number; }
@@ -202,7 +201,7 @@ class SessionClient {
   get primarySlotId():number{return this.primarySlot;}
   detachedReleased(screenId:number):void{this.detachedScreens.delete(screenId);if(this.primaryScreen<0){this.primaryAttached=false;}if(this.transferredScreen===screenId){this.transferredScreen=-1;this.transferredSlot=-1;}}
   get primarySurfaceAvailable():boolean{return !!this.surface;}
-  private async pollMulti():Promise<void>{
+  private async pollMulti(peer:PeerReply):Promise<void>{
     const multi=this.multi;if(!multi){return;}await multi.poll();if(this.multi!==multi||this.closing){return;}const state=multi.snapshot();
     if(state.error){this.lastFailure=this.macTarget?'Mac 未完成多屏协商，可使用单窗口重试。':state.error;this.legacyRetryAvailable=true;return;}
     const replacement=this.privacyReplacement(state);
@@ -219,7 +218,9 @@ class SessionClient {
     }
     if(Date.now()-this.multiLogAt>=1000){
       this.multiLogAt=Date.now();
-      try{multi.log(state);}catch(_){diag.addSession(this.epoch,'stats_skipped','rtp_stats');}
+      try{multi.log(state,(screen:number,video:DecoderSample,capture:LegacyCaptureCounters):void=>{
+        if(screen===this.primaryScreen){diag.addVideo(this.epoch,video,capture,peer.connectionInfo,peer.nackWrites);}
+      });}catch(_){diag.addSession(this.epoch,'stats_skipped','rtp_stats');}
     }
     const stream=state.streams.find((item)=>item.screenId===this.primaryScreen);
     this.firstFrame=!this.multiOpening&&!!stream?.mappingConfirmed&&!!stream?.videoFrameObserved;
@@ -1036,7 +1037,7 @@ class SessionClient {
   private videoFailure(v:VideoState,fallback:string):string{return 'video/'+(v.failureStage||v.phase||fallback)+' code='+(v.systemCode!==undefined&&v.systemCode!==null?v.systemCode:(v.error||0))+' kind='+(v.failureKind||'local');}
   private decoderGeneration:number=0;
   private videoSampleValid:boolean=false;
-  private readVideo():VideoState {
+  private readVideo(peer?:PeerReply):VideoState {
     this.videoSampleValid=false;
     let v:VideoState;
     try{
@@ -1061,6 +1062,10 @@ class SessionClient {
       }
     }catch(_){diag.addSession(this.epoch,'stats_skipped','video_metrics');return v;}
     this.videoSampleValid=true;
+    if(peer?.legacyCapture){
+      try{diag.addVideo(this.epoch,metrics,peer.legacyCapture,peer.connectionInfo,peer.nackWrites);}
+      catch(_){diag.addSession(this.epoch,'stats_skipped','video_stats');}
+    }
     if((v.width||0)>0){this.frameWidth=v.width||1280;this.frameHeight=v.height||720;}
     const recovery=this.surfaceRecovery;
     const bound=!recovery||(recovery.attached&&recovery.run===this.epoch&&recovery.owner===this.surfaceOwner&&
@@ -1545,10 +1550,10 @@ class SessionClient {
       }catch(_){diag.addSession(run,'stats_skipped','rtp_stats');}
       if(this.controlOpen&&!p.controlOpen){await this.cancel('control_channel_closed');return;}
       if(!this.controlOpen&&p.controlOpen){this.controlOpenedAt=Date.now();}
-      this.controlOpen=!!p.controlOpen;const nextTouch=this.macTarget?3:p.touchSupport||((p.touchQueryExhausted)?3:0);if(this.touchSupport===2&&nextTouch!==2){this.releaseInputs();}this.touchSupport=nextTouch;this.controlEcho=!!p.echoReceived;if(this.filesOnly&&this.fileChannelOpen&&!p.fileChannelOpen){await this.cancel('file_channel_closed');return;}this.fileChannelOpen=!!p.fileChannelOpen;if(this.multi){await this.pollMulti();if(run!==this.epoch||this.closing){return;}}
+      this.controlOpen=!!p.controlOpen;const nextTouch=this.macTarget?3:p.touchSupport||((p.touchQueryExhausted)?3:0);if(this.touchSupport===2&&nextTouch!==2){this.releaseInputs();}this.touchSupport=nextTouch;this.controlEcho=!!p.echoReceived;if(this.filesOnly&&this.fileChannelOpen&&!p.fileChannelOpen){await this.cancel('file_channel_closed');return;}this.fileChannelOpen=!!p.fileChannelOpen;if(this.multi){await this.pollMulti(p);if(run!==this.epoch||this.closing){return;}}
       if(!this.dataOnly&&(this.inputPending===0||this.displayBlocked)){await this.readMetrics(run);}
       if(run!==this.epoch||this.closing){return;}
-      const v:VideoState=this.dataOnly||this.multi?{}:this.readVideo();
+      const v:VideoState=this.dataOnly||this.multi?{}:this.readVideo(p);
       const state=`ICE=${p.iceState||'?'} PC=${p.connectionState||'?'} DTLS=${p.dtlsState||'?'} tracks=${p.tracksObserved||0} dcOpen=${p.dataChannelsOpen||0} CONTROL=${this.controlOpen} echo=${!!p.echoReceived} videoReq=${!!p.videoRequested} RTP=${p.mediaPackets||0} AU=${p.accessUnits||0} input=${p.inputSent||0}\n${this.videoText}`;if(state!==this.lastPeer){this.lastPeer=state;hilog.info(0x0303,'UUP0','transport=%{public}s video=%{public}s',state,this.diagnostic);}this.show(this.terminalOnly?(this.controlOpen?'终端通道已连接':'正在建立终端连接'):this.lockOnly?(this.controlOpen?'锁屏通道已连接':'正在建立锁屏连接'):this.catalogOnly?(this.controlOpen?'应用通道已连接':'正在建立安全应用连接'):this.filesOnly?(this.filesReady?'文件通道已连接':'正在建立安全文件连接'):this.firstFrame||this.readOnlyFrameVisible?(this.readOnlyInventory?this.displayText:'远程桌面已显示，可操作'):this.multiOpening?'正在切换显示器，等待新画面':this.controlOpen?'已连接，等待首帧画面':'正在建立安全远控连接');
       await this.sendCandidates(p.candidates||[],run);
       if(run!==this.epoch){return;}

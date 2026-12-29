@@ -16,7 +16,7 @@ const methods=['get ownedMacToolsAllowed()','get separateWindowsAvailable()', 'p
   client.split('\n').find(line=>line.includes(key))).join('\n')+'\n'+
   slice(client,'  windowsUnlockAllowed()', '  async windowsUnlock(')+
   slice(client,'  async joinCatalogConfirmed(', '  async joinFilesConfirmed(')+
-  slice(client,'  private async pollMulti()', '  async transferPrimary(')+
+  slice(client,'  private async pollMulti(', '  async transferPrimary(')+
   slice(client,'  private macFilesForbidden(', '  async advancedCommand(');
 const run=(src,env)=>vm.runInNewContext(stripTypeScriptTypes(src),env);
 const device='a'.repeat(64),id='b'.repeat(64);

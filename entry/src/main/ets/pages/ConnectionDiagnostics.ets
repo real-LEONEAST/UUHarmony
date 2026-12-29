@@ -1,3 +1,4 @@
+import { DecoderSample, LegacyCaptureCounters, ConnectionInfo } from './ControlCenter';
 import { bundleManager } from '@kit.AbilityKit';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { connection } from '@kit.NetworkKit';
@@ -56,7 +57,7 @@ export interface JoinRequestProfile {
 }
 
 // Set explicitly for each prerelease. The bundle version stays independent.
-export const BUILD_TAG: string = 'v1.2.11-macos-beta.12-diag';
+export const BUILD_TAG: string = 'v1.2.11-macos-beta.12-perf-diag';
 const SESSION_EVENTS: string[] = ['cancel', 'first_render', 'mask_on', 'mask_off', 'inventory_rejected',
   'inventory_restored', 'stats_skipped', 'surface_destroy', 'surface_rebind', 'surface_frame', 'onBackground',
   'onForeground', 'surface_ready', 'heartbeat', 'stopRust', 'reconnect'];
@@ -190,7 +191,104 @@ function clock(ms: number): string {
     two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
 }
 
+// Fixed-size snapshots. Never retain a peer reply, codec name, address or screen identifier.
+interface VideoPoint {
+  run: number;
+  epoch: number;
+  generation: number;
+  at: number;
+  bytes: number;
+  gaps: number;
+  frames: number[];
+}
+
+function videoNumber(value?: number | null): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.min(Math.round(value), 999999) : 0;
+}
+
+function videoCandidate(value?: string): string {
+  return value && ['host', 'srflx', 'prflx', 'relay'].includes(value) ? value : '?';
+}
+
+function videoIdr(v: DecoderSample, capture: LegacyCaptureCounters): string {
+  // IdrReason in video.cpp. Keep the last completed wait visible after recovery.
+  const causes = ['none', 'start', 'epoch', 'discontinuity', 'oversize', 'busy', 'full', 'stale'];
+  let cause = causes[videoNumber(v.idrReason)] || 'other';
+  if (cause === 'discontinuity' && capture.cause &&
+    ['rtp', 'metadata', 'nal', 'timestamp', 'oversize', 'header'].includes(capture.cause)) {
+    cause = capture.cause;
+  }
+  return (v.needIdr === true ? '1' : '0') + '/' + cause + '/' + videoNumber(v.idrMs);
+}
+
+class VideoHistory {
+  private last?: VideoPoint;
+  private latest: string = '';
+  private before: string = '';
+  private stall: string = '';
+  private after: string = '';
+  private waiting: boolean = false;
+
+  sample(run: number, elapsed: number, v: DecoderSample, c: LegacyCaptureCounters,
+    ice?: ConnectionInfo | null, nack?: number[]): void {
+    if (!v.running || !Number.isSafeInteger(v.nowMs) || !Number.isSafeInteger(c.epoch) ||
+      c.epoch !== v.videoEpoch || !Number.isSafeInteger(c.payloadBytes) || c.payloadBytes < 0) { return; }
+    const prev = this.last;
+    const same = prev && prev.run === run && prev.epoch === c.epoch && prev.generation === (v.generation ?? 0) &&
+      v.nowMs >= prev.at && c.payloadBytes >= prev.bytes;
+    const ms = same && prev ? v.nowMs - prev.at : 0;
+    const age = v.rendered > 0 && v.renderedEpoch === v.videoEpoch && v.lastFrameMs > 0 ?
+      videoNumber(v.nowMs - v.lastFrameMs) : 0;
+    const stalled = age >= 500;
+    const gaps = v.renderGaps || 0;
+    const recovered = same && prev && gaps > prev.gaps;
+    // Sample at ~1 Hz, but take both edges immediately even for short freezes.
+    if (same && ms < 1000 && stalled === this.waiting && !recovered) { return; }
+    if (!same) { this.waiting = false; this.latest = ''; }
+    const frames = [c.completeAus, v.accepted ?? c.accepted, v.submitted ?? 0, v.decoded, v.rendered];
+    const delta = frames.map((n: number, i: number): number => videoNumber(same && prev ? n - prev.frames[i] : 0));
+    const kbps = same && prev && ms > 0 ? videoNumber((c.payloadBytes - prev.bytes) * 8 / ms) : 0;
+    const codec = v.codec === 2 ? 'h265' : v.codec === 1 ? 'h264' : '?';
+    const decoder = v.hardware === true ? 'hw' : v.hardware === false ? 'sw' : '?';
+    const rtt = typeof ice?.rttMs === 'number' && ice.rttMs > 0 ? videoNumber(ice.rttMs).toString() : '?';
+    const nacks = Array.isArray(nack) && nack.length === 3 ? nack.map((n: number): number => videoNumber(n)).join('/') : '?';
+    const feedback = c.feedback;
+    const pli = feedback ? [feedback.planned, feedback.sent, feedback.failed, feedback.timeout]
+      .map((n: number): number => videoNumber(n)).join('/') : '?';
+    const row = 't=' + videoNumber(elapsed) + ' dt=' + videoNumber(ms) +
+      ' ice=' + videoCandidate(ice?.local) + '/' + videoCandidate(ice?.remote) + ' rtt=' + rtt +
+      ' kbps=' + kbps + ' ' + codec + '/' + decoder + ' ' + videoNumber(v.width || v.codedWidth) + 'x' +
+      videoNumber(v.height || v.codedHeight) + ' frames=' + delta.join('/') + ' age=' + age +
+      ' q=' + videoNumber(v.rtpQueueMs) + '/' + videoNumber(v.queueMs) + ' dec=' + videoNumber(v.decoderMs) +
+      ' drop=' + videoNumber(c.queueRejected) + '/' + videoNumber(v.discarded) +
+      ' gap=' + videoNumber(c.gapWaitMs) + '/' + videoNumber(c.gapMaxMs) + '/' + videoNumber(c.gapRepaired) +
+      '/' + videoNumber(c.gapSkipped) + '/' + videoNumber(c.late) + ' lost=' + videoNumber(c.missing) +
+      ' jitter=' + videoNumber(c.jitterMs) + ' needIdr=' + videoIdr(v, c) + ' nack=' + nacks + ' pli=' + pli;
+    if (!this.waiting && (stalled || recovered)) {
+      this.before = this.latest;
+      this.stall = row;
+      this.after = '';
+    }
+    if (!stalled && (this.waiting || recovered)) {
+      this.after = 'gapMs=' + videoNumber(v.renderGapMs) + ' ' + row;
+    }
+    this.waiting = stalled;
+    this.latest = row;
+    this.last = { run: run, epoch: c.epoch, generation: v.generation ?? 0, at: v.nowMs, bytes: c.payloadBytes,
+      gaps: gaps, frames: frames };
+  }
+
+  append(lines: string[]): void {
+    if (!this.latest) { return; }
+    lines.push('video_perf ' + this.latest);
+    if (this.before) { lines.push('freeze_before ' + this.before); }
+    if (this.stall) { lines.push('freeze_gap ' + this.stall); }
+    if (this.after) { lines.push('freeze_after ' + this.after); }
+  }
+}
+
 export class ConnectionDiagnostics {
+  private video: VideoHistory = new VideoHistory();
   private events: DiagEvent[] = [];
   // References into the same 80 events. Retain one handshake per active and last terminated attempt.
   private handshake: Map<string, DiagEvent> = new Map<string, DiagEvent>();
@@ -215,6 +313,11 @@ export class ConnectionDiagnostics {
     this.push({ at: Date.now(), tag: 'session', epoch: id, event: event, detail: detail,
       kind: '', platform: '', platformWire: '', version: '', build: '', httpStatus: 0,
       apiCode: -1, reason: '', phase: '', sdkCode: 0 });
+  }
+
+  addVideo(epoch: number, video: DecoderSample, capture: LegacyCaptureCounters,
+    ice?: ConnectionInfo | null, nack?: number[]): void {
+    this.video.sample(epoch, Date.now() - this.began, video, capture, ice, nack);
   }
 
   addSession(epoch: number, event: string, source: string = '', gapMs: number = 0): void {
@@ -444,6 +547,7 @@ export class ConnectionDiagnostics {
   }
 
   clear(): void {
+    this.video = new VideoHistory();
     this.events = [];
     this.handshake.clear();
     this.terminal = [];
@@ -468,6 +572,7 @@ export class ConnectionDiagnostics {
     lines.push(this.environment());
     if (this.firstInventoryAnomaly) { lines.push('first_inventory_anomaly ' + this.firstInventoryAnomaly); }
     if (this.lastInventory) { lines.push('last_inventory ' + this.lastInventory); }
+    this.video.append(lines);
     const headerLines = lines.length;
     lines.push('---');
     lines.push('reason=unrecognized means the current whitelist cannot classify this rejection; it does not rule out a version problem.');

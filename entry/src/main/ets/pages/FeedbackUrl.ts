@@ -188,7 +188,8 @@ function extractReportMeta(report: string, pattern: RegExp): string {
 }
 
 function extractHeaderLines(lines: string[]): string[] {
-  const maxHead: number = Math.min(15, lines.length);
+  // Include template device lines, both inventory summaries and the four video snapshots.
+  const maxHead: number = Math.min(20, lines.length);
   for (let i = 0; i < maxHead; i++) {
     if (lines[i] === '---') {
       return lines.slice(0, i + 1);

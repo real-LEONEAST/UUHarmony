@@ -152,6 +152,35 @@ Envelope DecodeEnvelope(OH_AVCapability *cap, int codec, bool multi, s5video::De
     const auto size = s5video::ChooseDecodeSize({maxWidth,maxHeight}, desired, pixelBudget, heightForWidth, widthForHeight, supported);
     return {size.width, size.height, level};
 }
+// The RTP and codec workers can both close the gate. Keep the first cause
+// and the monotonic start together, without blocking the try-lock failure path.
+enum class IdrReason : uint8_t { Start = 1, Epoch, Discontinuity, Oversize, Busy, Full, Stale };
+struct IdrGate {
+    static uint64_t Begin(IdrReason reason)
+    {
+        return (static_cast<uint64_t>(NowMs()) << 8) | static_cast<uint8_t>(reason);
+    }
+    std::atomic_uint64_t active{Begin(IdrReason::Start)}, previous{0};
+    bool load() const { return active.load() != 0; }
+    void Require(IdrReason reason)
+    {
+        uint64_t empty = 0;
+        active.compare_exchange_strong(empty, Begin(reason));
+    }
+    void Admit()
+    {
+        const auto state = active.exchange(0);
+        previous.store(((static_cast<uint64_t>(NowMs()) - (state >> 8)) << 8) | (state & 255));
+    }
+    std::string Metrics() const
+    {
+        const auto state = active.load();
+        const auto value = state ? state : previous.load();
+        const auto ms = state ? static_cast<uint64_t>(NowMs()) - (value >> 8) : (value >> 8);
+        return ",\"needIdr\":" + Bool(state != 0) + ",\"idrReason\":" + std::to_string(value & 255) +
+            ",\"idrMs\":" + std::to_string(ms);
+    }
+};
 struct Request {
     const uint32_t renderSlot, generation;
     const bool legacyMode;
@@ -185,7 +214,9 @@ struct Request {
     uint32_t pcTargetFps = 0;
     s5video::SurfaceLease surfaces;
     std::deque<Frame> frames; size_t queueBytes = 0, peakFrames = 0, peakBytes = 0;
-    std::atomic_bool needIdr{true}, accepting{false};
+    IdrGate needIdr;
+    std::atomic_bool accepting{false}, hardware{false};
+    std::atomic_uint64_t renderGapMs{0}, renderGaps{0};
     std::atomic_uint rejected{0}, au{0}, accepted{0}, submitted{0}, decoded{0}, rendered{0}, callbackErrors{0};
     std::atomic_uint64_t queueMs{0}, queueMaxMs{0}, decoderMs{0}, decoderMaxMs{0}, arrivalToRenderMs{0}, arrivalToRenderMaxMs{0}, outputToRenderMs{0}, outputToRenderMaxMs{0};
     std::atomic_uint64_t discarded{0};
@@ -206,7 +237,7 @@ struct Request {
     s5video::FirstFailure first;
     int pixelFormat = -1, windowWidth = 0, windowHeight = 0;
     int stopCode = 0, destroyCode = 0; unsigned attemptCount = 0, stageCount = 0;
-    bool hardware = false, ready = false, released = false, windowCreated = false, workerDone = false;
+    bool ready = false, released = false, windowCreated = false, workerDone = false;
     bool windowReleased = false, stopCalled = false, destroyCalled = false, cleanupComplete = false, recovered = false;
     std::string report;
     std::string SnapshotLocked() const {
@@ -515,7 +546,7 @@ void BeginEpoch(const RequestPtr &r, uint64_t epoch)
     // transition must never revive older compressed frames or output.
     if (epoch <= r->videoEpoch.load()) return;
     r->videoEpoch.store(epoch, std::memory_order_release);
-    r->frames.clear(); r->queueBytes = 0; r->needIdr.store(true); r->cv.notify_all();
+    r->frames.clear(); r->queueBytes = 0; r->needIdr.active.store(IdrGate::Begin(IdrReason::Epoch)); r->cv.notify_all();
 }
 bool Observed(const RequestPtr &r, uint64_t epoch, uint32_t width, uint32_t height)
 {
@@ -557,24 +588,24 @@ int Submit(const RequestPtr &r, const uint8_t *bytes, size_t size, uint32_t ts, 
 {
     if (!s5video::ValidOrientation(orientation)) return 1;
     if (!r || epoch != r->videoEpoch.load() || !r->accepting.load() || r->Stopping() || r->error.load()) return 2;
-    if (!bytes || size == 0 || size > static_cast<size_t>(r->inputCapacity.load())) { ++r->rejected; r->needIdr.store(true); return 1; }
+    if (!bytes || size == 0 || size > static_cast<size_t>(r->inputCapacity.load())) { ++r->rejected; r->needIdr.Require(IdrReason::Oversize); return 1; }
     ++r->au; r->firstAu.store(true);
     const auto nal = s5video::ObserveAnnexB(bytes, size, r->codecType.load());
     if (nal.sps) r->firstSps.store(true); if (nal.pps) r->firstPps.store(true); if (nal.idr) r->firstIdr.store(true);
     if (nal.profileIdc >= 0) { const int prior = r->streamProfile.exchange(nal.profileIdc); r->streamLevel.store(nal.levelIdc); if (prior < 0) Log("STREAM_SPS profile_idc=%d level_idc=%d", nal.profileIdc, nal.levelIdc); }
     if (r->au.load() == 1) Log("FIRST_AU bytes=%zu sps=%d pps=%d idr=%d", size, nal.sps, nal.pps, nal.idr);
     std::unique_lock<std::mutex> lock(r->mutex, std::try_to_lock);
-    if (!lock.owns_lock()) { ++r->rejected; r->needIdr.store(true); return 1; }
+    if (!lock.owns_lock()) { ++r->rejected; r->needIdr.Require(IdrReason::Busy); return 1; }
     // BeginEpoch uses this same lock. Never admit an old AU after it cleared the queue.
     if (epoch != r->videoEpoch.load() || !r->accepting.load() || r->Stopping()) return 2;
     const auto now = Clock::now();
-    if (s5video::QueueFull(r->frames.size(), r->queueBytes, size) ||
-        (!r->frames.empty() && now - r->frames.front().arrival > std::chrono::milliseconds(s5video::kQueueAgeMs))) r->needIdr.store(true);
+    if (s5video::QueueFull(r->frames.size(), r->queueBytes, size)) r->needIdr.Require(IdrReason::Full);
+    else if (!r->frames.empty() && now - r->frames.front().arrival > std::chrono::milliseconds(s5video::kQueueAgeMs)) r->needIdr.Require(IdrReason::Stale);
     if (r->needIdr.load()) {
         r->discarded += r->frames.size(); r->frames.clear(); r->queueBytes = 0;
         // Preserve the existing SPS/PPS+IDR admission contract; observations above come from actual NALs.
         if ((flags & 10) != 10 || !nal.sps || !nal.pps || !nal.idr || (r->codecType.load() == 2 && !nal.vps)) { ++r->rejected; return 1; }
-        r->needIdr.store(false); Log("RESYNC SPS_PPS_IDR timestamp=%u", ts);
+        r->needIdr.Admit(); Log("RESYNC SPS_PPS_IDR timestamp=%u", ts);
     }
     r->frames.push_back(Frame{std::vector<uint8_t>(bytes, bytes + size), ts, flags, now, epoch, orientation}); r->queueBytes += size; ++r->accepted;
     r->peakFrames = std::max(r->peakFrames, r->frames.size()); r->peakBytes = std::max(r->peakBytes, r->queueBytes);
@@ -589,7 +620,7 @@ void QueueSample(const RequestPtr &r, uint64_t ms)
 }
 void RequestStop(const RequestPtr &r, bool hard);
 extern "C" bool s26_cancelled() { auto r = Legacy(); return r && r->cancel.load(); }
-extern "C" void s26_discontinuity() { if (auto r = Legacy()) r->needIdr.store(true); }
+extern "C" void s26_discontinuity() { if (auto r = Legacy()) r->needIdr.Require(IdrReason::Discontinuity); }
 extern "C" void s5_video_begin_epoch(uint64_t epoch) { BeginEpoch(Legacy(), epoch); }
 extern "C" uint32_t s5_video_limit_width() { auto r = Legacy(); return r ? r->configWidth.load() : 1280; }
 extern "C" uint32_t s5_video_limit_height() { auto r = Legacy(); return r ? r->configHeight.load() : 720; }
@@ -644,7 +675,7 @@ extern "C" void s5_video_rtp_queue_sample(uint64_t ms) { QueueSample(Legacy(), m
 extern "C" int s5_submit_slot_epoch(uint32_t slot, uint32_t gen, const uint8_t *bytes, size_t size, uint32_t ts, uint32_t flags, uint64_t epoch)
 { return Submit(Lookup(slot, gen), bytes, size, ts, flags, epoch); }
 extern "C" void s5_video_slot_begin_epoch(uint32_t slot, uint32_t gen, uint64_t epoch) { BeginEpoch(Lookup(slot, gen), epoch); }
-extern "C" void s5_video_slot_discontinuity(uint32_t slot, uint32_t gen) { if (auto r = Lookup(slot, gen)) r->needIdr.store(true); }
+extern "C" void s5_video_slot_discontinuity(uint32_t slot, uint32_t gen) { if (auto r = Lookup(slot, gen)) r->needIdr.Require(IdrReason::Discontinuity); }
 extern "C" bool s5_video_slot_cancelled(uint32_t slot, uint32_t gen) { auto r = Lookup(slot, gen); return !r || !r->running.load() || r->Stopping(); }
 extern "C" uint32_t s5_video_slot_limit_width(uint32_t slot, uint32_t gen) { auto r = Lookup(slot, gen); return r ? r->configWidth.load() : 0; }
 extern "C" uint32_t s5_video_slot_limit_height(uint32_t slot, uint32_t gen) { auto r = Lookup(slot, gen); return r ? r->configHeight.load() : 0; }
@@ -777,7 +808,12 @@ void Decode(Request &r)
             ++intervalCompleted; lastOutputMs = NowMs();
             measure(outputAt, r.outputToRenderMs, r.outputToRenderMaxMs);
             measure(pending.arrival, r.arrivalToRenderMs, r.arrivalToRenderMaxMs);
-            ++r.rendered; r.sampleMs.store(NowMs());
+            const auto last = r.sampleMs.exchange(lastOutputMs);
+            if (last && static_cast<uint64_t>(lastOutputMs) >= last + 500 && outputEpoch == r.renderedEpoch.load() &&
+                r.boundRevision == r.presentedRevision.load()) {
+                r.renderGapMs.store(lastOutputMs - last); ++r.renderGaps;
+            }
+            ++r.rendered;
             // A transition may have occurred while the driver was rendering. Such
             // an output must never acknowledge the newly selected screen.
             if (outputEpoch == r.videoEpoch.load()) {
@@ -792,7 +828,7 @@ void Decode(Request &r)
         Frame frame; bool have = false, eos = false;
         {
             std::lock_guard<std::mutex> lock(r.mutex);
-            if (!r.frames.empty() && Clock::now() - r.frames.front().arrival > std::chrono::milliseconds(s5video::kQueueAgeMs)) r.needIdr.store(true);
+            if (!r.frames.empty() && Clock::now() - r.frames.front().arrival > std::chrono::milliseconds(s5video::kQueueAgeMs)) r.needIdr.Require(IdrReason::Stale);
             if (r.needIdr.load() && !r.frames.empty()) { r.discarded += r.frames.size(); r.frames.clear(); r.queueBytes = 0; }
             if (!r.inputs.empty() && !r.eosInput) {
                 if (!r.frames.empty()) { b = r.inputs.front(); r.inputs.pop_front(); frame = std::move(r.frames.front()); r.frames.pop_front(); r.queueBytes -= frame.bytes.size(); have = true; }
@@ -807,7 +843,7 @@ void Decode(Request &r)
                 std::lock_guard<std::mutex> lock(r.mutex);
                 if (r.inputs.size() < 64) r.inputs.push_front(b);
                 else { r.Fail(-30, "InputCallbackBound"); }
-                if (oversized) r.needIdr.store(true);
+                if (oversized) r.needIdr.Require(IdrReason::Oversize);
                 ++r.discarded;
                 continue;
             }
@@ -1072,6 +1108,11 @@ std::string MetricsText(const RequestPtr &r)
         ",\"videoEpoch\":" + std::to_string(r ? r->videoEpoch.load(std::memory_order_acquire) : 0) +
         ",\"renderedEpoch\":" + std::to_string(r ? r->renderedEpoch.load(std::memory_order_acquire) : 0) +
         ",\"received\":" + std::to_string(r ? r->au.load() : 0) +
+        ",\"submitted\":" + std::to_string(r ? r->submitted.load() : 0) +
+        ",\"accepted\":" + std::to_string(r ? r->accepted.load() : 0) +
+        ",\"hardware\":" + Bool(r && r->hardware.load()) + (r ? r->needIdr.Metrics() : "") +
+        ",\"renderGaps\":" + std::to_string(r ? r->renderGaps.load() : 0) +
+        ",\"renderGapMs\":" + std::to_string(r ? r->renderGapMs.load() : 0) +
         ",\"codedWidth\":" + std::to_string(r ? r->width.load() : 0) + ",\"codedHeight\":" + std::to_string(r ? r->height.load() : 0) +
         ",\"rotation\":" + std::to_string(r ? (r->renderedOrientation.load() & 3) * 90 : 0) + ",\"flipped\":" + Bool(r && (r->renderedOrientation.load() & 4)) +
         ",\"orientationApplyCode\":" + std::to_string(r ? r->orientationApplyCode.load() : 0) +

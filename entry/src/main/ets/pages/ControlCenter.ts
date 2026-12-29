@@ -3,13 +3,23 @@ import { DisplayState, displayStatus, displayErrorText } from './DisplayModel';
 export interface SettingRequest {kind:string;value?:number|string;customBps?:number;enabled?:boolean;width?:number;height?:number;confirmed?:boolean;localFpsLimit?:number;}
 export interface SettingReply {seq?:number;sent?:boolean;sentMessages?:number;totalMessages?:number;remoteAck?:boolean|null;error?:string;watch?:boolean;localApplied?:boolean;inputUnreleased?:number;display?:DisplayState;cursorCaptureWire?:number;}
 interface DecoderCaps {available?:boolean;hardware?:boolean;supports720p?:boolean;supports1080p?:boolean;max720Fps?:number|null;max1080Fps?:number|null;}
-export interface DecoderSample {nowMs:number;lastFrameMs:number;decoded:number;rendered:number;received?:number;running:boolean;width?:number;height?:number;renderedEpoch?:number;videoEpoch?:number;renderSlot?:number;generation?:number;codec?:number;queueMs?:number;rtpQueueMs?:number;decoderMs?:number;arrivalToRenderMs?:number;discarded?:number;}
+export interface VideoFeedback {planned:number;sent:number;failed:number;timeout:number;}
+export interface LegacyCaptureCounters {
+  epoch:number;packets:number;padding:number;payloadBytes:number;completeAus:number;accepted:number;queueRejected:number;
+  noPicture:number;profileRejected:number;timestampRejected:number;oversizeRejected:number;otherNalRejected:number;
+  metadataRejected:number;reassemblyPli:number;gapWaitMs?:number;gapMaxMs?:number;gapRepaired?:number;
+  gapSkipped?:number;late?:number;jitterMs?:number;missing?:number;cause?:string;feedback?:VideoFeedback;
+}
+export interface DecoderSample {
+  submitted?:number;accepted?:number;hardware?:boolean;needIdr?:boolean;idrReason?:number;idrMs?:number;
+  renderGaps?:number;renderGapMs?:number;codedWidth?:number;codedHeight?:number;
+  nowMs:number;lastFrameMs:number;decoded:number;rendered:number;received?:number;running:boolean;width?:number;height?:number;renderedEpoch?:number;videoEpoch?:number;renderSlot?:number;generation?:number;codec?:number;queueMs?:number;rtpQueueMs?:number;decoderMs?:number;arrivalToRenderMs?:number;discarded?:number;}
 interface SettingRecord {seq:number;request:SettingRequest;sentMessages:number;totalMessages:number;sent:boolean;remoteAck:boolean|null;ackSupported:boolean;}
 interface RemoteReport {fps?:number;fpsLiteral?:number;quality?:number;width?:number;height?:number;customBps?:number;}
 interface MacUnlockReport {failureReason?:string;attemptCount?:number;blockReason?:string;failureCount?:number;pending?:boolean;lastFailure?:boolean;}
 interface CenterReport {macUnlock?:MacUnlockReport;remoteAutoLock?:boolean|null;autoLockSupported?:boolean;remoteLocked?:boolean|null;autoUnlockSupported?:boolean|null;privacyError?:string|null;privacyReplyError?:number|null;privacySaverError?:number|null;privacySupport?:number;privacyCurrent?:number;privacyOwned?:boolean;settings:SettingRecord[];reported:RemoteReport;syncCount:number;remoteMaxFps:number|null;remoteCapWidth:number|null;remoteCapHeight:number|null;initialFps?:number;localSessionFpsLimit:number;lastCaptureSent?:Object|null;}
 interface LossSample {expected:number;receivedUnique:number;lostEstimate:number;lossPercent:number|null;method:string;}
-export interface ConnectionInfo {method?:string|null;protocol?:string|null;}
+export interface ConnectionInfo {rttMs?:number|null;local?:string;remote?:string;method?:string|null;protocol?:string|null;}
 interface LinkSample {bytesIn?:number|null;bytesOut?:number|null;nack?:number|null;pli?:number|null;}
 export interface NetworkSample {elapsedMs:number;videoRtpBytesApprox:number;videoPackets:number;loss:LossSample;rttMs:number|null;watch:boolean;inputSent:number;center:CenterReport;settingsChannelOpen?:boolean;display?:DisplayState;link?:LinkSample|null;inputQueueMs?:number;coalescedPointer?:number;error?:string;}
 function metric(value:number|null|undefined,unit:string='',digits:number=0):string {

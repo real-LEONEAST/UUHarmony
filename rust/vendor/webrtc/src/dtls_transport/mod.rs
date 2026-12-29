@@ -59,6 +59,8 @@ pub type OnDTLSTransportStateChangeHdlrFn = Box<
 /// and received by data channels.
 #[derive(Default)]
 pub struct RTCDtlsTransport {
+    #[cfg(feature = "rtp-diagnostics")]
+    nack_writes: [std::sync::atomic::AtomicU64; 3],
     pub(crate) ice_transport: Arc<RTCIceTransport>,
     pub(crate) certificates: Vec<RTCCertificate>,
     pub(crate) setting_engine: Arc<SettingEngine>,
@@ -136,12 +138,33 @@ impl RTCDtlsTransport {
         self.state.load(Ordering::SeqCst).into()
     }
 
+    /// Peer-wide NACK packets attempted, written and failed. Automatic NACKs
+    /// originate inside the interceptor chain, below the public PC writer.
+    #[cfg(feature = "rtp-diagnostics")]
+    pub fn nack_writes(&self) -> [u64; 3] {
+        std::array::from_fn(|i| self.nack_writes[i].load(Ordering::Relaxed))
+    }
+
     /// write_rtcp sends a user provided RTCP packet to the connected peer. If no peer is connected the
     /// packet is discarded.
     pub async fn write_rtcp(
         &self,
         pkts: &[Box<dyn rtcp::packet::Packet + Send + Sync>],
     ) -> Result<usize> {
+        #[cfg(feature = "rtp-diagnostics")]
+        let count = pkts.iter().filter(|p| p.as_any().is::<rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack>()).count() as u64;
+        #[cfg(feature = "rtp-diagnostics")]
+        if count != 0 { self.nack_writes[0].fetch_add(count, Ordering::Relaxed); }
+        let result = self.write_srtcp(pkts).await;
+        #[cfg(feature = "rtp-diagnostics")]
+        if count != 0 {
+            let index = if matches!(result, Ok(n) if n > 0) { 1 } else { 2 };
+            self.nack_writes[index].fetch_add(count, Ordering::Relaxed);
+        }
+        result
+    }
+
+    async fn write_srtcp(&self, pkts: &[Box<dyn rtcp::packet::Packet + Send + Sync>]) -> Result<usize> {
         let srtcp_session = self.srtcp_session.lock().await;
         if let Some(srtcp_session) = &*srtcp_session {
             let raw = rtcp::packet::marshal(pkts)?;
