@@ -839,7 +839,7 @@ test('session diagnostics allow only fixed labels and numbers even for hostile i
     assert.ok(diagnosticText(diag).includes('target_platform=' + target + ' role=' + role));
   }
   const report = diag.render(secret, secret, secret);
-  assert.match(report, /buildTag=v1\.2\.11-macos-beta\.12-perf-key/);
+  assert.match(report, /buildTag=v1\.3\.0-rc\.1/);
   assert.match(report, /decoder_error code=-7 system=-8 decoded=10 rendered=9/);
   assert.match(report, /message=7 reason=unknown blocked=0 screens=-1 screen_types=\[-1,-1,-1,99,2\]/);
   assert.doesNotMatch(report, /hidden|token=|password=|example\.net|a{64}|private/);

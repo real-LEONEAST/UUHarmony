@@ -1114,7 +1114,7 @@ test('adaptive tabs and assistance inputs keep their unique IDs across layouts',
   }
   const assistance = page('Assistance');
   assert.equal(assistance.match(/TextInput\(.*?\.height\(this\.compact\(\)\?44:undefined\)/g)?.length, 2);
-  assert.match(assistance, /\.type\(InputType\.Password\).*\.id\('assistanceCode'\)\.accessibilityText\('临时验证码'\)/);
+  assert.match(assistance, /\.type\(InputType\.Normal\).*\.id\('assistanceCode'\)\.accessibilityText\('临时验证码'\)/);
   const terminal = page('RemoteTerminalPanel');
   assert.match(terminal, /\.id\('terminalStandaloneInput'\)/);
   assert.match(terminal, /requestFocus\('terminalStandaloneInput'\)/);
