@@ -367,3 +367,132 @@ test('stale modifier KeyUp before plain Tab is cleared and Tab sends atomic pres
   assert.equal(page.physicalKey(strayTabUp), true);
   assert.equal(strayTabUp.stopped, true);
 });
+
+function capturedCanvas(macTarget, mode='standard', accepts=true) {
+  const { api }=load();
+  const desktop=source('RemoteDesktop.ets');
+  const methods=desktop.slice(desktop.indexOf('  private hardwareGates('),desktop.indexOf('  private focusCanvas('))+
+    desktop.slice(desktop.indexOf('  private handleProxyPaste('),desktop.indexOf('  @State private desktopFileProgress'));
+  const events=[], timers=[], invalidModifiers=[];
+  const session={macTarget,selected:'test',effectiveMacModifierMode:mode};
+  const page=vm.runInNewContext(stripTypeScriptTypes(arkCode('PasteProxyModel.ts')+'\nnew class { '+methods+' }()'),{
+    ...api, session, pcHost:{supported:true}, KeySource:{Keyboard:1,JOYSTICK:2}, KeyType:{Down:1,Up:2},
+    setTimeout(fn){timers.push(fn);return timers.length;},
+  });
+  const hardware=new api.HardwareInput(batch=>{if(accepts)events.push(...batch);return accepts;},()=>macTarget);
+  Object.assign(page,{hardware, pointer:{setGate(){}}, externalKeyboard:true, canvasFocused:true,
+    visible:true, imeFocused:false, keyboard:false, dragRoom:-1, proxyPasteSeq:0,
+    inputAvailable(){return true;},inputOverlayOpen(){return false;},clearProxyPasteTimer(){}});
+  function key(code, down, meta=0, modifiers=[], consume=true) {
+    let stopped=false;
+    const handled=page.physicalKey({keyCode:code,keySource:1,type:down?1:2,metaKey:meta,
+      getModifierKeyState(names){
+        if(names.some(n=>!['Ctrl','Alt','Shift'].includes(n))){invalidModifiers.push(...names);throw Error('401');}
+        return names.every(n=>modifiers.includes(n));
+      },
+      stopPropagation(){stopped=true;}});
+    assert.equal(handled,consume,'consumption for '+code);
+    assert.equal(stopped,consume,'propagation for '+code);
+    assert.deepEqual(invalidModifiers,[]);
+  }
+  const wire=()=>events.map(e=>e.action==='kbd_press'?e.key:-e.key);
+  return { page, hardware, key, wire, timers };
+}
+
+test('both physical Meta keys and delivered desktop chords consume Down/Up once, including Mac Command',()=>{
+  for(const mac of [true,false])for(const side of [0,1]){
+    const meta=2076+side, cmd=91+side;
+    const single=capturedCanvas(mac);
+    single.key(meta,true,1);single.key(meta,true,1);single.key(meta,false);
+    assert.deepEqual(single.wire(),[cmd,-cmd]);
+    for(const vk of [67,86,65,90,88,32,9,68,69,76,83]){
+      const code=vk===32?2050:vk===9?TAB:KEY_A+vk-65;
+      const {key,wire,hardware,timers}=capturedCanvas(mac);
+      key(meta,true,1);key(code,true,1);key(code,true,1);key(code,false,1);key(meta,false);
+      assert.deepEqual(wire(),[cmd,vk,-vk,-cmd]);
+      assert.equal(hardware.pressedCount(),0);
+      assert.equal(timers.length,0);
+    }
+  }
+});
+
+test('a Meta snapshot without a Down recovers one mapped chord, with no held or repeated bare key',()=>{
+  for(const [mode,meta] of [['standard',91],['ctrl',162],['alt',164]]){
+    for(const [code,vk] of [[2019,67],[2038,86],[2049,9],[2050,32]]){
+      const {key,wire,hardware}=capturedCanvas(true,mode);
+      key(code,true,1);key(code,true,1);key(code,false,1);key(2077,false);
+      assert.deepEqual(wire(),[meta,vk,-vk,-meta]);
+      assert.equal(hardware.pressedCount(),0);
+    }
+  }
+  const win=capturedCanvas(false);
+  win.key(2038,true,1,['Ctrl']);
+  assert.equal(win.timers.length,0,'never arm the plain Ctrl+V proxy for a Meta chord');
+});
+
+test('lost Meta Up is released before a plain letter and orphan releases cannot escape to ArkUI',()=>{
+  const {key,wire}=capturedCanvas(true);
+  key(2077,true,1);key(2019,true,1);key(2019,false,1);
+  key(KEY_A,true);key(KEY_A,false);key(2077,false);key(2076,false);key(2019,false);
+  assert.deepEqual(wire(),[92,67,-67,-92,65,-65]);
+});
+
+test('Alt+Tab, Ctrl+Space, Escape, SysRq and F1-F12 keep their VKs, system-only keys stay local',()=>{
+  for(const [mod,mvk,name,code,vk] of [[2045,164,'Alt',TAB,9],[2072,162,'Ctrl',2050,32]]){
+    const {key,wire}=capturedCanvas(true);
+    key(mod,true,0,[name]);key(code,true,0,[name]);key(code,false,0,[name]);key(mod,false);
+    assert.deepEqual(wire(),[mvk,vk,-vk,-mvk]);
+  }
+  const {key,wire}=capturedCanvas(false);
+  const expected=[];
+  for(const [code,vk] of [[2070,27],[2079,44],...Array.from({length:12},(_,i)=>[2090+i,112+i])]){
+    key(code,true);key(code,false);expected.push(vk,-vk);
+  }
+  for(const local of [0,1,2,16,17,2078,2645])key(local,true,0,[],false);
+  assert.deepEqual(wire(),expected);
+});
+
+test('remote queue rejection still consumes a mapped chord, inactive canvases release and pass keys through',()=>{
+  const busy=capturedCanvas(true,'standard',false);
+  busy.key(2076,true,1);busy.key(2038,true,1);busy.key(2038,false,1);busy.key(2076,false);
+  assert.deepEqual(busy.wire(),[]);
+  for(const inactive of [{canvasFocused:false},{externalKeyboard:false},{visible:false},{imeFocused:true},
+    {inputAvailable:()=>false},{inputOverlayOpen:()=>true}]){
+    const {page,key,wire}=capturedCanvas(true);
+    key(2076,true,1);Object.assign(page,inactive);
+    key(2076,false,0,[],false);key(2038,true,1,[],false);
+    assert.deepEqual(wire(),[91,-91]);
+  }
+});
+
+test('pre-IME fallback does not arm Ctrl+V twice and unsolicited local paste never reaches a Mac',()=>{
+  const desktop=source('RemoteDesktop.ets');
+  assert.equal(desktop.split('.onKeyEvent((e:KeyEvent)=>this.physicalKey(e))').length-1,2);
+  const {key,timers}=capturedCanvas(false);
+  key(2072,true,0,['Ctrl']);key(2038,true,0,['Ctrl'],false);key(2038,true,0,['Ctrl'],false);
+  assert.equal(timers.length,1);
+  key(2038,false,0,['Ctrl']);key(2072,false);
+  const mac=capturedCanvas(true);
+  let prevented=false;
+  mac.page.handleProxyPaste('test',{preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);
+  assert.deepEqual(mac.wire(),[]);
+});
+
+test('detached canvas has the same Meta fallback, capture gate and orphan release behavior',()=>{
+  const {api}=load();
+  const detached=source('DetachedView.ets');
+  const methods=detached.slice(detached.indexOf('  private handleKey('),detached.indexOf('  private mouse('));
+  const page=vm.runInNewContext(stripTypeScriptTypes('new class { '+methods+' }()'),{
+    KeySource:{Keyboard:1},KeyType:{Down:1,Up:2}});
+  const events=[];
+  page.input=new api.HardwareInput(batch=>{events.push(...batch);return true;},()=>true);
+  page.gate=()=>{};
+  let stops=0;
+  const send=(code,type)=>page.handleKey({keyCode:code,keySource:1,type,metaKey:1,stopPropagation(){stops++;}});
+  assert.equal(send(2019,1),false);
+  page.input.setGate(true,true,true);
+  assert.equal(send(2019,1),true);assert.equal(send(2019,2),true);assert.equal(send(2077,2),true);
+  assert.deepEqual(events.map(e=>e.key),[91,67,67,91]);
+  assert.equal(stops,3);
+});
