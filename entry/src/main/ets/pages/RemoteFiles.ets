@@ -74,6 +74,55 @@ export class RemoteFiles {
        !this.status.localSaved||saved.name!==this.status.name||saved.size!==this.status.total){return '';}
     return fileUri.getUriFromPath(saved.path);
   }
+  // Only a version-checked Windows virtual file, after explicit confirmation.
+  // Never interpret the descriptor leaf as a provider URI or a remote path.
+  async saveClipboardFile(leaf:string,size:number,base64:string,valid:()=>Promise<boolean>):Promise<string>{
+    const run=this.epoch;
+    const context=this.context;
+    if(!context||!leaf||leaf.length>255||leaf.startsWith('.uu-partial-')||/[\\/:*?"<>|%\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|[. ]$/.test(leaf)||
+       /^(con|nul|prn|aux|clock\$|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i.test(leaf)||
+       !Number.isSafeInteger(size)||size<0||size>1024*1024||base64.length!==4*Math.ceil(size/3)){return '';}
+    let directory:fileIo.File|undefined=undefined;
+    let output:number|undefined=undefined;
+    let temp='';
+    try{
+      this.current(run);
+      const decoded=size===0?new Uint8Array(0):this.base64.decodeSync(base64);
+      if(decoded.byteLength!==size){return '';}
+      const folder=context.filesDir+'/received';
+      if(!await fileIo.access(folder)){await fileIo.mkdir(folder);}
+      this.current(run);
+      directory=await fileIo.open(folder,fileIo.OpenMode.READ_ONLY|fileIo.OpenMode.NOFOLLOW);
+      if(!(await fileIo.stat(directory.fd)).isDirectory()){return '';}
+      this.current(run);
+      const candidate='.uu-partial-'+util.generateRandomUUID();
+      output=filesNative.createExclusive(directory.fd,candidate);
+      temp=candidate;
+      let offset=0;
+      while(offset<size){
+        this.current(run);
+        const part=decoded.slice(offset);
+        const n=await fileIo.write(output,part.buffer,{length:part.byteLength});
+        if(n<=0||n>part.byteLength){return '';}
+        offset+=n;
+      }
+      if((await fileIo.stat(output)).size!==size){return '';}
+      await fileIo.fsync(output);
+      await fileIo.close(output);output=undefined;
+      if(!await valid()){return '';}
+      this.current(run);
+      filesNative.finishTemporary(directory.fd,temp,leaf);
+      temp='';
+      return fileUri.getUriFromPath(folder+'/'+leaf);
+    }catch(_){return '';}
+    finally{
+      if(output!==undefined){try{await fileIo.close(output);}catch(_){}}
+      if(directory){
+        if(temp){try{filesNative.finishTemporary(directory.fd,temp);}catch(_){}}
+        try{await fileIo.close(directory);}catch(_){}
+      }
+    }
+  }
   setContext(context:common.UIAbilityContext):void{this.context=context;}
   enableHistory():void{this.historyOwner=activeDataOwner();}
   private async record(state:FilesStatus, result:string, folder:string='', fingerprint:string='', branch:string[]=[]):Promise<void>{

@@ -839,7 +839,7 @@ test('session diagnostics allow only fixed labels and numbers even for hostile i
     assert.ok(diagnosticText(diag).includes('target_platform=' + target + ' role=' + role));
   }
   const report = diag.render(secret, secret, secret);
-  assert.match(report, /buildTag=v1\.3\.0-rc\.1/);
+  assert.match(report, /buildTag=v1\.3\.0(?:\s|$)/);
   assert.match(report, /decoder_error code=-7 system=-8 decoded=10 rendered=9/);
   assert.match(report, /message=7 reason=unknown blocked=0 screens=-1 screen_types=\[-1,-1,-1,99,2\]/);
   assert.doesNotMatch(report, /hidden|token=|password=|example\.net|a{64}|private/);
@@ -923,7 +923,7 @@ test('platform conflict before peer creation refreshes our participant and compe
       return {leaveRequest:{participantBinding:'registered_device'}};
     }
   },{
-    client:{view:{wallpaperAccountKey:'a',loggedIn:true,refreshes:0},async refreshDevices(force,independent){
+    client:{view:{wallpaperAccountKey:'a',loggedIn:true,refreshes:0,devices:[]},async refreshDevices(force,independent){
       assert.ok(force&&independent);this.view.refreshes++;events.push('refresh');return true;}},
     http:{RequestMethod:{POST:1},HttpDataType:{STRING:1},createHttp:()=>({
       request:async()=>({responseCode:200,result:'{}'}),destroy(){}})}
@@ -3818,6 +3818,29 @@ test('Rust fallback failure tries HTTPS polling on same candidate, then fails ov
   assert.equal(report.includes('node2.invalid'), false);
   assert.equal(report.includes('tok-1'), false);
   assert.equal(report.includes('tok-2'), false);
+});
+
+test('control refusal shows only the bounded ACK code even when disconnect fails', async () => {
+  for (const [termReason, ackCode, expected] of [
+    ['ack_rejected', 900005, '当前账号已有其他远控会话，请先断开其他会话后重试（900005）。'],
+    ['ack_rejected', 321, '信令服务拒绝了控制请求（321）。'],
+    ['ack_rejected', 0, '信令服务拒绝了控制请求（0）。'],
+    ['ack_rejected', '900005', '连接失败：signal_closed'],
+    ['ack_rejected', 1.5, '连接失败：signal_closed'],
+    ['ack_rejected', 1000000, '连接失败：signal_closed'],
+    ['ack_format_error', 900005, '连接失败：signal_closed'],
+  ]) {
+    const { session } = setup();
+    session.controlOpen = false;
+    const signal = { state: 'failed', termReason, ackCode, message: 'control_refused_or_malformed' };
+    const actions = [{kind:'close'}];
+    if (ackCode === 321) {
+      session.ws = { send: async () => { throw new Error('disconnected'); }, close: async () => {} };
+      actions.unshift({kind:'text',text:'41'});
+    }
+    await session.apply({signal,actions},session.epoch);
+    assert.equal(session.text, expected);
+  }
 });
 
 test('protocol terminal precedes cancellation and never reports the payload', async () => {

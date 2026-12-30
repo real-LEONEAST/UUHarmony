@@ -57,7 +57,7 @@ function load(options = {}) {
     if (options.replies && options.replies[command.event.action]) return JSON.stringify(options.replies[command.event.action]);
     if (command.event.action === 'status') return JSON.stringify({ incomingVersion: options.replies?.peek?.version });
     return JSON.stringify({ sent: true, sentMessages: 1, totalMessages: 1 });
-  }, () => options.mac === true, options.allowed);
+  }, () => options.mac === true, options.allowed, () => options.windows === true);
   return { client, calls, writes, logs };
 }
 
@@ -283,8 +283,43 @@ function screenshot(options = {}) {
     }),
   };
   const replies = {peek: {version: 31, format: 'png', dataBase64: 'iVBORw=='}, ...options.replies};
-  return load({...options, mac: true, image, replies});
+  return load({...options, mac: !options.windows, image, replies});
 }
+
+test('Windows receives a pure image once, skips native composites, and image opt-out preserves text', async () => {
+  const win=screenshot({windows:true});
+  await win.client.applyRemoteClipboard();
+  await win.client.applyRemoteClipboard();
+  assert.equal(win.writes.length,1);
+  assert.equal(win.client.view.writeOk,1);
+  assert.equal(win.writes[0].property.tag,'UUHarmony.remoteClipboard');
+  assert.ok(win.calls.every(c=>c.event.imageSync===true));
+  for(const extra of ['PowerPoint 12.0 Internal Shapes','WPS Presentation','HTML Format','Rich Text Format']){
+    const local=screenshot({windows:true,types:()=>['image/png',extra]});
+    await local.client.applyRemoteClipboard();
+    assert.equal(local.writes.length,0);
+    assert.equal(local.client.view.writeSkip,1);
+    assert.equal(local.logs.at(-1).at(-1),'skip_board_protected');
+    assert.ok(!JSON.stringify(local.logs).includes(extra));
+    assert.equal(local.calls.at(-1).event.action,'discard');
+  }
+  const off=screenshot({windows:true});
+  const saved=[];
+  off.client.configureImageSync(true,async value=>{saved.push(value);return true;});
+  await off.client.setImageSync(false);
+  await off.client.applyRemoteClipboard();
+  assert.equal(off.writes.length,0);
+  assert.deepEqual(saved,[false]);
+  const plain=load({windows:true,replies:{peek:{version:32,format:'text',text:'normal'}}});
+  plain.client.configureImageSync(false,async()=>true);
+  await plain.client.applyRemoteClipboard();
+  assert.deepEqual(plain.writes.map(w=>w.value),['normal']);
+  assert.ok(plain.calls.every(c=>c.event.imageSync===false));
+  const harmony=screenshot({windows:true});
+  harmony.client.windowsTarget=()=>false;
+  await harmony.client.applyRemoteClipboard();
+  assert.equal(harmony.writes.length,0);
+});
 
 test('PPT, WPS and unknown local objects survive automatic and manual PNG receipt without a payload read', async () => {
   for (const types of [['pixelMap','text/html'], ['image/png','application/x-wps-presentation'],
@@ -432,10 +467,14 @@ test('clipboard and decoder errors never expose payloads in logs or UI status',a
   sample.client.autoClipboardEnabled=true;
   await sample.client.autoPushLocal();
   await sample.client.autoApplyRemote();
-  assert.equal(sample.logs.length,1);
+  assert.equal(sample.logs.length,2);
+  assert.match(sample.logs[0][2],/clipboard_auto_read_failed/);
+  assert.equal(sample.logs[1].at(-1),'write_ok');
   assert.ok(!JSON.stringify([sample.logs,sample.client.view]).includes(secret));
   const png=screenshot({duringDecode:()=>{throw Error(secret);}});
   await png.client.applyRemoteClipboard();
+  assert.equal(png.client.view.writeFail,1);
+  assert.deepEqual(png.logs.map(line=>line.at(-1)),['decode_fail','write_fail']);
   assert.ok(!JSON.stringify([png.logs,png.client.view]).includes(secret));
   assert.ok(!JSON.stringify([png.logs,png.client.view]).includes('iVBORw=='));
 });

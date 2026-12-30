@@ -1,5 +1,61 @@
 use super::*;
 
+#[test]
+fn windows_desktop_upload_pins_download_notice_and_checks_preflight() {
+ for source in ["drop","paste"] {
+  let mut f=FileState::default();
+  let mut event=json!({"op":"list","desktopSource":source,"path":r"D:\Inbox","batchCount":1,
+    "generation":f.generation,"foreground":true,"confirmed":true});
+  for dir in ["",r"\\host\dir","D:Inbox","D:/../Inbox","D:/NUL","~/Downloads/","D:/Other"] {
+   f.observe_metadata(&nested(26,&nested(1,dir.as_bytes())));
+   assert!(f.prepare_desktop(&event,None,0).is_err());
+  }
+  f.observe_metadata(&nested(26,&nested(1,b"D:/Inbox/")));
+  event["batchCount"]=json!(9);
+  assert!(f.prepare_desktop(&event,None,0).is_err());
+  event["batchCount"]=json!(1);
+  let list=f.prepare_desktop(&event,None,0).unwrap();
+  let mut b=id(f.task,0);wire::bytes(2,b"D:/Inbox",&mut b);wire::int(4,1,&mut b);
+  response(&mut f,&list,7,b);
+  let mut upload=json!({"op":"upload","desktopSource":source,"directory":r"D:\Inbox","batchCount":1,
+   "size":4,"budget":3,"modified":0,"name":"image.png","generation":f.generation,"foreground":true,"confirmed":true});
+  assert_eq!(f.prepare_desktop(&upload,None,102).unwrap_err(),"mac_file_size_limit");
+  upload["budget"]=json!(4);
+  for bad in ["x:ads","../x","COM1.bin","bad%2f","trailing."] {
+   upload["name"]=json!(bad);
+   assert!(f.prepare_desktop(&upload,None,102).is_err());
+  }
+  upload["name"]=json!("image.png");
+  let pre=f.prepare_desktop(&upload,None,103).unwrap();
+  let mut b=id(f.task,0);wire::bytes(2,b"d:/Inbox/",&mut b);wire::int(4,1,&mut b);
+  let out=response(&mut f,&pre,7,b);
+  let packet=blob(blob(blob(&out[0].data,21).unwrap(),8).unwrap(),1).unwrap();
+  assert_eq!(text(packet,2).unwrap(),r"D:\Inbox");
+  assert_eq!(uint(packet,4),3);
+  assert!(blob(packet,6).is_some());
+ }
+}
+
+#[test]
+fn windows_clipboard_download_requires_bound_listed_regular_file() {
+ for kind in [4,5] {
+  let mut f=FileState::default();
+  let paths=vec![r"C:\Docs\one".to_owned()];
+  let mut event=json!({"op":"list","desktopSource":"copy","path":r"C:\Docs","batchCount":1,
+    "generation":f.generation,"foreground":true,"confirmed":true});
+  assert!(f.prepare_desktop(&event,None,0).is_err());
+  let list=f.prepare_desktop(&event,Some(&paths),0).unwrap();
+  let mut b=id(f.task,0);wire::bytes(2,b"C:/Docs",&mut b);wire::int(4,1,&mut b);
+  wire::bytes(3,&row(kind,"one","C:/Docs/one",9),&mut b);
+  response(&mut f,&list,7,b);
+  event["generation"]=json!(f.generation);event["op"]=json!("download");event["budget"]=json!(9);
+  event["path"]=json!(r"C:\Docs\other");
+  assert!(f.prepare_desktop(&event,Some(&paths),102).is_err());
+  event["path"]=json!(&paths[0]);
+  assert_eq!(f.prepare_desktop(&event,Some(&paths),102).is_ok(),kind==4);
+ }
+}
+
 fn desktop_list(source:&str)->(FileState,Vec<Outbound>){
  let mut f=FileState::default();f.set_mac_posix(true);
  let paths=vec!["/Users/m/Downloads/a".into()];
@@ -131,7 +187,7 @@ fn mac_drop_upload_isolated_from_mapping_and_other_file_owners(){
  assert_eq!(f.state,"canceled");
 }
 #[test]
-fn mac_drop_refuses_oversize_traversal_and_windows_and_survives_tcc(){
+fn mac_drop_refuses_oversize_traversal_and_cross_platform_paths_and_survives_tcc(){
  let (mut f,out)=desktop_list("drop");
  desktop_listing_response(&mut f,&out,0);
  let mut event=json!({"desktopSource":"drop","batchCount":9,"op":"upload","directory":"~/Downloads/","name":"../b","generation":f.generation,"foreground":true,"confirmed":true,"modified":0,"size":1,"budget":JS_MAX});
@@ -142,7 +198,7 @@ fn mac_drop_refuses_oversize_traversal_and_windows_and_survives_tcc(){
  assert_eq!(f.prepare_desktop(&event,None,111).unwrap_err(),"mac_file_size_limit");
  event["size"]=json!(1);
  f.set_mac_posix(false);
- assert_eq!(f.prepare_desktop(&event,None,112).unwrap_err(),"mac_desktop_only");
+ assert_eq!(f.prepare_desktop(&event,None,112).unwrap_err(),"unsafe_remote_path");
  f.set_mac_posix(true);
  let pre=f.prepare_desktop(&event,None,113).unwrap();
  let mut b=id(f.task,0);wire::int(4,4,&mut b);
@@ -157,6 +213,36 @@ fn host(f:&mut FileState,rid:u64,case:u32,body:Vec<u8>)->Vec<Outbound>{f.on_pack
 fn downloading(size:u64)->FileState{let mut f=listed(vec![row(4,"a.bin","/safe/a.bin",size)]);let out=f.prepare(&json!({"op":"download","path":"/safe/a.bin","foreground":true,"confirmed":true}),102).unwrap();let mut info=nested(1,b"a.bin");wire::int(2,size,&mut info);let mut b=id(f.task,0);wire::int(2,1,&mut b);wire::bytes(3,&info,&mut b);response(&mut f,&out,2,b);let mut b=id(f.task,1);wire::int(3,size,&mut b);assert_eq!(host(&mut f,900,3,b).len(),1);f}
 fn block(f:&mut FileState,k:u64,data:&[u8])->Vec<Outbound>{let mut b=id(f.task,1);wire::int(2,k,&mut b);wire::bytes(3,data,&mut b);host(f,901+k,4,b)}
 fn write_next(f:&mut FileState)->Vec<Outbound>{let c=f.read_chunk();assert_eq!(c["available"],true);f.prepare(&json!({"op":"download_written","generation":f.generation,"task":f.task,"token":c["token"],"bytes":c["bytes"]}),210).unwrap()}
+#[test]
+fn split_and_legacy_downloads_reuse_the_send_request_id() {
+ for control in [TEXT,FILE,CONTROL] {
+  let mut f=listed(vec![row(4,"a.bin","/safe/a.bin",4)]);
+  let out=f.prepare(&json!({"op":"download","path":"/safe/a.bin","foreground":true,"confirmed":true}),102).unwrap();
+  assert_eq!(out[0].channel,CONTROL);
+  let rid=out[0].request_id;
+  let task=f.task;
+  f.sent(rid,true,103);
+  let mut info=nested(1,b"a.bin");wire::int(2,4,&mut info);
+  let mut manifest=id(task,0);wire::int(2,1,&mut manifest);wire::bytes(3,&info,&mut manifest);
+  f.on_packet(control,&rpc(rid,true,2,&manifest),104).unwrap();
+  let mut ask=id(task,1);wire::int(3,4,&mut ask);
+  let response=f.on_packet(control,&rpc(rid,false,3,&ask),105).unwrap();
+  assert_eq!((response[0].channel,response[0].request_id),(CONTROL,rid));
+  let mut block=id(task,1);wire::bytes(3,b"abcd",&mut block);
+  assert!(f.on_packet(FILE,&rpc(rid,false,4,&block),106).unwrap().is_empty());
+  let ack=write_next(&mut f);
+  assert_eq!(ack[0].request_id,rid);
+  assert_eq!(f.done,4);
+  for index in [1,u64::MAX] {
+   let mut end=id(task,index);wire::int(2,1,&mut end);
+   let replies=f.on_packet(control,&rpc(rid,false,9,&end),211).unwrap();
+   if index==1 {assert_eq!(replies[0].request_id,rid);}
+  }
+  assert_eq!(f.state,"download_save_ready");
+  assert!(f.remote_done&&!f.local_saved);
+ }
+}
+
 #[test]
 fn download_labeled_manifest_replays_early_zero_index_start() {
     let mut f = listed(vec![row(4, "a.bin", "/safe/a.bin", 6)]);

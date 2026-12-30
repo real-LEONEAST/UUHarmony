@@ -572,15 +572,22 @@ class SessionClient {
     return this.desktopSlot===client.activeSlot()&&this.desktopDevice===this.selected&&this.ownedMacDesktopActive(false)&&!!this.desktopAccount&&
       this.desktopAccount===(client.view.accountIdentity||client.view.wallpaperAccountKey);
   }
+  get windowsClipboardOwner():boolean{
+    return this.windowsTarget&&!this.watch&&!this.dataOnly&&!this.detailOwner&&!this.assistancePending&&
+      this.selected!=='assistance'&&this.desktopSlot===client.activeSlot()&&this.desktopDevice===this.selected&&
+      !!this.desktopAccount&&this.desktopAccount===(client.view.accountIdentity||client.view.wallpaperAccountKey)&&
+      !client.view.suspended&&this.foreground&&this.busy&&!this.closing&&this.controlOpen&&this.controlEcho&&this.peerGeneration>0&&
+      client.view.devices.some((d)=>d.key===this.selected&&!d.current&&d.fields['platform']===1&&d.fields['status']==='CONNECTED');
+  }
   // While dragging from another PC window the source may still own focus.
   // Only stage the confirmation then. Every FILE command requires active focus.
-  get desktopDropEligible():boolean{return this.macClipboardOwner&&this.firstFrame&&this.filesReady;}
+  get desktopDropEligible():boolean{return (this.macClipboardOwner||this.windowsClipboardOwner)&&this.firstFrame&&this.filesReady;}
   get desktopFilesReady():boolean{return this.desktopDropEligible&&this.windowActive;}
   private macFilesForbidden(command:AdvancedCommand):boolean {
     if(command.op.startsWith('peer_files_')&&command.event){
       const event=command.event as FilesEvent;
       if(event.desktopSource!==undefined){
-        if(event.op==='cancel'){return !this.ownedMacToolsAllowed||this.dataOnly||event.clipboardRevision!==this.clipboardRevision;}
+        if(event.op==='cancel'){return !(this.ownedMacToolsAllowed||this.windowsClipboardOwner)||this.dataOnly||event.clipboardRevision!==this.clipboardRevision;}
         return !this.desktopFilesReady||event.clipboardRevision!==this.clipboardRevision;
       }
     }
@@ -640,7 +647,8 @@ class SessionClient {
         return;
       }
       const payload=clipboard?JSON.stringify({op:command.op,event:command.event,roomGeneration:this.peerGeneration,clipboardRevision:revision}):
-        this.macTarget&&(command.op==='peer_advanced'||command.op.startsWith('peer_files_'))?JSON.stringify({op:command.op,event:command.event,roomGeneration:this.peerGeneration}):JSON.stringify(command);
+        ((this.macTarget&&command.op==='peer_advanced')||
+        (command.op.startsWith('peer_files_')&&(this.macTarget||(command.event as FilesEvent)?.desktopSource!==undefined)))?JSON.stringify({op:command.op,event:command.event,roomGeneration:this.peerGeneration}):JSON.stringify(command);
       result=await invoke(payload);
       if(run!==this.epoch||room!==this.peerGeneration||this.closing){result='{"error":"session_changed"}';return;}
       if(changing||(this.macTarget&&command.op==='peer_advanced')){
@@ -1357,7 +1365,7 @@ class SessionClient {
     this.unlockDevice=this.unlockSlot>=0?deviceKey:'';
     // Remember the room owner even if it opens in watch mode. Access still
     // requires the current control role and never grants unlock privileges.
-    this.desktopSlot=expectedMac&&this.macTools&&!this.dataOnly&&deviceKey!=='assistance'?client.activeSlot():-1;
+    this.desktopSlot=((expectedMac&&this.macTools)||this.windowsTarget)&&!this.dataOnly&&deviceKey!=='assistance'?client.activeSlot():-1;
     this.desktopDevice=this.desktopSlot>=0?deviceKey:'';
     this.desktopAccount=this.desktopSlot>=0?(client.view.accountIdentity||client.view.wallpaperAccountKey||''):'';
     if(!retryH264){this.decoderOverride=-1;this.codecFallbackAttempted=false;this.hevcJoin2002Retries=0;this.deviceCodecOverride=this.videoPreferences?.loadDeviceCodec(deviceKey)===1?1:-1;}
@@ -1579,6 +1587,8 @@ class SessionClient {
   private signalSnapshot:SignalSnapshot|undefined=undefined;
   private async apply(r:Reply,run:number):Promise<void>{
     if(run!==this.epoch){return;}
+    const ack=r.signal?.termReason==='ack_rejected'?r.signal.ackCode:undefined;
+    const refusal=ack!==undefined&&Number.isInteger(ack)&&ack>=0&&ack<=999999?'signal_ack_'+String(ack):'';
     if(r.signal){
       this.connectionPhase=r.signal.state;
       this.signalSnapshot={state:r.signal.state,ackCode:r.signal.ackCode,socketConnected:r.signal.socketConnected,controlAck:r.signal.controlAck,
@@ -1600,7 +1610,7 @@ class SessionClient {
         if(!this.controlOpen){
           if(r.signal.state==='engine_wait'){this.show(this.pollingSig?'正在建立 HTTPS 轮询信令':this.rustSig?'正在建立信令直连':'正在握手信令');}
           else if(r.signal.state==='socket_wait'){this.show('信令已连接，正在确认会话');}
-          else{this.show(r.signal.state+' · '+r.signal.message);}
+          else{this.show(refusal?remoteFailureMessage(refusal):r.signal.state+' · '+r.signal.message);}
         }
       }
       if(!this.wsEngineConfirmed&&SessionClient.engineConfirmedState(r.signal.state)){
@@ -1624,12 +1634,15 @@ class SessionClient {
           if(this.pollingSig){ok=this.pollingClient?.sendText(a.text||'')===true;}
           else if(this.rustSig){ok=await this.sendRust('text',a.text||'');}
           else if(this.ws){ok=await this.ws.send(a.text||'');}
+        }catch(error){
+          if(!refusal||a.text!=='41'){throw error as Error;}
         }finally{
           if(!ok&&run===this.epoch&&(a.text==='40'||a.text?.startsWith('451-11['))){
             diag.addSignalTerminal(run,a.text==='40'?'send_40_failed':'send_control_failed',this.signalSnapshot);
           }
         }
-        if(!ok){throw new Error('send_failed');}
+        // A failed best-effort disconnect must not hide the control refusal.
+        if(!ok&&!(refusal&&a.text==='41')){throw new Error('send_failed');}
         if((a.text||'').startsWith('42')){hilog.info(0x0303,'UUS5','peer_summary=soac_send_submitted');}
       }
       else if(a.kind==='binary'&&(this.ws!==undefined||this.rustSig||this.pollingSig)){
@@ -1646,7 +1659,11 @@ class SessionClient {
         }
         if(!sent){throw new Error('send_failed');}
       }
-      else if(a.kind==='close'){const reason=r.signal?.state==='timed_out'?'signal_timeout':'signal_closed';await this.cancel(this.portMappingOptions?(r.signal?.message||reason):reason);return;}
+      else if(a.kind==='close'){
+        if(refusal){await this.cancel(refusal,'signal_closed');return;}
+        const reason=r.signal?.state==='timed_out'?'signal_timeout':'signal_closed';
+        await this.cancel(this.portMappingOptions?(r.signal?.message||reason):reason);return;
+      }
       a.text='';a.base64='';a.url='';a.headers={};
     }
     if(run!==this.epoch){return;}
@@ -2358,7 +2375,7 @@ class SessionClient {
       this.mappingReady=false;
       this.mappingRules.forEach((rule:PortMappingOptions)=>{
         const status=this.mappingStates.get(rule.ruleId);
-        this.publishMapping({ruleId:rule.ruleId,state:normal?'idle':'error',activeConnections:0,lastError:normal?'':reason,bytesSent:status?.bytesSent,bytesReceived:status?.bytesReceived});
+        this.publishMapping({ruleId:rule.ruleId,state:normal?'idle':'error',activeConnections:0,lastError:normal?'':reason.startsWith('signal_ack_')?remoteFailureMessage(reason):reason,bytesSent:status?.bytesSent,bytesReceived:status?.bytesReceived});
       });
       this.mappingRules.clear();this.mappingStates.clear();
       // Notify page observers only after the terminal room state is visible.

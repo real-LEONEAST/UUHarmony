@@ -7,12 +7,19 @@ struct Lab { clipboard_watch:bool, assistance:bool, takeover_token:Option<String
 impl Lab {
  fn joined(&self)->bool { self.room_generation!=0 || self.signal.active() }
  fn mac_tool_room(&self,c:&Core)->bool{
-  self.mac_target && !self.assistance && !self.mac_watch && !self.mapping_stopping
+  self.mac_target && self.owned_tool_room(c)
+ }
+ fn desktop_file_room(&self,c:&Core)->bool{
+  self.capture_type==1 && !self.clipboard_watch && self.owned_tool_room(c)
+ }
+ fn owned_tool_room(&self,c:&Core)->bool{
+  !self.assistance && !self.mac_watch && !self.mapping_stopping
     && self.room_generation!=0 && self.signal.active() && c.logged() && !c.suspended
     && self.leave.as_ref().is_some_and(|room|room.accepted && room.source==LeaveSource::Owned
       && room.owner==c.account.user_id && room.client==c.id.client_id
       && self.targets.iter().any(|dev|dev["device_id"].as_str()==Some(&room.device)
-        && dev["platform"]==4 && crate::devices::mac_desktop(dev)
+        && (if self.mac_target {dev["platform"]==4 && crate::devices::mac_desktop(dev)}
+            else {dev["platform"]==1 && !harmony_host(dev)})
         && desktop_allowed(dev,&c.id.device_id,&c.id.previous_mobile_device_id)))
  }
  fn mac_wallpaper_target(&self,c:&Core,v:&Value)->Option<&Value>{
@@ -365,16 +372,18 @@ pub fn dispatch(c:&mut Core,v:Value)->Value{
             return err("clipboard_desktop_required")
         }
         let mut request=v;
-        request["allowFileOffers"]=json!(l.mac_tool_room(c)&&!l.clipboard_watch);
+        request["allowFileOffers"]=json!(l.desktop_file_room(c));
         return crate::peer::call(request)
       }
       "peer_terminal"|"peer_files_prepare"|"peer_files_status"|"peer_files_read"=>{
         let handle=account_lab(c.slot);let l=handle.lock().unwrap();
         let mut request=v;
         // The peer worker is shared by slots. Never trust a bridge-supplied generation.
-        request["toolRoom"]=json!(if l.mac_tool_room(c){l.room_generation}else{0});
-        if request["event"].get("desktopSource").is_some() &&
-           (!l.mac_tool_room(c)||l.capture_type!=1||l.clipboard_watch||
+        let desktop=request["event"].get("desktopSource").is_some();
+        let owned=if desktop{l.desktop_file_room(c)}else{l.mac_tool_room(c)};
+        request["toolRoom"]=json!(if owned{l.room_generation}else{0});
+        if desktop &&
+           (!owned||
             request["roomGeneration"].as_u64()!=Some(l.room_generation)){
           return err("mac_desktop_only")
         }
@@ -1416,6 +1425,37 @@ pub fn cleanup(){
   let cancelled=dispatch(&mut c,json!({"op":"session_cancel"}));
   assert!(cancelled["leaveRequest"].is_object());
   assert_eq!(dispatch(&mut c,json!({"op":"peer_files_status"}))["error"],"mac_desktop_only");
+  *lab().lock().unwrap()=Lab::default();
+ }
+
+ #[test]
+ fn windows_desktop_files_require_accepted_live_owner_and_non_harmony_host() {
+  let _scenario=TEST_LAB_SCENARIO.lock().unwrap_or_else(|e|e.into_inner());
+  *lab().lock().unwrap()=Lab::default();
+  let mut c=core();
+  let key=refresh(&mut c);
+  select(&mut c,&key);
+  let issued=join(&mut c,&key);
+  assert_eq!(reply(&mut c,&issued,Some(json!(1)))["joinPassed"],true);
+  let generation=lab().lock().unwrap().room_generation;
+  assert!(lab().lock().unwrap().desktop_file_room(&c));
+  assert!(!lab().lock().unwrap().mac_tool_room(&c));
+  for source in ["copy","paste","drop"] {
+   let mut event=json!({"op":"peer_files_prepare","roomGeneration":generation,
+     "event":{"desktopSource":source,"op":"list"}});
+   assert_ne!(dispatch(&mut c,event.clone())["error"],"mac_desktop_only");
+   event["roomGeneration"]=json!(generation+1);
+   assert_eq!(dispatch(&mut c,event.clone())["error"],"mac_desktop_only");
+   event["roomGeneration"]=json!(generation);
+   for mode in ["watch","assist","file","harmony","owner"] {
+    {let h=lab();let mut l=h.lock().unwrap();
+     l.clipboard_watch=mode=="watch";l.assistance=mode=="assist";l.capture_type=if mode=="file"{5}else{1};
+     for dev in &mut l.targets{dev["os"]=json!(if mode=="harmony"{"HarmonyOS"}else{"Windows"});}
+     l.leave.as_mut().unwrap().owner=if mode=="owner"{"other".into()}else{c.account.user_id.clone()};}
+    assert_eq!(dispatch(&mut c,event.clone())["error"],"mac_desktop_only");
+   }
+   lab().lock().unwrap().leave.as_mut().unwrap().owner=c.account.user_id.clone();
+  }
   *lab().lock().unwrap()=Lab::default();
  }
 

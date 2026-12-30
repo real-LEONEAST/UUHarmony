@@ -7,7 +7,7 @@ import { PcFileRoute, pcFileWindows } from '../pc/PcFileWindows';
 import { AdvancedCommand } from './AdvancedClient';
 import { FileEntry, FilesCommand, FilesStatus, RemoteFiles } from './RemoteFiles';
 import { session } from './SessionClient';
-import { UiColor, UiSpace, UiFont } from './UiFoundation';
+import { UiColor, UiSpace, UiFont, UiStatusBadge } from './UiFoundation';
 import { PcTransferHistory } from './TransferHistory';
 import { macParentDirectory, normalizeMacRemotePath } from './RemoteFilesModel';
 
@@ -33,6 +33,7 @@ struct PcFileWindow {
   @State private statusText: string = '正在连接远端电脑…';
   @State private progress: number = 0;
   @State private transfer: string = '';
+  @State private transferMode: string = '';
   @State private canReconnect: boolean = false;
   private route: PcFileRoute | undefined = undefined;
   private context: common.UIAbilityContext | undefined = undefined;
@@ -141,6 +142,7 @@ struct PcFileWindow {
       this.remoteEntries = this.sorted(state.entries);
     }
     this.progress = state.total > 0 ? Math.min(100, state.transferred * 100 / state.total) : 0;
+    this.transferMode = state.mode;
     this.transfer = this.remoteBusy && state.mode !== 'list' && state.name ?
       state.name + ' · ' + this.bytes(state.transferred) + ' / ' + this.bytes(state.total) : '';
     const key = state.generation + ':' + state.task;
@@ -310,26 +312,33 @@ struct PcFileWindow {
     if (item && root && this.connected && !this.remoteBusy) { this.files.download(item, false, this.localFolder, root); }
   }
 
+  @Styles
+  private toolButton() {
+    .height(38).padding({left:UiSpace.gap,right:UiSpace.gap}).borderRadius(UiSpace.controlRadius)
+  }
+
   @Builder private pane(local: boolean) {
-    Column({space: 8}) {
-      Row({space: 12}) {
-        Text(local ? '本机 · HarmonyOS' : this.targetName).fontSize(UiFont.heading).fontWeight(FontWeight.Bold)
+    Column({space: UiSpace.gapSm}) {
+      Row({space: UiSpace.gapSm}) {
+        SymbolGlyph(local ? $r('sys.symbol.folder') : $r('sys.symbol.display'))
+          .fontSize(UiFont.heading).fontColor([UiColor.primary]).accessibilityLevel('no')
+        Text(local ? '本机' : this.targetName).fontSize(UiFont.heading).fontWeight(FontWeight.Medium)
           .fontColor(UiColor.text).layoutWeight(1).maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis})
         if (local) {
-          Button('接收位置').enabled(!this.localLoading && !this.remoteBusy).onClick(() => { this.defaultFolder(true); })
-          Button('选择文件夹').enabled(!this.localLoading && !this.remoteBusy).onClick(() => { this.chooseFolder(); })
+          Button('接收位置',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).enabled(!this.localLoading && !this.remoteBusy).onClick(() => { this.defaultFolder(true); })
+          Button('选择文件夹',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).enabled(!this.localLoading && !this.remoteBusy).onClick(() => { this.chooseFolder(); })
         } else {
-          Button('浏览位置').enabled(this.connected && !this.remoteBusy).onClick(() => { this.goRemote(''); })
+          Button('浏览位置',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).enabled(this.connected && !this.remoteBusy).onClick(() => { this.goRemote(''); })
         }
       }.width('100%')
       Row({space: 8}) {
-        Button('上一级').accessibilityText(local ? '本机上一级目录' : '远端上一级目录').enabled(local ? !!this.localRoot && this.localFolder !== this.localRoot &&
+        Button('上一级',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).accessibilityText(local ? '本机上一级目录' : '远端上一级目录').enabled(local ? !!this.localRoot && this.localFolder !== this.localRoot &&
           !this.localLoading && !this.remoteBusy : !!this.remoteFolder && this.connected && !this.remoteBusy)
           .onClick(() => {
             if (local) { this.readLocal(this.localFolder.slice(0, this.localFolder.lastIndexOf('/'))); }
             else { this.parentRemote(); }
           })
-        Button('刷新').accessibilityText(local ? '刷新本机目录' : '刷新远端目录').enabled(local ? !!this.localFolder && !this.localLoading : this.connected && !this.remoteBusy)
+        Button('刷新',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).accessibilityText(local ? '刷新本机目录' : '刷新远端目录').enabled(local ? !!this.localFolder && !this.localLoading : this.connected && !this.remoteBusy)
           .onClick(() => { if (local) { this.readLocal(this.localFolder); } else { this.files.list(this.remoteFolder); } })
         if (local && this.localFolder && !this.canReceiveHere()) {
           Text('发送文件夹').fontSize(UiFont.caption).fontColor(UiColor.secondary)
@@ -342,15 +351,26 @@ struct PcFileWindow {
           .enabled(!this.remoteBusy && (local ? !this.localLoading : this.connected))
           .onChange((value: string) => { if (local) { this.localAddress = value; } else { this.remoteAddress = value; } })
           .onSubmit(() => { if (local) { this.goLocal(); } else { this.goRemote(this.remoteAddress); } })
-        Button('前往').accessibilityText(local ? '前往本机路径' : '前往远端路径').enabled(!this.remoteBusy && (local ? !this.localLoading : this.connected))
+        Button('前往',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.primary).backgroundColor(UiColor.primarySoft).accessibilityText(local ? '前往本机路径' : '前往远端路径').enabled(!this.remoteBusy && (local ? !this.localLoading : this.connected))
           .onClick(() => { if (local) { this.goLocal(); } else { this.goRemote(this.remoteAddress); } })
       }.width('100%')
       if (local && this.localMessage) { Text(this.localMessage).fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%') }
       Row() {
-        Text('名称').layoutWeight(1).fontColor(UiColor.secondary)
-        Text('大小').width(86).textAlign(TextAlign.End).fontColor(UiColor.secondary)
-      }.width('100%').padding({left: 12, right: 12, top: 6, bottom: 6})
-      List() {
+        Text('名称').layoutWeight(1).fontSize(UiFont.caption).fontColor(UiColor.secondary)
+        Text('大小').width(86).textAlign(TextAlign.End).fontSize(UiFont.caption).fontColor(UiColor.secondary)
+      }.width('100%').padding({left: UiSpace.gap, right: UiSpace.gap, top: 6, bottom: 6})
+        .backgroundColor(UiColor.neutralSoft).borderRadius(UiSpace.keyRadius)
+      List({space: 4}) {
+        if ((local ? this.localEntries.length : this.remoteEntries.length) === 0) {
+          ListItem() {
+            Column({space: UiSpace.gapSm}) {
+              SymbolGlyph($r('sys.symbol.folder')).fontSize(UiFont.title).fontColor([UiColor.secondary]).accessibilityLevel('no')
+              Text(local ? (this.localLoading?'正在读取目录…':this.localFolder?'当前目录为空':'选择本机目录后可收发文件') :
+                (!this.connected?'等待连接远端':this.remoteBusy?'正在读取目录…':'当前目录为空'))
+                .fontSize(UiFont.bodySm).fontColor(UiColor.secondary).textAlign(TextAlign.Center)
+            }.padding(UiSpace.panel).width('100%')
+          }
+        }
         ForEach(local ? this.localEntries : this.remoteEntries, (item: FileEntry) => {
           ListItem() {
             Row({space: 8}) {
@@ -366,7 +386,7 @@ struct PcFileWindow {
                   SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([UiColor.secondary]).accessibilityLevel('no')
                 }.width(86).justifyContent(FlexAlign.End)
               }
-            }.width('100%').height(36).padding({left: 12, right: 12})
+            }.width('100%').height(40).padding({left: UiSpace.gap, right: UiSpace.gap})
               .backgroundColor(item.path === (local ? this.left : this.right) ? UiColor.primarySoft : UiColor.surface)
               .borderRadius(UiSpace.keyRadius).accessibilityGroup(true)
               .accessibilityText((local ? '本机' : '远端') + (this.regular(item) ? '文件，' + item.name + '，' + this.bytes(item.size) : '进入文件夹，' + item.name))
@@ -375,11 +395,7 @@ struct PcFileWindow {
           }
         }, (item: FileEntry) => item.path)
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
-      if ((local ? this.localEntries.length : this.remoteEntries.length) === 0) {
-        Text(local && !this.localFolder ? '选择本机目录后可收发文件' : '当前没有文件')
-          .fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')
-      }
-    }.layoutWeight(1).height('100%').padding(12).borderRadius(UiSpace.radius).backgroundColor(UiColor.surface)
+    }.layoutWeight(1).height('100%').padding(UiSpace.gap).borderRadius(UiSpace.radius).backgroundColor(UiColor.surface)
   }
 
   build() {
@@ -387,34 +403,41 @@ struct PcFileWindow {
     if (this.historyOpen) {
       PcTransferHistory({onClose: () => { this.historyOpen = false; }})
     } else {
-    Column({space: 10}) {
-      Row({space: 10}) {
-        Button('发送到远端 →').accessibilityText('发送所选文件到远端').enabled(this.connected && !this.remoteBusy && !!this.left && !!this.remoteFolder)
+    Column({space: UiSpace.gap}) {
+      Scroll() {
+      Row({space: UiSpace.gapSm}) {
+        Button('发送到远端 →',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary).accessibilityText('发送所选文件到远端').enabled(this.connected && !this.remoteBusy && !!this.left && !!this.remoteFolder)
           .onClick(() => { this.sendSelected(); })
-        Button('← 接收到本机').accessibilityText('接收所选文件到本机').enabled(this.connected && !this.remoteBusy && !!this.right && this.canReceiveHere() && !this.localLoading)
+        Button('← 接收到本机',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.onPrimary).backgroundColor(UiColor.primary).accessibilityText('接收所选文件到本机').enabled(this.connected && !this.remoteBusy && !!this.right && this.canReceiveHere() && !this.localLoading)
           .onClick(() => { this.receiveSelected(); })
         if (this.galleryEnabled) {
-          Button('从图库发送').enabled(this.connected && !this.remoteBusy && !!this.remoteFolder)
+          Button('从图库发送',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).enabled(this.connected && !this.remoteBusy && !!this.remoteFolder)
             .onClick(() => { this.sendGallery(); })
         }
-        Blank()
-        Button('传输历史').onClick(() => { this.historyOpen = true; })
-        if (this.canReconnect) { Button('重新连接').onClick(() => { this.connect(); }) }
-        if (this.remoteBusy) { Button('取消任务').onClick(() => { this.files.cancel(); }) }
-      }.width('100%')
-      Row({space: 12}) { this.pane(true); this.pane(false) }.width('100%').layoutWeight(1)
-      Column({space: 4}) {
-        Row({space: 12}) {
-          Text('传输状态').fontSize(UiFont.heading).fontWeight(FontWeight.Medium).fontColor(UiColor.text)
-          Text(this.transfer || this.statusText).fontSize(UiFont.caption).fontColor(UiColor.secondary)
+        Button('传输历史',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).onClick(() => { this.historyOpen = true; })
+        if (this.canReconnect) { Button('重新连接',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.text).backgroundColor(UiColor.neutralSoft).onClick(() => { this.connect(); }) }
+        if (this.remoteBusy) { Button('取消任务',{type:ButtonType.Normal}).toolButton().fontSize(UiFont.caption).fontColor(UiColor.error).backgroundColor(UiColor.errorSoft).onClick(() => { this.files.cancel(); }) }
+      }
+      }.width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+      Row({space: UiSpace.gap}) { this.pane(true); this.pane(false) }.width('100%').layoutWeight(1)
+      Column({space: UiSpace.gapSm}) {
+        Row({space: UiSpace.gap}) {
+          UiStatusBadge({label:this.connected?'已连接':this.canReconnect?'已断开':'连接中',tone:this.connected?'online':'unknown'})
+          Text(this.transfer?(this.transferMode==='upload'?'正在上传':'正在下载'):'传输状态')
+            .fontSize(UiFont.body).fontWeight(FontWeight.Medium).fontColor(UiColor.text)
+          Text(this.transfer || this.statusText).fontSize(UiFont.bodySm).fontColor(UiColor.secondary)
             .layoutWeight(1).maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis})
+          if(this.transfer){
+            Text(Math.round(this.progress)+'%').fontSize(UiFont.body).fontWeight(FontWeight.Medium).fontColor(UiColor.primary)
+          }
         }.width('100%')
         if (this.remoteBusy && this.transfer) {
           Progress({value: this.progress, total: 100, type: ProgressType.Linear}).width('100%')
+            .color(UiColor.primary).backgroundColor(UiColor.neutralSoft)
+          Text(this.statusText).fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%').maxLines(1)
         }
-        if (this.transfer) { Text(this.statusText).fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%') }
-      }.width('100%').padding(12).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
-    }.width('100%').height('100%').padding(14).backgroundColor(UiColor.background)
+      }.width('100%').padding(UiSpace.gap).backgroundColor(UiColor.surface).borderRadius(UiSpace.radius)
+    }.width('100%').height('100%').padding(UiSpace.panel).backgroundColor(UiColor.background)
     }
     }.width('100%').height('100%')
   }

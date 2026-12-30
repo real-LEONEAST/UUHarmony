@@ -38,7 +38,18 @@ fn s<'a>(v:&'a Value,k:&str)->Result<&'a str,String>{v[k].as_str().ok_or_else(||
 fn n(v:&Value,k:&str)->Result<u64,String>{v[k].as_u64().filter(|n|*n<=JS_MAX).ok_or_else(||format!("invalid_{k}"))}
 fn code(b:&[u8],field:u32)->Result<(),String>{if uint(b,field)==1{Ok(())}else{Err(format!("remote_file_error_{}",uint(b,field)))}}
 impl FileState{
- pub fn observe_metadata(&mut self,data:&[u8]){if let Some(body)=blob(data,26){if let Ok(reported)=text(body,1){if !self.tools_blocked && (if self.mac_posix {mac_path(&reported)} else {path(&reported)}).is_ok(){self.download_path=reported;}}}}
+ pub fn observe_metadata(&mut self,data:&[u8]){
+  if self.tools_blocked{return}
+  if let Some(body)=blob(data,26){
+   if let Ok(reported)=text(body,1){
+    if (if self.mac_posix{mac_path(&reported)}else{path(&reported)}).is_ok(){self.download_path=reported;}
+   }
+  }
+ }
+ fn desktop_inbox(&self,dir:&str)->bool{
+  if self.mac_posix{return dir=="~/Downloads/"}
+  crate::mac_desktop_files::windows_path(&self.download_path).is_some_and(|p|p==dir)
+ }
  pub fn set_tools_blocked(&mut self,blocked:bool,now:u64)->Vec<Outbound>{
   if self.tools_blocked==blocked{return vec![]}
   self.tools_blocked=blocked;
@@ -79,7 +90,7 @@ impl FileState{
  fn abort(&mut self,now:u64)->Vec<Outbound>{
   #[cfg(any(test,target_env="ohos"))]self.revocation.send_replace(());
   let mut out=vec![];let active=self.busy();self.pending=None;
-  if active&&(self.mode=="upload"||self.mode=="download")&&!(self.mac_posix&&self.state=="upload_preflight"){
+  if active&&(self.mode=="upload"||self.mode=="download")&&!((self.mac_posix||self.desktop_source.is_some())&&self.state=="upload_preflight"){
    let index=if self.mode=="download"{self.download_index}else{1};
    for (&block,b) in &self.blocks{let mut r=id(self.task,index);wire::int(2,block,&mut r);wire::int(3,7,&mut r);out.push(self.reply(b.rid,4,r));}
    if let Some(rid)=self.file_end{let mut r=id(self.task,index);wire::int(2,7,&mut r);out.push(self.reply(rid,6,r));}
@@ -132,9 +143,9 @@ impl FileState{
   self.read_chunk()
  }
  pub fn prepare_desktop(&mut self,v:&Value,paths:Option<&[String]>,now:u64)->Result<Vec<Outbound>,String>{
-  use crate::mac_desktop_files::{parent,MAX_BYTES,MAX_FILES};
+  use crate::mac_desktop_files::{parent,windows_path,MAX_BYTES,MAX_FILES};
   let source=s(v,"desktopSource")?;
-  if !self.mac_posix||!matches!(source,"paste"|"copy"|"drop"){return Err("mac_desktop_only".into())}
+  if !matches!(source,"paste"|"copy"|"drop"){return Err("mac_desktop_only".into())}
   if n(v,"generation")?!=self.generation{return Err("stale_file_generation".into())}
   let op=s(v,"op")?;
   if self.desktop_revoked()||(op!="list"&&self.desktop_source.is_some()&&self.desktop_scope_revoked()){
@@ -153,24 +164,28 @@ impl FileState{
   match op{
    "list"=>{
     let path=s(v,"path")?;
-    if !(if upload{path=="~/Downloads/"}else{
+    if !(if upload{self.desktop_inbox(path)}else if !self.mac_posix{
+     paths.is_some_and(|items|items.iter().any(|p|windows_path(p).as_ref()==Some(p)&&p.rsplit_once('\\').is_some_and(|(dir,_)|dir==path&&dir.len()>2)))
+    }else{
      paths.is_some_and(|items|items.iter().any(|p|parent(p).as_deref()==Some(path)))
     }){return Err("unsafe_remote_path".into())}
    },
    "upload" if upload=>{
-    if s(v,"directory")?!="~/Downloads/"{return Err("unsafe_remote_path".into())}
+    if !self.desktop_inbox(s(v,"directory")?){return Err("unsafe_remote_path".into())}
+    if !self.mac_posix&&windows_path(&join(s(v,"directory")?,s(v,"name")?)?).is_none(){return Err("unsafe_remote_name".into())}
     if s(v,"name")?.contains('%'){return Err("unsafe_remote_name".into())}
     if n(v,"size")?>n(v,"budget")?.min(MAX_BYTES){return Err("mac_file_size_limit".into())}
    },
    "download" if !upload=>{
     let path=s(v,"path")?;
-    if !paths.is_some_and(|items|items.iter().any(|p|p==path))
-      ||!self.mac_home.as_ref().is_some_and(|home|path.strip_prefix(home).is_some_and(|p|p.starts_with('/'))){
+    let bound=if self.mac_posix {self.mac_home.as_ref().is_some_and(|home|path.strip_prefix(home).is_some_and(|p|p.starts_with('/')))}
+      else {windows_path(path).as_deref()==Some(path)&&path.rsplit_once('\\').is_some_and(|(dir,_)|same_path(dir,&self.listed))};
+    if !bound||!paths.is_some_and(|items|items.iter().any(|p|if self.mac_posix{p==path}else{same_path(p,path)})){
      return Err("mac_file_home_unverified".into())
     }
     // The generic downloader also accepts links (kind 5). Reject a duplicate
     // path so it cannot reselect another row after checking a regular file.
-    let mut rows=self.entries.iter().filter(|e|e["path"]==path);
+    let mut rows=self.entries.iter().filter(|e|if self.mac_posix{e["path"]==path}else{e["path"].as_str().is_some_and(|p|same_path(p,path))});
     let entry=rows.next().filter(|e|e["kind"]==4&&rows.next().is_none()).ok_or("download_requires_listed_file")?;
     if n(entry,"size")?>n(v,"budget")?.min(MAX_BYTES){return Err("mac_file_size_limit".into())}
    },
@@ -261,6 +276,7 @@ impl FileState{
    else {let root=p.replace('\\',"/");if root!="/"&&!(root.len()==3&&root.as_bytes()[0].is_ascii_alphabetic()&&root.ends_with(":/")){return Err("invalid_drive_entry".into())}}
    }
    let size=uint(r,3);let modified=uint(r,4);if size>JS_MAX||modified>JS_MAX{return Err("file_size_outside_js_safe_range".into())}if ![0,2,3,4,5].contains(&kind){return Err("unsupported_file_entry".into())}
+   let p=if !self.mac_posix&&self.desktop_source.is_some(){p.replace('/',"\\")}else{p};
    Ok(json!({"kind":kind,"name":nm,"size":size,"modified":modified,"path":p}))
   }).collect()
  }
@@ -268,7 +284,10 @@ impl FileState{
   if self.entries.iter().any(|e|e["name"].as_str().is_some_and(|n|if self.mac_posix{n==self.name}else{n.eq_ignore_ascii_case(&self.name)})){return Err("remote_name_exists_no_overwrite".into())}
   if self.desktop_source.is_some(){self.entries.clear();}
   let mut info=nested(1,self.name.as_bytes());wire::int(2,self.total,&mut info);wire::int(3,self.modified,&mut info);
-  let destination=if self.desktop_source.is_some(){"~/Downloads/"}else{&self.directory};
+  let destination=if self.desktop_source.is_none(){&self.directory}else if self.mac_posix{"~/Downloads/"}else{
+   if !self.desktop_inbox(&self.directory){return Err("upload_directory_changed".into())}
+   &self.directory
+  };
   let mut b=id(self.task,0);wire::bytes(2,destination.as_bytes(),&mut b);wire::bytes(3,&info,&mut b);
   // FOS_SKIP=3. Never request overwrite(1), duplicate(2), resume(4), folder creation or deletion.
   wire::int(4,3,&mut b);wire::bytes(6,&compressed(&nested(1,&info))?,&mut b);wire::bytes(7,format!("harmony-{}-{}",self.generation,self.task).as_bytes(),&mut b);
@@ -293,7 +312,10 @@ impl FileState{
     }else{
      if p.stage=="listing"&&reported==":/"{reported.clear();}
      if !reported.is_empty(){path(&reported)?;}
-     if p.stage=="upload_preflight"&&!same_path(&reported,&self.directory){return Err("upload_directory_changed".into())}
+     if self.desktop_source.is_some(){
+      if !same_path(&reported,&self.directory){return Err("upload_directory_changed".into())}
+      reported=self.directory.clone();
+     }else if p.stage=="upload_preflight"&&!same_path(&reported,&self.directory){return Err("upload_directory_changed".into())}
     }
     self.directory=reported;
    }
@@ -313,7 +335,10 @@ impl FileState{
     let f=rows[0];let nm=text(f,1)?;
     // The manifest may include a source folder or a relative path. Only the
     // previously listed basename determines the local destination.
-    let leaf=nm.rsplit('/').next().unwrap_or("");
+    let leaf=if !self.mac_posix&&self.desktop_source.is_some(){
+     if nm!=self.name&&!same_path(&nm,&self.target){return Err("download_manifest_changed".into())}
+     nm.rsplit(['/','\\']).next().unwrap_or("")
+    }else{nm.rsplit('/').next().unwrap_or("")};
     if self.mac_posix {mac_path(&format!("/{}",nm.trim_start_matches('/')))?;if nm.starts_with("//"){return Err("unsafe_remote_path".into())}}
     name(leaf)?;
     if leaf!=self.name||uint(f,2)!=self.total{return Err("download_manifest_changed".into())}

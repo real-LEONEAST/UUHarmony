@@ -421,7 +421,7 @@ test('page scroll containers hide overlay bars without disabling scrolling', () 
     assert.doesNotMatch(view.source,
       /BarState\.(?:Auto|On)|\.enableScrollInteraction\(false\)|\.scrollable\(ScrollDirection\.None\)/, view.file);
   }
-  assert.deepEqual(counts, { Scroll: 32, List: 4, UiPageHeader: 15 });
+  assert.deepEqual(counts, { Scroll: 33, List: 4, UiPageHeader: 15 });
   const dock = page('RemoteKeyboardDock');
   const keyboard = dock.slice(dock.indexOf('  fullKeyboard(){'), dock.indexOf('  build(){', dock.indexOf('  fullKeyboard(){')));
   assert.match(keyboard, /\.scrollable\(ScrollDirection\.Horizontal\)\.scrollBar\(BarState\.Off\)\s*}\.width[\s\S]*?\.scrollBar\(BarState\.Off\)/);
@@ -1213,4 +1213,31 @@ test('terminal chrome, shapes, typography, disabled state and nested panels foll
   assert.match(page('PcFileWindow'),/sys.symbol.chevron_right/);
   assert.match(page('AppPicker'),/accessibilityText\(a.name\).accessibilitySelected/);
   assert.match(page('PcFileWindow'),/accessibilityText\(local \? '本机路径' : '远端路径'\)/);
+});
+
+test('clipboard and file transfer share semantic cards, action hierarchy and compact status',()=>{
+  const clip=page('AdvancedPanel'),files=page('SharedFileTransfer');
+  const pc=page('PcFileWindow');
+  assert.match(pc,/UiStatusBadge\(/);
+  assert.match(pc,/\.color\(UiColor\.primary\)\.backgroundColor\(UiColor\.neutralSoft\)/);
+  assert.match(pc,/this\.pane\(true\); this\.pane\(false\)/);
+  assert.match(pc,/\.scrollable\(ScrollDirection\.Horizontal\)/);
+  for(const source of [clip,files]){
+    assert.match(source,/UiStatusBadge\(/);
+    assert.match(source,/\.borderRadius\(UiSpace\.radius\)/);
+    assert.match(source,/\.constraintSize\(\{maxWidth:\d+\}\)/);
+    assert.match(source,/\.fontSize\(UiFont\.item\)/);
+    assert.doesNotMatch(source,/\.foregroundColor\(/);
+  }
+  for(const section of ['同步偏好','快捷操作','诊断摘要','确认接收 Windows 文件']){
+    assert.ok(clip.includes(section));
+  }
+  assert.match(clip,/showClipDetails:boolean=false/);
+  assert.match(clip,/if\(this\.showClipDetails\)[\s\S]*\.id\('clipboardDiagnostics'\)/);
+  assert.match(clip,/\.id\('confirmVirtualFile'\)[\s\S]*this\.client\.confirmVirtualFile\(/);
+  assert.match(clip,/if\(!this\.view\.autoClipboard\)[\s\S]*\.id\('listenClipboard'\)/);
+  for(const section of ['传输中','已接收','已发送'])assert.ok(files.includes("this.queue('"+section+"'"));
+  assert.match(files,/Progress\(\{value:this\.progress,total:100,type:ProgressType\.Linear\}/);
+  assert.match(files,/this\.uploading\?'正在上传':'正在下载'/);
+  assert.match(files,/\.id\('filesCancel'\)/);
 });

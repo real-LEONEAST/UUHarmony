@@ -157,7 +157,7 @@ test('an outstanding authorized local read cannot restore a draft or send after 
   assert.deepEqual(calls,['disable']);
 });
 
-test('automatic sync disables the manual window and never promises a manual-only persistent listener',async()=>{
+test('automatic sync offers listener retry and never downgrades a persistent listener',async()=>{
   const source=readSource('AdvancedClient.ets').replace(/^import .*$/gm,'').replace(/^export /gm,'');
   const {AdvancedClient}=vm.runInNewContext(stripTypeScriptTypes(source+'\n({AdvancedClient})'),{
     RemoteFiles:class {},setInterval:()=>1,clearInterval(){}
@@ -174,7 +174,8 @@ test('automatic sync disables the manual window and never promises a manual-only
   await c.listenClipboard();
   assert.equal(view.autoClipboard,true);assert.deepEqual(calls,['listen']);
   assert.doesNotMatch(view.clipText,/不会自动写/);
-  assert.match(readSource('AdvancedPanel.ets'),/\.id\('listenClipboard'\)\.enabled\(!this\.view\.autoClipboard\)/);
+  assert.match(readSource('AdvancedPanel.ets'),/重试启动监听/);
+  assert.match(readSource('AdvancedPanel.ets'),/this.client.retryClipboardListen/);
   await c.disableClipboard();
   await c.listenClipboard();
   assert.match(view.clipText,/持续接收/);assert.doesNotMatch(view.clipText,/不会自动写/);
@@ -276,4 +277,132 @@ test('module.json5 requests only the six public permissions', () => {
   const names = manifest.module.requestPermissions.map(item => item.name).sort();
   assert.deepEqual(names, ['WINDOW_TOPMOST', 'INTERNET', 'GET_NETWORK_INFO', 'MICROPHONE',
     'READ_WRITE_DOWNLOAD_DIRECTORY', 'FILE_ACCESS_PERSIST'].map(name => 'ohos.permission.' + name).sort());
+});
+
+test('failed listen, stale poll, retry and 60s window expose native state without logging remote strings',async()=>{
+  const source=readSource('AdvancedClient.ets').replace(/^import .*$/gm,'').replace(/^export /gm,'');
+  const logs=[],calls=[];
+  const {AdvancedClient}=vm.runInNewContext(stripTypeScriptTypes(source+'\n({AdvancedClient})'),{
+    RemoteFiles:class {},setInterval:()=>1,clearInterval(){},hilog:{warn(...args){logs.push(args);}}
+  });
+  const error='private-marker/file';
+  let reply={error,listening:true,persistent:true,sent:false};
+  const c=new AdvancedClient(async ({event})=>{
+    calls.push(event);
+    return JSON.stringify(event.action==='disable'?{listening:false,persistent:false}:reply);
+  });
+  let view;c.observe(v=>view=v);
+  c.setAutoClipboardContext(true,true);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(view.listenFailed,true);
+  c.observeListener({listening:true,persistent:true},c.listenEpoch);
+  assert.equal(view.listenFailed,true,'local flags cannot confirm failed transport');
+  const stale=c.listenEpoch;
+  reply={listening:true,persistent:true,sent:true};
+  await c.retryClipboardListen();
+  assert.equal(view.listenFailed,false);assert.equal(view.listening,true);assert.equal(view.persistent,true);
+  assert.equal(calls.at(-1).persistent,true);
+  c.observeListener({listening:false,persistent:false},stale);
+  assert.equal(view.persistent,true);
+  c.observeListener({error},c.listenEpoch);
+  assert.equal(view.statusFailed,true);
+  await c.disableClipboard();
+  reply={listening:true,persistent:false};
+  await c.retryClipboardListen();
+  assert.equal(calls.at(-1).persistent,undefined);assert.equal(view.listening,true);assert.equal(view.persistent,false);
+  c.observeListener({listening:false,persistent:false},c.listenEpoch);
+  assert.equal(view.listening,false);
+  assert.match(JSON.stringify(logs),/listen_start_fail/);assert.match(JSON.stringify(logs),/listen_start_ok/);
+  assert.ok(!JSON.stringify(logs).includes(error));
+});
+
+test('in-flight listener does not re-enable after revocation or duplicate a retry',async()=>{
+  const source=readSource('AdvancedClient.ets').replace(/^import .*$/gm,'').replace(/^export /gm,'');
+  const {AdvancedClient}=vm.runInNewContext(stripTypeScriptTypes(source+'\n({AdvancedClient})'),{
+    RemoteFiles:class {},setInterval:()=>1,clearInterval(){}
+  });
+  let release,count=0;
+  const c=new AdvancedClient(async ({event})=>{
+    if(event.action==='disable')return '{"listening":false,"persistent":false}';
+    count++;
+    return new Promise(resolve=>release=resolve);
+  });
+  c.setAutoClipboardContext(true,true);
+  assert.equal(c.view.listenBusy,true);
+  await c.retryClipboardListen();assert.equal(count,1);
+  await c.disableClipboard();
+  release('{"listening":true,"persistent":true}');
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(c.view.listening,false);
+});
+
+test('security components have no inherited foreground or visual effects and no dead draft button',()=>{
+  const root=path.join(__dirname,'../entry/src/main/ets');
+  const owners=fs.readdirSync(root,{recursive:true})
+    .filter(file=>/\.(ets|ts)$/.test(file)&&/\b(?:PasteButton|SaveButton|LocationButton)\s*\(/.test(fs.readFileSync(path.join(root,file),'utf8')))
+    .map(file=>file.replaceAll('\\','/')).sort();
+  assert.deepEqual(owners,['pages/AdvancedPanel.ets','pages/Assistance.ets']);
+  const panel=readSource('AdvancedPanel.ets'),assist=readSource('Assistance.ets'),desktop=readSource('RemoteDesktop.ets');
+  const forbidden=/\.(?:foregroundColor|foregroundEffect|opacity|opacityPassThrough|blur|backgroundBlurStyle|foregroundBlurStyle|backdropBlur|mask|grayscale|colorBlend|hueRotate|invert|sepia|saturate|contrast|brightness|pixelStretchEffect|linearGradientBlur|renderGroup|blendMode|transform|rotate|scale)\s*\(/;
+  assert.doesNotMatch(panel,forbidden);
+  assert.match(panel,/PasteButton\(\{[^}]*buttonType:ButtonType\.Normal\}\)\.borderRadius\(UiSpace\.controlRadius\)/);
+  assert.doesNotMatch(assist,forbidden);
+  const sheet=desktop.slice(desktop.indexOf("Column().id('remoteMenuBackdrop')"),desktop.lastIndexOf('if(pcHost.supported&&!this.terminalOpen'));
+  assert.match(sheet,/AdvancedPanel\(/);
+  assert.doesNotMatch(sheet,forbidden);
+  assert.match(panel,/PasteButton\([\s\S]*?PasteButtonOnClickResult\.SUCCESS[\s\S]*?pushLocalClipboardNow\(/);
+  assert.doesNotMatch(panel,/确认发送本机文本|sendLocalClipboard/);
+  assert.match(panel,/\.id\('clipboardDiagnostics'\)/);
+  assert.match(panel,/this\.view\.writeOk.*this\.view\.writeFail.*this\.view\.writeSkip/);
+});
+
+test('UUClip WARN throttles per stage while session counters retain every transition and reject native strings',()=>{
+  const source=readSource('AdvancedClient.ets').replace(/^import .*$/gm,'').replace(/^export /gm,'');
+  let now=10000;
+  const logs=[];
+  const {AdvancedClient,clipLog}=vm.runInNewContext(stripTypeScriptTypes(source+'\n({AdvancedClient,clipLog})'),{
+    RemoteFiles:class {},Date:{now:()=>now},hilog:{warn(...args){logs.push(args);}}
+  });
+  const secret='private-marker://dummy/file';
+  const c=new AdvancedClient(async()=>'{}');
+  let view;c.observe(v=>view=v);
+  for(let n=1;n<=9;n++){
+    clipLog('write_fail');
+    c.observeListener({listening:true,persistent:true,case9Count:n,case10Count:2,
+      lastCase9:{format_count:2,unknown_count:1,kind:'image',skip_reason:'composite',chunk:'fail',received:1,expected:2}},
+      c.listenEpoch);
+  }
+  assert.equal(logs.length,1);
+  assert.match(view.clipStats,/case9 9 · case10 2.*\n.*format_count 2.*\nkind image · skip_reason composite\nchunk fail 1\/2/);
+  clipLog('write_ok');now+=999;clipLog('write_fail');
+  assert.equal(logs.length,2);
+  now++;clipLog('write_fail');clipLog(secret);
+  assert.deepEqual(logs.map(v=>v.at(-1)),['write_fail','write_ok','write_fail']);
+  assert.ok(logs.every(v=>v[1]==='UUClip'));
+  c.observeListener({listening:true,persistent:false,case9Count:10,case10Count:secret,
+    lastCase9:{format_count:secret,unknown_count:secret,kind:secret,skip_reason:secret,chunk:secret,received:secret,expected:secret}},
+    c.listenEpoch);
+  assert.ok(!JSON.stringify([logs,view]).includes(secret));
+  assert.match(view.clipStats,/kind — · skip_reason —/);
+  const formats=[
+    {fmt_id:17,field2:'predefined',field3:'cf_dibv5',is_predefined_match:true},
+    {fmt_id:49162,field2:secret,field3:secret,is_predefined_match:secret},
+    {fmt_id:secret,field2:secret},null,{fmt_id:-1},{fmt_id:0.5},
+    {fmt_id:15,field2:'absent',field3:'cf_hdrop',is_predefined_match:false}
+  ];
+  const show=items=>c.observeListener({listening:true,persistent:true,case9Count:11,lastCase9:{formats:items}},c.listenEpoch);
+  show(formats);
+  assert.match(view.clipStats,/fmt_id 17 · field2 predefined · field3 cf_dibv5 · is_predefined_match true/);
+  assert.match(view.clipStats,/fmt_id 49162 · field2 — · field3 — · is_predefined_match —/);
+  assert.match(view.clipStats,/fmt_id 15 · field2 absent · field3 cf_hdrop · is_predefined_match false/);
+  assert.equal(view.clipStats.match(/fmt_id/g).length,3);
+  assert.ok(!JSON.stringify([logs,view]).includes(secret));
+  show(Array(33).fill(formats[0]));
+  assert.equal(view.clipStats.match(/fmt_id/g).length,32);
+  show(secret);
+  assert.doesNotMatch(view.clipStats,/fmt_id|private-marker/);
+  c.clearClipboardCache();c.show();
+  assert.equal(view.clipStats,'case9 0 · case10 0');
+  assert.doesNotMatch(readSource('MacDesktopFiles.ets'),/hilog\.info\([^)]*UUClip/);
+  const rust=fs.readFileSync(path.join(__dirname,'../rust/src/clipboard.rs'),'utf8');
+  assert.match(rust,/OH_LOG_Print\(0,5,0x0303,c"UUClip"/);
 });

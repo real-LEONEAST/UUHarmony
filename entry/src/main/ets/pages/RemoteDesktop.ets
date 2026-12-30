@@ -103,7 +103,7 @@ struct RemoteDesktop {
   @State private fileBrowsing:boolean=false;
   @State private advancedInitial:number=0;
   private advanced:AdvancedClient=new AdvancedClient((c:AdvancedCommand)=>
-    this.exitPending?Promise.resolve('{"error":"session_changed"}'):session.advancedCommand(c),()=>session.macTarget,()=>this.clipboardAllowed());
+    this.exitPending?Promise.resolve('{"error":"session_changed"}'):session.advancedCommand(c),()=>session.macTarget,()=>this.clipboardAllowed(),()=>session.windowsTarget);
   @State private centerView:ControlView=new ControlView();
   @State private centerOpen:boolean=false;
   @State private showConnectionDetails:boolean=false;
@@ -1042,7 +1042,7 @@ struct RemoteDesktop {
     }).catch(()=>{});
   }
   private physicalKey(event:KeyEvent,fromDock:boolean=false):boolean {
-    if(this.dragRoom>=0&&session.macTarget&&event.keySource===KeySource.Keyboard&&
+    if(this.dragRoom>=0&&(session.macTarget||session.windowsTarget)&&event.keySource===KeySource.Keyboard&&
        event.type===KeyType.Down&&harmonyKeyToVk(event.keyCode,true)===27){
       this.leaveFileDrag();event.stopPropagation();return true;
     }
@@ -1116,7 +1116,7 @@ struct RemoteDesktop {
   private dragDevice:string='';
   private dragRevision:number=-1;
   private desktopFileAllowed(stagingDrop:boolean=false):boolean{
-    return session.macTarget&&this.ownedFilesAvailable()&&this.clipboardAllowed()&&
+    return (session.macTarget?this.ownedFilesAvailable():session.windowsClipboardOwner)&&this.clipboardAllowed()&&
       (stagingDrop?session.desktopDropEligible:session.desktopFilesReady)&&
       !this.exitConfirming&&!this.terminalOpen&&!this.directLockFlow&&!this.lockToken;
   }
@@ -1126,19 +1126,20 @@ struct RemoteDesktop {
     this.desktopTransfer?.cancel();
   }
   private async confirmDesktopFiles(batch:MacFileBatch):Promise<ClipboardPushResult>{
-    if(!this.desktopFileAllowed(batch.source==='drop')){return {ok:false,message:'仅支持在线的自有 Mac 控制桌面，请检查文件通道。'};}
+    if(!this.desktopFileAllowed(batch.source==='drop')){return {ok:false,message:'仅支持在线的自有 Windows 或 Mac 控制桌面，请检查文件通道。'};}
     if(this.desktopTransfer||this.dismissFilePrompt){return {ok:false,message:macFileMessage('file_operation_busy')};}
     const room=session.generation,device=session.selected,revision=session.desktopFileRevision;
     const valid=():boolean=>this.desktopFileAllowed()&&room===session.generation&&device===session.selected&&revision===session.desktopFileRevision;
     let names:string[]=[];
-    try{names=batchNames(batch);}catch(error){return {ok:false,message:macFileMessage(error instanceof Error?error.message:'mac_file_uri')};}
+    const windows=session.windowsTarget,host=windows?'Windows':'Mac';
+    try{names=batchNames(batch,windows);}catch(error){return {ok:false,message:macFileMessage(error instanceof Error?error.message:'mac_file_uri')};}
     const download=batch.source==='copy';
-    const destination=download?'保存到应用内接收文件，并写入本机剪贴板':'发送到 Mac 的 ~/Downloads/ 目录';
+    const destination=download?'保存到应用内接收文件，并写入本机剪贴板':windows?'发送到 Windows 通告的默认下载目录':'发送到 Mac 的 ~/Downloads/ 目录';
     let confirmed=false;
     try{confirmed=await new Promise<boolean>((resolve:(yes:boolean)=>void)=>{
       const cancel=():void=>resolve(false);
       this.dismissFilePrompt=cancel;
-      this.showDialog({title:download?'接收 Mac 剪贴板文件':batch.source==='drop'?'确认拖拽上传':'粘贴文件到 Mac',
+      this.showDialog({title:download?'接收 '+host+' 剪贴板文件':batch.source==='drop'?'确认拖拽上传':'粘贴文件到 '+host,
         message:this.desktopName+'\n'+destination+'\n'+names.join('\n')+'\n逐个传输，合计最多 128 MiB。同名不覆盖，失败即停止，已完成文件保留。',
         cancel:cancel,buttons:[{value:'取消',tone:'cancel',action:cancel},{value:'确认传输',tone:'primary',action:()=>resolve(true)}]});
     });}finally{this.dismissFilePrompt=undefined;}
@@ -1149,7 +1150,7 @@ struct RemoteDesktop {
         return room===session.generation&&device===session.selected?
           session.advancedCommand(request,stillValid):Promise.resolve('{"error":"session_changed"}');
       },
-      (message:string)=>{this.desktopFileProgress=message;});
+      (message:string)=>{this.desktopFileProgress=message;},windows);
     this.desktopTransfer=transfer;this.desktopFileProgress='正在准备文件…';
     try{
       const result=await transfer.run();
@@ -1162,7 +1163,7 @@ struct RemoteDesktop {
     if(this.pointer.pressedCount()===0){this.motionOwner.release('pointer');}
   }
   private enterFileDrag(event:DragEvent):void{
-    if(!session.macTarget){return;}
+    if(!session.macTarget&&!session.windowsClipboardOwner){return;}
     this.releaseDragButton();
     const accept=this.desktopFileAllowed(true)&&!this.desktopTransfer&&!this.dismissFilePrompt;
     this.dragRoom=accept?session.generation:-1;this.dragDevice=accept?session.selected:'';
@@ -1173,10 +1174,10 @@ struct RemoteDesktop {
   private leaveFileDrag():void{
     const sameRoom=this.dragRoom===session.generation;
     this.dragRoom=-1;this.dragDevice='';this.dragRevision=-1;
-    if(session.macTarget&&sameRoom){this.releaseDragButton();}
+    if((session.macTarget||session.windowsTarget)&&sameRoom){this.releaseDragButton();}
   }
   private dropDesktopFiles(event:DragEvent):void{
-    if(!session.macTarget){return;}
+    if(!session.macTarget&&!session.windowsTarget){return;}
     const valid=this.dragRoom===session.generation&&this.dragDevice===session.selected&&
       this.dragRevision===session.desktopFileRevision&&this.desktopFileAllowed(true);
     this.leaveFileDrag();
@@ -1194,7 +1195,7 @@ struct RemoteDesktop {
     }
   }
   private physicalMouse(event:MouseEvent):void {
-    if(this.dragRoom>=0&&session.macTarget&&event.source===SourceType.Mouse){
+    if(this.dragRoom>=0&&(session.macTarget||session.windowsTarget)&&event.source===SourceType.Mouse){
       // A canceled external drag may omit DragLeave. Resume ordinary hover on
       // the first unpressed move, including on SDKs without pressedButtons.
       let held=event.button===MouseButton.Left;

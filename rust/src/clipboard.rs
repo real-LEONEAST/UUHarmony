@@ -5,6 +5,77 @@ use sha2::{Digest,Sha256};
 use std::time::{Duration,Instant};
 use base64::{engine::general_purpose::STANDARD,Engine};
 use crate::{clipboard_protocol as text,clipboard_rich as rich,protocol::WireValue};
+// Diagnostics accept only fixed labels and counters. In particular, format
+// names, block keys, payloads and remote errors never reach HiLog.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CLIP_LOG: std::cell::RefCell<Vec<String>> = const {std::cell::RefCell::new(Vec::new())};
+}
+// Bound warning volume independently for each fixed stage. The live status
+// snapshot is updated on every packet, even if a repeated warning is dropped.
+#[cfg(any(test,target_env="ohos"))]
+#[derive(Default)]
+struct TraceGate(std::collections::HashMap<&'static str,(Instant,u8)>);
+#[cfg(any(test,target_env="ohos"))]
+impl TraceGate {
+    fn admit(&mut self,stage:&'static str,now:Instant)->bool {
+        let window=self.0.entry(stage).or_insert((now,0));
+        if now.saturating_duration_since(window.0)>=Duration::from_secs(1){*window=(now,0);}
+        if window.1>=2{return false;}
+        window.1+=1;
+        true
+    }
+}
+#[cfg(all(target_env="ohos",not(test)))]
+fn trace_allowed(stage:&'static str)->bool {
+    use std::sync::{LazyLock,Mutex};
+    static GATE:LazyLock<Mutex<TraceGate>>=LazyLock::new(Default::default);
+    GATE.lock().is_ok_and(|mut gate|gate.admit(stage,Instant::now()))
+}
+#[cfg(test)]
+fn trace_allowed(stage:&'static str)->bool {
+    thread_local!{static GATE:std::cell::RefCell<TraceGate>=Default::default();}
+    GATE.with(|gate|gate.borrow_mut().admit(stage,Instant::now()))
+}
+pub(crate) fn trace(stage:&'static str,kind:&'static str,skip:&'static str,count:u64) {
+    #[cfg(any(test,target_env="ohos"))]
+    if !trace_allowed(stage){return;}
+    #[cfg(any(test,target_env="ohos"))]
+    let line=format!("stage={stage} kind={kind} skip_reason={skip} count={count}");
+    #[cfg(any(test,target_env="ohos"))]
+    emit_warning(line);
+    #[cfg(not(any(test,target_env="ohos")))]
+    let _=(stage,kind,skip,count);
+}
+// Rate limit whole advertisements, never the individual formats within one.
+// At most 32 items, each containing only a numeric ID, static labels and a bool.
+pub(crate) fn trace_formats(items:&[rich::FormatDiagnostic]) {
+    #[cfg(any(test,target_env="ohos"))]
+    if !items.is_empty() && trace_allowed("format_items") {
+        use std::fmt::Write;
+        let mut line=String::from("stage=format_items");
+        for item in items { let _=write!(line," [{item}]"); }
+        emit_warning(line);
+    }
+    #[cfg(not(any(test,target_env="ohos")))]
+    let _=items;
+}
+#[cfg(any(test,target_env="ohos"))]
+fn emit_warning(line:String) {
+    #[cfg(test)]
+    CLIP_LOG.with(|log|log.borrow_mut().push(line.clone()));
+    #[cfg(target_env="ohos")]
+    {
+        unsafe extern "C" {
+            fn OH_LOG_Print(ty:i32,level:i32,domain:u32,tag:*const std::ffi::c_char,
+                            fmt:*const std::ffi::c_char,...)->i32;
+        }
+        if let Ok(msg)=std::ffi::CString::new(line) {
+            // LOG_APP, LOG_WARN. The format string is a constant.
+            unsafe { OH_LOG_Print(0,5,0x0303,c"UUClip".as_ptr(),c"%{public}s".as_ptr(),msg.as_ptr()); }
+        }
+    }
+}
 pub(crate) fn decode_wire(input:&[u8])->Result<Vec<crate::protocol::WireField<'_>>,crate::protocol::WireError>{
  crate::protocol::decode_wire_limited(input,128)
 }
@@ -21,12 +92,14 @@ fn hash_tagged(tag:u8,bytes:&[u8])->[u8;32]{let mut h=Sha256::new();h.update([ta
 fn content_hash(content:&rich::RichContent)->[u8;32]{
  match content{
   rich::RichContent::Text(value)=>hash(value),
+  rich::RichContent::Virtual(file)=>hash_tagged(8,&file.consent.to_le_bytes()),
   rich::RichContent::Files(paths)=>hash_tagged(6,paths.join("\n").as_bytes()),
   rich::RichContent::Html(value)=>hash_tagged(1,value.as_bytes()),
   rich::RichContent::Rtf(value)=>hash_tagged(2,value),
   rich::RichContent::Png(value)=>hash_tagged(3,value),
   rich::RichContent::Jpeg(value)=>hash_tagged(4,value),
   rich::RichContent::Tiff(value)=>hash_tagged(5,value),
+  rich::RichContent::Bmp(value)=>hash_tagged(7,value),
  }
 }
 fn field(data:&[u8],n:u32)->Option<&[u8]>{decode_wire(data).ok()?.into_iter().find_map(|f|match f.value{WireValue::Bytes(b)if f.number==n=>Some(b),_=>None})}
@@ -34,14 +107,16 @@ fn number(data:&[u8],n:u32)->Option<u64>{decode_wire(data).ok()?.into_iter().fin
 fn valid_local(s:&str,mac:bool)->bool{!s.contains('\0')&&s.len()<=if mac{MAX_CLIPBOARD_BYTES}else{MAX_TEXT}}
 fn valid_content(content:&rich::RichContent)->bool{
  match content{
+  rich::RichContent::Virtual(file)=>file.size<=MAX_CLIPBOARD_BYTES&&file.bytes.as_ref().is_none_or(|b|b.len()==file.size),
   rich::RichContent::Files(paths)=>!paths.is_empty()&&paths.len()<=crate::mac_desktop_files::MAX_FILES,
   rich::RichContent::Text(value)|rich::RichContent::Html(value)=>value.len()<=MAX_CLIPBOARD_BYTES&&!value.contains('\0'),
-  rich::RichContent::Rtf(value)|rich::RichContent::Png(value)|rich::RichContent::Jpeg(value)|rich::RichContent::Tiff(value)=>
+  rich::RichContent::Rtf(value)|rich::RichContent::Png(value)|rich::RichContent::Jpeg(value)|rich::RichContent::Tiff(value)|rich::RichContent::Bmp(value)=>
    !value.is_empty()&&value.len()<=MAX_CLIPBOARD_BYTES,
  }
 }
 struct Incoming {content:rich::RichContent,version:u64,header:Option<Vec<u8>>}
 pub struct Clipboard {
+ case9_count:u64,case10_count:u64,
  file_offers:bool,
  #[cfg(any(test,target_env="ohos"))]
  desktop_revocation:tokio::sync::watch::Sender<()>,
@@ -51,6 +126,7 @@ pub struct Clipboard {
  replies:tokio::sync::watch::Sender<()>,
  mac_target:bool,revision:u64,seq:u64,window:Option<Instant>,persistent:bool,assembly:text::Assembly,rpc_assembly:text::Assembly,rich:rich::State,incoming:Option<Incoming>,version:u64,last_sent:Option<[u8;32]>,last_applied:Option<[u8;32]>,pending:Option<(u64,[u8;32])>,sent:bool,ack:Option<bool>,received:u64,rejected:u64,remote_revision:u64}
 impl Default for Clipboard {fn default()->Self{Self{
+ case9_count:0,case10_count:0,
  file_offers:false,
  #[cfg(any(test,target_env="ohos"))]
  desktop_revocation:tokio::sync::watch::channel(()).0,
@@ -76,13 +152,18 @@ impl Clipboard {
   if self.file_offers&&!allowed{
    self.invalidate_replies();
    self.rich.clear_file_request();
+   // On Windows the same owned-room proof gates all non-text offers.
+   if !self.mac_target {
+    self.rich.clear_image_request();
+    if self.incoming.as_ref().is_some_and(|i|i.content.is_image()){self.incoming=None;}
+   }
    self.invalidate_copy();
   }
   self.file_offers=allowed;
   if !allowed&&self.file_version().is_some(){self.incoming=None;}
  }
  fn file_version(&self)->Option<u64>{
-  self.incoming.as_ref().filter(|i|matches!(i.content,rich::RichContent::Files(_))).map(|i|i.version)
+  self.incoming.as_ref().filter(|i|matches!(i.content,rich::RichContent::Files(_)|rich::RichContent::Virtual(_))).map(|i|i.version)
  }
  fn invalidate_copy(&self){
   #[cfg(any(test,target_env="ohos"))]
@@ -100,7 +181,7 @@ impl Clipboard {
  pub fn file_paths(&mut self,version:Option<u64>)->Option<&[String]>{
   self.expire();
   let incoming=self.incoming.as_ref()?;
-  if !self.file_offers||!self.mac_target||!self.listening()||version!=Some(incoming.version){return None}
+  if !self.file_offers||!self.listening()||version!=Some(incoming.version){return None}
   match &incoming.content{rich::RichContent::Files(paths)=>Some(paths),_=>None}
  }
  fn next(&mut self)->u64{self.seq+=1;self.seq}
@@ -115,11 +196,15 @@ impl Clipboard {
   self.replies.send_replace(());
  }
  pub fn disable(&mut self){
+  self.case9_count=0;self.case10_count=0;
   self.invalidate_copy();
   #[cfg(any(test,target_env="ohos"))]
   self.desktop_revocation.send_replace(());
   self.invalidate_replies();self.last_sent=None;self.last_applied=None;self.window=None;self.persistent=false;self.incoming=None;self.assembly=Default::default();self.rpc_assembly=Default::default();self.rich=Default::default();self.pending=None;self.ack=None;self.sent=false;}
- pub fn snapshot(&mut self)->Value{self.expire();json!({"manualOnly":true,"listening":self.listening(),"persistent":self.persistent,"receiving":self.assembly.receiving()||self.rpc_assembly.receiving()||self.rich.receiving(),"incomingAvailable":self.incoming.is_some(),"incomingBytes":self.incoming.as_ref().map(|v|v.content.bytes_len()),"incomingFormat":self.incoming.as_ref().map(|v|v.content.format()),"incomingVersion":self.incoming.as_ref().map(|v|v.version),"localMessageSent":self.sent,"remoteAck":self.ack,"pendingSeq":self.pending.as_ref().map(|p|p.0),"receivedTexts":self.received,"rejectedMessages":self.rejected,"remoteRevision":self.remote_revision,"windowsCompatibility":"offline_protocol_only","maxTextBytes":MAX_TEXT,"maxClipboardBytes":MAX_CLIPBOARD_BYTES})}
+ pub fn snapshot(&mut self)->Value{self.expire();json!({
+  // Local diagnostics only. Nothing here is added to peer packets.
+  "case9Count":self.case9_count,"case10Count":self.case10_count,"lastCase9":self.rich.diagnostic,
+  "manualOnly":true,"listening":self.listening(),"persistent":self.persistent,"receiving":self.assembly.receiving()||self.rpc_assembly.receiving()||self.rich.receiving(),"incomingAvailable":self.incoming.is_some(),"incomingBytes":self.incoming.as_ref().map(|v|v.content.bytes_len()),"incomingFormat":self.incoming.as_ref().map(|v|v.content.format()),"incomingVersion":self.incoming.as_ref().map(|v|v.version),"localMessageSent":self.sent,"remoteAck":self.ack,"pendingSeq":self.pending.as_ref().map(|p|p.0),"receivedTexts":self.received,"rejectedMessages":self.rejected,"remoteRevision":self.remote_revision,"windowsCompatibility":"offline_protocol_only","maxTextBytes":MAX_TEXT,"maxClipboardBytes":MAX_CLIPBOARD_BYTES})}
  #[cfg(test)]
  pub fn command(&mut self,v:&Value)->Result<(Value,Vec<(usize,Vec<u8>)>),&'static str>{
     self.command_for_target(v,self.mac_target)
@@ -146,11 +231,35 @@ impl Clipboard {
    Some("send") if v["expectedRemoteRevision"].as_u64().is_some_and(|r|r!=self.remote_revision)=>
     return Err("stale_clipboard_read"),
    Some("send")=>{let s=v["text"].as_str().filter(|s|valid_local(s,mac)).ok_or("clipboard_text_invalid_or_over_limit")?;let h=hash(s);if v["force"]!=true&&(self.last_sent==Some(h)||self.last_applied==Some(h)){json!({"deduplicated":true,"sent":false})}else{self.invalidate_replies();self.rich.clear_image_request();let id=self.next();let rich_offer=mac;self.pending=Some((id,h));self.sent=false;self.ack=None;self.window=Some(Instant::now()+Duration::from_secs(60));out.push((0,crate::wire::echo_request_with_clipboard(1,true)));if rich_offer{let offer=self.rich.offer_any_host(id,s.to_owned())?;out.push((1,crate::wire::envelope(id,21,&offer)));}else{out.push((1,crate::wire::envelope(id,21,&text::text_request(id,s))));}json!({"seq":id,"sent":false,"remoteAck":null,"queuedMessages":out.len(),"textBytes":s.len(),"richOffer":rich_offer})}},
+   // Local UI command only. The second AskData uses exactly the original
+   // FileContents ID/name and the standard key. No wire index is invented.
+   Some("confirm_virtual")=>{
+    let version=v["version"].as_u64().ok_or("clipboard_version_required")?;
+    if mac||!self.file_offers||!self.listening()||v["confirmed"]!=true||self.file_version()!=Some(version){
+     return Err("stale_clipboard_version");
+    }
+    let Some(Incoming{content:rich::RichContent::Virtual(file),..})=&self.incoming else{return Err("virtual_file_required")};
+    if file.bytes.is_some()||file.consent!=0{return Err("virtual_file_required");}
+    let file=file.clone();
+    self.incoming=None;
+    let seq=&mut self.seq;
+    let ask=self.rich.request_contents(file,version,&mut||{*seq+=1;*seq});
+    out.push((1,crate::wire::envelope(self.next(),21,&ask)));
+    json!({"requested":true})
+   }
    Some("peek")=>{if let Some(i)=&self.incoming{let mut out=json!({"version":i.version,"hasFallback":self.rich.has_fallback(),"textBytes":i.content.bytes_len(),"format":i.content.format()});match &i.content{
      rich::RichContent::Text(value)=>{out["text"]=json!(value);}
      rich::RichContent::Files(paths)=>{out["paths"]=json!(paths);}
+     rich::RichContent::Virtual(file)=>{
+      if mac||!self.file_offers||!self.listening(){return Err("clipboard_desktop_required");}
+      if let Some(bytes)=&file.bytes {
+       if file.consent==0||v["version"].as_u64()!=Some(file.consent){return Err("stale_clipboard_version");}
+       out["leaf"]=json!(file.leaf);
+       out["dataBase64"]=json!(STANDARD.encode(bytes));
+      }
+     }
      rich::RichContent::Html(value)=>{out["text"]=json!("");out["html"]=json!(value);}
-     rich::RichContent::Rtf(value)|rich::RichContent::Png(value)|rich::RichContent::Jpeg(value)|rich::RichContent::Tiff(value)=>{
+     rich::RichContent::Rtf(value)|rich::RichContent::Png(value)|rich::RichContent::Jpeg(value)|rich::RichContent::Tiff(value)|rich::RichContent::Bmp(value)=>{
       out["text"]=json!("");out["dataBase64"]=json!(STANDARD.encode(value));}
     }out}else{json!({"error":"no_remote_clipboard_text"})}},
    // A protected local object or a newer local copy wins. Drop precisely
@@ -189,19 +298,29 @@ impl Clipboard {
   let ask=self.rich.expire(&mut ||{*seq+=1;*seq})?;
   Some(crate::wire::envelope(self.next(),21,&ask))
  }
+ fn trace_request(&mut self,direct:bool,offer:bool,reason:&'static str){
+  if direct {self.case10_count+=1;trace("case10_recv","text",reason,self.case10_count);}
+  if offer {
+   self.case9_count+=1;
+   self.rich.diagnostic=rich::OfferDiagnostic{skip_reason:if reason=="none"{"invalid"}else{reason},..Default::default()};
+   trace("case9_recv","formats",reason,self.case9_count);
+  }
+ }
  fn receive_inner(&mut self,data:&[u8])->Result<Vec<Vec<u8>>,&'static str>{
   if data.len()>MAX_CLIPBOARD_BYTES+4096{return Err("clipboard_message_too_large")};let fields=decode_wire(data).map_err(|_|"clipboard_invalid_envelope")?;let mut replies=vec![];let mut remote_change=false;
   if fields.iter().filter(|f|matches!(f.number,17|21|22)).count()>1{return Err("ambiguous_clipboard_envelope");}
   if let Some(ask)=self.expire_incoming(){replies.push(ask);}
   for f in fields{let WireValue::Bytes(payload)=f.value else{continue};let mut incoming_content:Option<rich::RichContent>=None;let mut header=None;
    match f.number {
-    17=>{remote_change=true;self.rich.clear_incoming();self.rpc_assembly.reject_tail();self.incoming=None;if let Some(text)=self.assembly.accept(payload)?{incoming_content=Some(rich::RichContent::Text(text));}},
+    17=>{remote_change=true;if self.rich.requesting_contents(){self.invalidate_replies();}self.rich.clear_incoming();self.rpc_assembly.reject_tail();self.incoming=None;if let Some(text)=self.assembly.accept(payload)?{incoming_content=Some(rich::RichContent::Text(text));}},
     21=>{
      let fields=decode_wire(payload).map_err(|_|"invalid clipboard RPC")?;
      if fields.iter().filter(|f|matches!(f.number,9|10)).count()>1{return Err("ambiguous_clipboard_rpc");}
      let direct=field(payload,10).is_some();
      let offer=field(payload,9).and_then(|clip|field(clip,1)).is_some();
+     self.trace_request(direct,offer,"none");
      if direct||offer {
+      if self.rich.requesting_contents(){self.invalidate_replies();}
       remote_change=true;self.incoming=None;self.assembly.reject_tail();
       if direct {self.rich.clear_incoming();}else{self.rpc_assembly.reject_tail();}
      }
@@ -211,29 +330,37 @@ impl Clipboard {
    }
    if let Some(content)=incoming_content{
     remote_change=true;
-    if (!self.file_offers&&matches!(content,rich::RichContent::Files(_)))||!valid_content(&content)||
-       (!self.mac_target&&content.bytes_len()>MAX_TEXT){return Err("clipboard_invalid_text");}
+    if (!self.file_offers&&matches!(content,rich::RichContent::Files(_)|rich::RichContent::Virtual(_)))||!valid_content(&content)||
+       (!self.mac_target&&matches!(content,rich::RichContent::Text(_))&&content.bytes_len()>MAX_TEXT){return Err("clipboard_invalid_text");}
     if matches!(&content,rich::RichContent::Text(value) if value.is_empty())&&header.is_none(){continue;}
     // A peer can echo a local send before the transport completes mark_sent.
     // Neither an echo nor a repeated applied image is a fresh OS clipboard write.
     let digest=content_hash(&content);
     if matches!(content,rich::RichContent::Text(_))&&
-       (self.last_sent==Some(digest)||self.pending.is_some_and(|(_,h)|h==digest)){continue;}
-    if matches!(content,rich::RichContent::Files(_))||self.last_applied!=Some(digest)||self.incoming.is_some(){
+       (self.last_sent==Some(digest)||self.pending.is_some_and(|(_,h)|h==digest)){trace("skip","text","echo",0);continue;}
+    if matches!(content,rich::RichContent::Files(_)|rich::RichContent::Virtual(_))||self.last_applied!=Some(digest)||self.incoming.is_some(){
      self.last_sent=None;self.pending=None;self.version+=1;
+     trace("incoming",content.format(),"none",self.received+1);
      self.incoming=Some(Incoming{content,version:self.version,header});self.received+=1;
-    }
+    }else{trace("skip",content.format(),"already_applied",0);}
    }
   }if remote_change{self.remote_revision+=1;}Ok(replies)
  }
  pub fn receive(&mut self,data:&[u8])->Vec<Vec<u8>>{
-  self.expire();if !self.listening(){return vec![];}
+  self.expire();if !self.listening(){
+   if data.len()<=MAX_CLIPBOARD_BYTES+4096 {
+    if let Some(rpc)=field(data,21){
+     self.trace_request(field(rpc,10).is_some(),field(rpc,9).and_then(|c|field(c,1)).is_some(),"not_listening");
+    }
+   }
+   return vec![];
+  }
   let previous=self.file_version();
   let out=match self.receive_inner(data){
    Ok(v)=>v,
    // Late blocks from a cancelled image must not erase a newer text transfer.
-   Err(rich::UNSOLICITED_BLOCK)=>{self.rejected+=1;vec![]}
-   Err(_)=>{self.rejected+=1;self.incoming=None;self.assembly.reject_tail();self.rpc_assembly.reject_tail();self.rich.clear_incoming();vec![]}};
+   Err(rich::UNSOLICITED_BLOCK)=>{self.rejected+=1;trace("chunk_fail","block","unsolicited",self.rejected);vec![]}
+   Err(_)=>{self.rejected+=1;trace("reject","rpc","invalid",self.rejected);self.incoming=None;self.assembly.reject_tail();self.rpc_assembly.reject_tail();self.rich.clear_incoming();vec![]}};
   if previous.is_some()&&previous!=self.file_version(){self.invalidate_copy();}
   out
  }
@@ -261,6 +388,18 @@ where F:FnMut(usize,Vec<u8>)->Fut, Fut:std::future::Future<Output=bool> {
 }
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]
+ fn clip_warning_gate_limits_bursts_without_suppressing_other_stages(){
+    let mut gate=TraceGate::default();
+    let now=Instant::now();
+    assert!(gate.admit("case9_recv",now));
+    assert!(gate.admit("case9_recv",now));
+    assert!(!gate.admit("case9_recv",now+Duration::from_millis(999)));
+    assert!(gate.admit("chunk_fail",now));
+    assert!(gate.admit("case9_recv",now+Duration::from_secs(1)));
+    for _ in 0..8{trace("case9_recv","formats","none",3);}
+    CLIP_LOG.with(|lines|assert_eq!(lines.borrow().len(),2));
+ }
  fn envelope_field(envelope:&[u8],n:u32)->Vec<u8>{field(envelope,n).unwrap().to_vec()}
  fn envelope_rpc(envelope:&[u8])->Vec<u8>{envelope_field(envelope,21)}
  #[test]
@@ -507,8 +646,10 @@ where F:FnMut(usize,Vec<u8>)->Fut, Fut:std::future::Future<Output=bool> {
  }
  #[test]
  fn large_screenshot_is_bounded_redacted_and_never_reapplied_or_resurrected(){
+  for mac in [true,false]{
    let mut c=Clipboard::default();
-   c.command_for_target(&json!({"action":"listen","imageSync":true}),true).unwrap();
+   c.allow_file_offers(true);
+   c.command_for_target(&json!({"action":"listen","imageSync":true}),mac).unwrap();
    let mut bytes=rich::PNG_HEADER.to_vec();
    bytes.extend_from_slice(b"sensitive-private-pixels");
    bytes.resize(150*1024,42);
@@ -537,6 +678,7 @@ where F:FnMut(usize,Vec<u8>)->Fut, Fut:std::future::Future<Output=bool> {
    c.command(&json!({"action":"applied","version":version})).unwrap();
    deliver(&mut c);
    assert_eq!(c.snapshot()["incomingAvailable"],false);
+  }
  }
  #[test]
  fn newer_remote_offer_wins_over_a_queued_local_read(){

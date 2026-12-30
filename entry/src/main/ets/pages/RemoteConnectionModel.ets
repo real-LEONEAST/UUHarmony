@@ -41,6 +41,12 @@ export function offerAvcRetry(codec: number, reason: string): boolean {
 }
 
 export function remoteFailureMessage(reason: string): string {
+  if (reason === 'signal_ack_900005') {
+    return '当前账号已有其他远控会话，请先断开其他会话后重试（900005）。';
+  }
+  if (/^signal_ack_[0-9]{1,6}$/.test(reason)) {
+    return '信令服务拒绝了控制请求（' + reason.slice('signal_ack_'.length) + '）。';
+  }
   switch (reason.split(' ')[0]) {
     case 'video/no_rtp': return '远控通道已连接，但未收到桌面视频。';
     case 'video/no_access_unit':

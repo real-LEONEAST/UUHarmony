@@ -1,7 +1,7 @@
 {
-  "versionCode": 1002010,
-  "versionName": "1.2.10",
-  "notes": "设备列表改用 4:3 圆角缩略图，详情页精简说明，接管和断开操作与被控状态排在同一行。鸿蒙电脑四个主页面的侧栏更窄，切换时位置固定。手机和平板竖屏时使用半透明毛玻璃底栏，滚动到底即可在底栏上方看清最后一项。",
-  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.2.10/UUHarmony-v1.2.10.hap",
+  "versionCode": 1003000,
+  "versionName": "1.3.0",
+  "notes": "新增 macOS 被控端适配，改善多显示器切换和画面恢复，修复文件传输取消与信令提示，统一剪贴板和文件传输界面。鸿蒙电脑可在 GitHub 发布页下载 Developer ID 签名安装包。",
+  "hap": "https://github.com/real-LEONEAST/UUHarmony/releases/download/v1.3.0/UUHarmony-v1.3.0-unsigned.hap",
   "store": "https://www.sydxky.cn/detail.php?id=1341"
 }

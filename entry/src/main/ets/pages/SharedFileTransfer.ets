@@ -6,7 +6,7 @@ import { PickerResumeIntent, canResumePickerSession } from './PickerFileSessionM
 import { AdvancedCommand } from './AdvancedClient';
 import { RemoteFiles, FilesStatus, FilesCommand, FileEntry } from './RemoteFiles';
 import { UploadListRequest, uploadListingMatches } from './FilesDestinationModel';
-import { UiColor, UiFont, UiSpace, UiPageHeader, UiPalette, uiPalette } from './UiFoundation';
+import { UiColor, UiFont, UiSpace, UiPageHeader, UiStatusBadge, UiPalette, uiPalette } from './UiFoundation';
 import { UiThemeDialog, UiDialogOptions, UiDialogButton } from './UiThemeDialog';
 import { macParentDirectory } from './RemoteFilesModel';
 interface FileTransferRoute {deviceKey:string;deviceName?:string;confirmed:boolean;macTarget:boolean;}
@@ -38,6 +38,7 @@ export struct SharedFileTransfer {
   @State private progress:number=0;
   @State private transfer:string='';
   @State private transferring:boolean=false;
+  @State private uploading:boolean=false;
   @State private listing:boolean=false;
   @State private requiresReconnect:boolean=false;
   @State private choiceDirectory:string='';
@@ -71,6 +72,7 @@ export struct SharedFileTransfer {
       this.hasChoice=this.files.choice!==undefined;this.choiceName=this.files.choice?.name||'';this.saved=this.files.savedDownloadName;
       this.progress=state.total>0?Math.min(100,state.transferred/state.total*100):0;
       this.transferring=state.mode!=='list'&&!['idle','complete','failed','canceled','disconnected'].includes(state.state);
+      this.uploading=state.mode==='upload';
       this.transfer=state.name?state.name+' · '+this.bytes(state.transferred)+' / '+this.bytes(state.total):'';
       const key=state.generation+':'+state.task;
       if(state.mode!=='list'&&state.name&&state.state==='complete'&&key!==this.lastTask){
@@ -145,54 +147,132 @@ export struct SharedFileTransfer {
   private download(entry:FileEntry):void{
     const save=(inApp:boolean):void=>{this.browsing=false;this.group=0;this.files.download(entry,inApp);};
     const actions:UiDialogButton[]=[{tone:'primary',value:'存到应用接收区',action:()=>save(true)}];
-    if(canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection')){actions.push({tone:'primary',value:'选择手机目录',action:()=>save(false)});}
+    if(canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection')){actions.push({tone:'primary',value:'选择本机目录',action:()=>save(false)});}
     actions.push({tone:'cancel',value:'取消',action:()=>{}});
-    this.showDialog({title:'下载到手机',message:entry.name+' · '+this.bytes(entry.size)+'\n接收完成后可通过系统分享另存。同名文件不会覆盖。',buttons:actions});
+    this.showDialog({title:'下载到本机',message:entry.name+' · '+this.bytes(entry.size)+'\n接收完成后可通过系统分享另存。同名文件不会覆盖。',buttons:actions});
   }
 
   @Builder private header(){
     Row({space:UiSpace.gapSm}){
-      UiPageHeader({title:this.browsing?(this.choosingUpload?'选择电脑接收目录':'从电脑下载文件到手机'):this.targetName,
+      UiPageHeader({title:this.browsing?(this.choosingUpload?'选择电脑接收目录':'从电脑下载文件'):this.targetName,
         titleLines:2,backId:'filesBack',onBack:()=>this.back()}).layoutWeight(1)
-      Text(this.connected?'已连接':this.connectionFailed?'未连接':'连接中').fontSize(UiFont.captionSm).fontColor(this.connected?this.colors().primary:this.colors().secondary)
+      UiStatusBadge({label:this.connected?'已连接':this.connectionFailed?'未连接':'连接中',tone:this.connected?'online':'unknown'})
     }.width('100%')
   }
   @Builder private action(title:string,symbol:Resource,media:boolean){
-    Button(){Column({space:UiSpace.gap}){SymbolGlyph(symbol).fontSize('32vp').fontColor([this.colors().primary]).accessibilityLevel('no');Text(title).fontSize(UiFont.caption).fontColor(this.colors().text).textAlign(TextAlign.Center)}.width('100%')}
-      .backgroundColor(this.colors().surface).borderRadius(UiSpace.radius).layoutWeight(1).height(114).id(media?'filesPhotos':'filesUpload').accessibilityText(title).enabled(!this.transferring&&!this.hasChoice).onClick(()=>this.upload(media))
+    Button({type:ButtonType.Normal}){
+      Column({space:UiSpace.gap}){
+        SymbolGlyph(symbol).fontSize(UiFont.title).fontColor([this.colors().primary]).accessibilityLevel('no')
+        Text(title).fontSize(UiFont.caption).fontWeight(FontWeight.Medium).fontColor(this.colors().text).textAlign(TextAlign.Center)
+      }.width('100%')
+    }.backgroundColor(this.colors().surface).borderRadius(UiSpace.radius).layoutWeight(1).height(114)
+      .id(media?'filesPhotos':'filesUpload').accessibilityText(title).enabled(!this.transferring&&!this.hasChoice).onClick(()=>this.upload(media))
   }
   private groupCount(index:number):number {
     return index===0?(this.transferring?1:0):index===1?this.received.length:this.sent.length;
   }
-  @Builder private groupHeader(label:string,index:number){
-    Button(){Row(){Text(label+' ('+this.groupCount(index)+')').fontSize(UiFont.body).fontWeight(FontWeight.Medium).fontColor(this.colors().text).layoutWeight(1).textAlign(TextAlign.Start);SymbolGlyph(this.group===index?$r('sys.symbol.chevron_up'):$r('sys.symbol.chevron_down')).fontSize('18vp').fontColor([this.colors().secondary]).accessibilityLevel('no')}.padding({top:UiSpace.panel,bottom:UiSpace.panel})}.width('100%').backgroundColor(Color.Transparent).id('filesGroup'+index).accessibilityText((this.group===index?'收起':'展开')+label+'，'+this.groupCount(index)+' 项').onClick(()=>{this.group=this.group===index?-1:index;})
+  @Builder private queue(label:string,index:number,icon:Resource){
+    Column({space:UiSpace.gapSm}){
+      Button({type:ButtonType.Normal}){
+        Row({space:UiSpace.gapSm}){
+          SymbolGlyph(icon).fontSize(UiFont.heading).fontColor([this.colors().primary]).accessibilityLevel('no')
+          Text(label).fontSize(UiFont.body).fontWeight(FontWeight.Medium).fontColor(this.colors().text).layoutWeight(1)
+          Text(''+this.groupCount(index)).fontSize(UiFont.caption).fontWeight(FontWeight.Medium)
+            .fontColor(this.groupCount(index)>0?this.colors().primary:this.colors().secondary)
+            .padding({left:UiSpace.gap,right:UiSpace.gap,top:4,bottom:4})
+            .backgroundColor(this.groupCount(index)>0?this.colors().primarySoft:this.colors().neutralSoft).borderRadius(UiSpace.chipRadius)
+          SymbolGlyph(this.group===index?$r('sys.symbol.chevron_up'):$r('sys.symbol.chevron_down'))
+            .fontSize(UiFont.item).fontColor([this.colors().secondary]).accessibilityLevel('no')
+        }.width('100%')
+      }.width('100%').constraintSize({minHeight:48}).backgroundColor(Color.Transparent).id('filesGroup'+index)
+        .accessibilityText((this.group===index?'收起':'展开')+label+'，'+this.groupCount(index)+' 项')
+        .onClick(()=>{this.group=this.group===index?-1:index;})
+      if(this.group===index){
+        Divider().color(this.colors().divider)
+        if(this.groupCount(index)===0){
+          Column({space:UiSpace.gapSm}){
+            SymbolGlyph($r('sys.symbol.folder')).fontSize(UiFont.title).fontColor([this.colors().secondary]).accessibilityLevel('no')
+            Text(index===0?'暂无进行中的传输':index===1?'暂无已接收文件':'暂无已发送文件')
+              .fontSize(UiFont.item).fontColor(this.colors().text)
+            Text(index===0?'选择上方操作开始传输':index===1?'下载完成后可在这里查看':'发送完成后可在这里查看')
+              .fontSize(UiFont.caption).fontColor(this.colors().secondary)
+          }.width('100%').padding({top:UiSpace.panel,bottom:UiSpace.card})
+        }else if(index===0){
+          Column({space:UiSpace.gap}){
+            Row({space:UiSpace.gapSm}){
+              Text(this.uploading?'正在上传':'正在下载').fontSize(UiFont.caption).fontColor(this.colors().primary)
+                .backgroundColor(this.colors().primarySoft).padding(UiSpace.gapSm).borderRadius(UiSpace.chipRadius)
+              Blank()
+              Text(Math.round(this.progress)+'%').fontSize(UiFont.heading).fontWeight(FontWeight.Medium).fontColor(this.colors().primary)
+            }.width('100%')
+            Progress({value:this.progress,total:100,type:ProgressType.Linear}).color(this.colors().primary)
+              .backgroundColor(this.colors().neutralSoft).width('100%')
+            Row({space:UiSpace.gapSm}){
+              Text(this.transfer).fontSize(UiFont.bodySm).fontColor(this.colors().text).maxLines(3).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
+              Button('取消传输',{type:ButtonType.Normal}).fontColor(this.colors().error).backgroundColor(this.colors().errorSoft)
+                .borderRadius(UiSpace.controlRadius).fontSize(UiFont.caption).id('filesCancel').constraintSize({minHeight:44}).onClick(()=>this.files.cancel())
+            }.width('100%')
+          }.width('100%').padding({top:UiSpace.gapSm,bottom:UiSpace.gapSm})
+        }else{
+          ForEach(index===1?this.received:this.sent,(row:string,i:number)=>{
+            Row({space:UiSpace.gap}){
+              SymbolGlyph($r('sys.symbol.doc')).fontSize(UiFont.heading).fontColor([this.colors().primary]).accessibilityLevel('no')
+              Text(row).fontSize(UiFont.bodySm).fontColor(this.colors().text).layoutWeight(1).maxLines(3).textOverflow({overflow:TextOverflow.Ellipsis})
+              SymbolGlyph($r('sys.symbol.checkmark')).fontSize(UiFont.item).fontColor([this.colors().success]).accessibilityText('已完成')
+            }.padding({top:UiSpace.gapSm,bottom:UiSpace.gapSm}).width('100%')
+          },(row:string,i:number)=>i+'-'+row)
+          if(index===1&&this.saved){
+            Button('保存或分享最近接收的文件',{type:ButtonType.Normal}).fontColor(this.colors().primary)
+              .backgroundColor(this.colors().primarySoft).fontSize(UiFont.item).borderRadius(UiSpace.controlRadius)
+              .constraintSize({minHeight:48}).width('100%').onClick(()=>this.files.shareSavedDownload())
+          }
+        }
+      }
+    }.width('100%').padding({left:UiSpace.panel,right:UiSpace.panel,top:UiSpace.gapSm,bottom:UiSpace.gapSm})
+      .backgroundColor(this.colors().surface).borderRadius(UiSpace.radius)
   }
   @Builder private home(){
-    Column({space:UiSpace.gapSm}){
-      Row({space:UiSpace.gap}){
-        this.action('传照片/视频',$r('sys.symbol.picture'),true)
-        this.action('传文件',$r('sys.symbol.doc'),false)
-        Button(){Column({space:UiSpace.gap}){SymbolGlyph($r('sys.symbol.arrow_down')).fontSize('32vp').fontColor([this.colors().primary]).accessibilityLevel('no');Text('从电脑下载').fontSize(UiFont.caption).fontColor(this.colors().text)}.width('100%')}.layoutWeight(1).height(114).backgroundColor(this.colors().surface).borderRadius(UiSpace.radius).id('filesBrowse').accessibilityText('从电脑下载文件').enabled(!this.transferring&&!this.hasChoice).onClick(()=>this.browse())
-      }.width('100%').margin({top:8,bottom:20})
-      if(this.hasChoice){Column({space:UiSpace.gapSm}){Text('已选择：'+this.choiceName).fontSize(UiFont.bodySm).fontColor(this.colors().text).width('100%');Text('发送到：'+(this.choiceDirectory||'请选择电脑接收目录')).fontSize(UiFont.captionSm).fontColor(this.colors().secondary).width('100%');Row({space:10}){Button('取消').fontColor(this.colors().onPrimary).backgroundColor(this.colors().primary).onClick(()=>{this.pickerResume=undefined;this.files.cancel();});Button(this.choiceDirectory?'确认发送':'选择电脑接收目录').fontColor(this.colors().onPrimary).backgroundColor(this.colors().primary).enabled(!this.listing&&!this.requiresReconnect&&this.connected).onClick(()=>{if(this.choiceDirectory){this.confirmUpload();}else{this.browse(true);}})}}.padding(14).width('100%').backgroundColor(this.colors().surface).borderRadius(UiSpace.radius)}
-      this.groupHeader('传输中',0)
-      if(this.group===0){
-        if(this.transferring){Column({space:UiSpace.gap}){Text(this.transfer).fontSize(UiFont.bodySm).fontColor(this.colors().text).width('100%');Progress({value:this.progress,total:100,type:ProgressType.Linear}).color(this.colors().primary).backgroundColor(this.colors().neutralSoft).width('100%');Row(){Text(Math.round(this.progress)+'%').fontSize(UiFont.captionSm).fontColor(this.colors().secondary).layoutWeight(1);Button('取消传输').fontColor(this.colors().onPrimary).backgroundColor(this.colors().primary).id('filesCancel').fontSize(UiFont.caption).onClick(()=>this.files.cancel())}}.padding(UiSpace.panel).width('100%').backgroundColor(this.colors().surface).borderRadius(UiSpace.radius)}else{this.empty('暂无进行中的传输','')}
+    Column({space:UiSpace.gap}){
+      Row({space:UiSpace.gapSm}){
+        this.action('照片与视频',$r('sys.symbol.picture'),true)
+        this.action('上传文件',$r('sys.symbol.doc'),false)
+        Button({type:ButtonType.Normal}){
+          Column({space:UiSpace.gap}){
+            SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(UiFont.title).fontColor([this.colors().onPrimary]).accessibilityLevel('no')
+            Text('从电脑下载').fontSize(UiFont.caption).fontWeight(FontWeight.Medium).fontColor(this.colors().onPrimary).textAlign(TextAlign.Center)
+          }.width('100%')
+        }.layoutWeight(1).height(114).backgroundColor(this.colors().primary).borderRadius(UiSpace.radius).id('filesBrowse')
+          .accessibilityText('从电脑下载文件').enabled(!this.transferring&&!this.hasChoice).onClick(()=>this.browse())
+      }.width('100%')
+      if(this.hasChoice){
+        Column({space:UiSpace.gap}){
+          Text('已选择：'+this.choiceName).fontSize(UiFont.item).fontColor(this.colors().text).width('100%');Text('发送到：'+(this.choiceDirectory||'请选择电脑接收目录')).fontSize(UiFont.caption).fontColor(this.colors().secondary).width('100%')
+          Row({space:UiSpace.gapSm}){
+            Button('取消',{type:ButtonType.Normal}).fontSize(UiFont.item).fontColor(this.colors().text).backgroundColor(this.colors().neutralSoft)
+              .borderRadius(UiSpace.controlRadius).constraintSize({minHeight:48}).onClick(()=>{this.pickerResume=undefined;this.files.cancel();})
+            Button(this.choiceDirectory?'确认发送':'选择电脑接收目录',{type:ButtonType.Normal}).fontColor(this.colors().onPrimary)
+              .backgroundColor(this.colors().primary).fontSize(UiFont.item).borderRadius(UiSpace.controlRadius).layoutWeight(1)
+              .constraintSize({minHeight:48}).enabled(!this.listing&&!this.requiresReconnect&&this.connected)
+              .onClick(()=>{if(this.choiceDirectory){this.confirmUpload();}else{this.browse(true);}})
+          }.width('100%')
+        }.padding(UiSpace.panel).width('100%').backgroundColor(this.colors().surface).borderRadius(UiSpace.radius)
       }
-      Divider().color(this.colors().divider)
-      this.groupHeader('已接收',1)
-      if(this.group===1){if(this.received.length===0){this.empty('暂无已接收文件','')}else{ForEach(this.received,(row:string)=>{this.record(row)});if(this.saved){Button('保存 / 分享最近接收文件').fontColor(this.colors().onPrimary).backgroundColor(this.colors().primary).fontSize(UiFont.caption).onClick(()=>this.files.shareSavedDownload())}}}
-      Divider().color(this.colors().divider)
-      this.groupHeader('已发送',2)
-      if(this.group===2){if(this.sent.length===0){this.empty('暂无已发送文件','')}else{ForEach(this.sent,(row:string)=>{this.record(row)})}}
-      Divider().color(this.colors().divider)
-      if(this.requiresReconnect||this.connectionFailed){Button(this.borrowed?'返回并重新连接远程桌面':'重新连接文件通道').fontColor(this.colors().onPrimary).backgroundColor(this.colors().primary).onClick(()=>this.reconnect())}
-      if(this.notice){Text(this.notice).fontSize(UiFont.caption).fontColor(this.colors().warning).width('100%').maxLines(3)}
-      if(!this.connected){Text(this.message).fontSize(UiFont.caption).fontColor(this.colors().secondary).width('100%').maxLines(3)}
-    }.width('100%')
+      if(this.notice||!this.connected||this.requiresReconnect||this.connectionFailed){
+        Column({space:UiSpace.gapSm}){
+          Text(this.notice||this.message).fontSize(UiFont.bodySm).fontColor(this.notice?this.colors().warning:this.colors().secondary).width('100%').maxLines(3)
+          if(this.requiresReconnect||this.connectionFailed){
+            Button(this.borrowed?'返回并重新连接远程桌面':'重新连接文件通道',{type:ButtonType.Normal})
+              .fontColor(this.colors().primary).backgroundColor(this.colors().primarySoft).borderRadius(UiSpace.controlRadius)
+              .constraintSize({minHeight:44}).onClick(()=>this.reconnect())
+          }
+        }.padding(UiSpace.panel).width('100%').backgroundColor(this.colors().surface).borderRadius(UiSpace.radius)
+      }
+      Text('本次传输').fontSize(UiFont.heading).fontWeight(FontWeight.Medium).fontColor(this.colors().text).width('100%').margin({top:UiSpace.gapSm})
+      this.queue('传输中',0,$r('sys.symbol.display'))
+      this.queue('已接收',1,$r('sys.symbol.arrow_down'))
+      this.queue('已发送',2,$r('sys.symbol.arrow_up'))
+    }.width('100%').constraintSize({maxWidth:840}).padding({bottom:UiSpace.gapSm})
   }
-  @Builder private empty(title:string,subtitle:string){Column({space:UiSpace.gapSm}){Text(title).fontSize(UiFont.item).fontColor(this.colors().secondary);if(subtitle){Text(subtitle).fontSize(UiFont.captionSm).fontColor(this.colors().secondary)}}.width('100%').padding({top:30,bottom:30})}
-  @Builder private record(row:string){Text(row).fontSize(UiFont.bodySm).fontColor(this.colors().text).width('100%').padding(UiSpace.panel).backgroundColor(this.colors().surface).borderRadius(UiSpace.radius)}
   @Builder private directoryPage(){
     Column({space:UiSpace.gapSm}){
       Scroll(){Row({space:UiSpace.gapSm}){Button('接收目录').fontColor(this.colors().onPrimary).backgroundColor(this.colors().primary).fontSize(UiFont.caption).enabled(this.connected&&!this.listing&&this.uploadDirectory.length>0).onClick(()=>this.openDirectory(this.uploadDirectory));Button(session.macTarget?'个人目录':'磁盘').fontColor(this.colors().onPrimary).backgroundColor(this.colors().primary).fontSize(UiFont.caption).id('filesDrives').enabled(this.connected&&!this.listing).onClick(()=>this.openDirectory(session.macTarget?'~/':''));if(session.macTarget){Button('根目录 /').fontColor(this.colors().onPrimary).backgroundColor(this.colors().primary).fontSize(UiFont.caption).enabled(this.connected&&!this.listing).onClick(()=>this.openDirectory('/'))}Button('上一级').fontColor(this.colors().onPrimary).backgroundColor(this.colors().primary).fontSize(UiFont.caption).enabled(this.connected&&!this.listing).onClick(()=>{if(session.macTarget&&this.folders.length===0){this.requestedDirectory=this.parentFallback();this.resetDirectoryScroll();this.files.list(this.requestedDirectory);}else{this.parentDirectory();}});ForEach(this.entries.filter((entry:FileEntry)=>[0,2,3].includes(entry.kind)&&['desktop','downloads','documents','pictures','videos','桌面','下载','文档','图片','视频'].includes(entry.name.toLowerCase())),(entry:FileEntry)=>{Button(entry.name).fontColor(this.colors().onPrimary).backgroundColor(this.colors().primary).fontSize(UiFont.captionSm).enabled(this.connected&&!this.listing).onClick(()=>this.openDirectory(entry.path))},(entry:FileEntry)=>entry.path)}}.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
@@ -213,7 +293,19 @@ export struct SharedFileTransfer {
     Column({space:UiSpace.panel}){
       this.header()
       if(this.browsing){this.directoryPage()}else{Scroll(){this.home()}.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)}
-      if(!this.browsing){Button(){Column({space:5}){Text('电脑接收目录').fontSize(UiFont.captionSm).fontColor(this.colors().secondary).width('100%');Text(this.uploadDirectory||'尚未上报，点击选择接收目录').fontSize(UiFont.captionSm).fontColor(this.colors().secondary).width('100%').maxLines(2)}.padding(UiSpace.gapSm)}.width('100%').backgroundColor(Color.Transparent).accessibilityText('选择电脑接收目录').accessibilityDescription(this.uploadDirectory||'尚未上报').onClick(()=>this.browse(true))}
+      if(!this.browsing){
+        Button({type:ButtonType.Normal}){
+          Row({space:UiSpace.gap}){
+            SymbolGlyph($r('sys.symbol.folder')).fontSize(UiFont.icon).fontColor([this.colors().primary]).accessibilityLevel('no')
+            Column({space:4}){
+              Text('电脑接收目录').fontSize(UiFont.item).fontWeight(FontWeight.Medium).fontColor(this.colors().text).width('100%')
+              Text(this.uploadDirectory||'点击选择接收目录').fontSize(UiFont.captionSm).fontColor(this.colors().secondary).width('100%').maxLines(2)
+            }.layoutWeight(1)
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(UiFont.item).fontColor([this.colors().secondary]).accessibilityLevel('no')
+          }.padding(UiSpace.gap).width('100%')
+        }.width('100%').constraintSize({maxWidth:840}).borderRadius(UiSpace.radius).backgroundColor(this.colors().surface)
+          .accessibilityText('选择电脑接收目录').accessibilityDescription(this.uploadDirectory||'尚未上报').onClick(()=>this.browse(true))
+      }
     }.padding({left:UiSpace.panel,right:UiSpace.panel,top:this.borrowed?UiSpace.panel:this.safeTop,bottom:this.borrowed?UiSpace.panel:this.safeBottom}).width('100%').height('100%').backgroundColor(this.borrowed?Color.Transparent:this.colors().background)
   }
 }

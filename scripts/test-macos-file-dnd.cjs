@@ -50,7 +50,7 @@ test('B: cancel after preflight prevents any file block, TCC remains nonfatal',a
   assert.equal(denied.local.length,0);
 });
 
-test('B: drop rejects assistance, watch, data-only, stale, offline, Windows and local devices',()=>{
+test('B: drop rejects assistance, watch, data-only, stale, offline, conflicting platforms and local devices',()=>{
   assert.ok(allowed('drop'));
   assert.ok(allowed('drop',{windowActive:false},{},true)); // stage a prompt, no file IO
   assert.ok(!allowed('drop',{windowActive:false}));
@@ -73,7 +73,7 @@ test('B: queued cancellation stops a pending upload chunk and does not cancel a 
   assert.deepEqual(busy.sent.map(c=>c.op),['peer_files_status']);
 });
 
-test('B: enter and leave release a held left button exactly once without cursor motion, pinch reset or Windows side effects',()=>{
+test('B: enter and leave release a held left button exactly once without cursor motion, pinch reset or side effects on unsupported platforms',()=>{
   const session={macTarget:true,generation:3,selected:'device'};
   const code=read('MobileInput.ts')+'\n'+read('HardwareInputModel.ts')+
     '\n({HardwareInput,ui:new class {'+slice('RemoteDesktop.ets','  private releaseDragButton()', '  private dropDesktopFiles(')+'}()})';
@@ -96,6 +96,10 @@ test('B: enter and leave release a held left button exactly once without cursor 
   ui.enterFileDrag({setResult:()=>assert.fail()});
   ui.leaveFileDrag();
   assert.equal(ui.pointer.pressedCount(),1);
+  session.windowsTarget=true;session.windowsClipboardOwner=true;
+  ui.enterFileDrag({setResult:r=>assert.equal(r,3)});
+  ui.leaveFileDrag();
+  assert.equal(ui.pointer.pressedCount(),0);
 });
 
 test('B: a stale drop cannot read the drag payload, a fresh drop requests copy and one confirmation',async()=>{

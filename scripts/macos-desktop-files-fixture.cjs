@@ -33,12 +33,12 @@ function fixture(options={}){
     pasteboard:{MIMETYPE_TEXT_URI:'text/uri',MIMETYPE_TEXT_PLAIN:'text/plain',ShareOption:{LOCALDEVICE:1},
       createData:(type,value)=>({type,values:[value],getProperty:()=>({shareOption:2}),
         setProperty(p){this.property=p;},addRecord(t,v){this.values.push(v);}}),
-      getSystemPasteboard:()=>({getData:async()=>options.data,setData:async data=>{if(options.failPublish)throw Error();writes.push(data);}})},
+      getSystemPasteboard:()=>({getChangeCount:()=>options.change?.()??1,getData:async()=>options.data,setData:async data=>{if(options.failPublish)throw Error();writes.push(data);}})},
   };
   const api=vm.runInNewContext(stripTypeScriptTypes(
     ['RemoteFilesModel.ts','RemoteFiles.ets','MacDesktopFiles.ets','AdvancedClient.ets'].map(read).join('\n')+
     '\n({MacDesktopTransfer,AdvancedClient,batchNames,droppedFiles,pastedFiles,macFileMessage})'),ctx);
-  let state={state:'idle',task:0,generation:5,entries:[],mode:'',total:0,transferred:0};
+  let state={remoteDownloadPath:options.inbox,state:'idle',task:0,generation:5,entries:[],mode:'',total:0,transferred:0};
   async function send({op,event},stillValid){
     options.beforeSend?.(event);
     if(stillValid&&!stillValid())return '{"error":"session_changed"}';
@@ -50,8 +50,8 @@ function fixture(options={}){
     if(event.generation!==state.generation)throw Error('stale generation');
     if(event.op==='list'){
       state={...state,state:'complete',mode:'list',task:state.task+1,generation:state.generation+1,
-        directory:'/Users/m/Downloads/',remoteComplete:true,
-        entries:[{kind:4,path:'/Users/m/Downloads/a',size,name:'a'}]};
+        directory:options.windows?event.path:'/Users/m/Downloads/',remoteComplete:true,
+        entries:[{kind:4,path:options.windows?event.path+'\\a':'/Users/m/Downloads/a',size,name:'a'}]};
       if(options.tcc)state={...state,error:'remote_file_error_4',state:'failed'};
     }
     if(event.op==='upload'||event.op==='download'){
@@ -71,7 +71,7 @@ function fixture(options={}){
     return JSON.stringify(state);
   }
   function transfer(batch){
-    return new api.MacDesktopTransfer(batch,7,{filesDir:'/app'},options.valid||(()=>true),send,msg=>progress.push(msg));
+    return new api.MacDesktopTransfer(batch,7,{filesDir:'/app'},options.valid||(()=>true),send,msg=>progress.push(msg),options.windows);
   }
   return {...api,sent,closed,local,writes,progress,published,transfer};
 }

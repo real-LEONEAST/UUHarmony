@@ -743,7 +743,7 @@ async fn open(c:RTCConfiguration,room_generation:u64,mac_target:bool,mac_watch:b
       biased;
       _=generation.changed()=>break,
       sent=tokio::time::timeout(Duration::from_secs(2),c.send_text_bytes(&packet))=>{
-       if !matches!(sent,Ok(Ok(_))){break}
+       if !matches!(sent,Ok(Ok(_))){crate::clipboard::trace("reply_fail","rpc","transport",0);break}
       }
      }
     }}
@@ -981,6 +981,10 @@ async fn setting(p:&mut Peer,e:&Value,revision:Option<u64>)->Value{
  let mut out=json!({"seq":seq,"localApplied":true,"sentMessages":sent,"totalMessages":total,"sent":sent==total,"remoteAck":null});
  if let Some(flag)=cursor_capture_wire{out["cursorCaptureWire"]=json!(flag);}
  if resolution{out["display"]=display_sample(p);}if sent!=total{out["error"]=json!(if saver_failed{"privacy_screensaver_unconfirmed"}else{"control_send_incomplete"})}out
+}
+fn desktop_files_permitted(p:&Peer,v:&Value)->bool{
+ !p.files_only&&!p.watch&&!p.assist&&!p.ending&&!p.state.disconnected.load(Ordering::Acquire)&&
+ v["toolRoom"].as_u64()==Some(p.room_generation)&&v["roomGeneration"].as_u64()==Some(p.room_generation)
 }
 fn peer_files_permitted(p:&Peer)->bool{
  !p.catalog_only&&!p.lock_only&&!p.terminal_only&&!p.mapping_only&&
@@ -1531,7 +1535,7 @@ fn call_inner(v:Value, port_mapping:Option<BoundMapping>)->Value{
       (p.assist||p.watch||p.ending||p.state.disconnected.load(Ordering::Acquire)){
     return error("clipboard_desktop_required")
    }
-   clip.allow_file_offers(p.mac_target&&v["allowFileOffers"]==true);
+   clip.allow_file_offers(v["allowFileOffers"]==true&&!p.watch&&!p.assist&&!p.ending);
    let (out,messages)=match clip.command_for_target(&v["event"],p.mac_target){Ok(r)=>r,Err(e)=>return error(e)};
    (out,messages,clip.reply_generation())
   };
@@ -1550,7 +1554,7 @@ fn call_inner(v:Value, port_mapping:Option<BoundMapping>)->Value{
  },
  Some("peer_files_prepare")=>{let Worker{rt,peer}=&mut *w;let Some(p)=peer.as_mut()else{return error("no_active_peer")};if !peer_files_permitted(p){return error("mac_desktop_only")}let event=&v["event"];if matches!(event["op"].as_str(),Some("list"|"upload"|"download")) && (p.channels[0].ready_state()!=RTCDataChannelState::Open || p.channels[3].ready_state()!=RTCDataChannelState::Open || !p.state.echo.load(Ordering::Acquire)){return error("file_channels_not_ready")}
   let prepared=if event.get("desktopSource").is_some(){
-   if !p.mac_target||p.files_only{return error("mac_desktop_only")}
+   if !desktop_files_permitted(p,&v){return error("mac_desktop_only")}
    // Never make synchronous clipboard revocation wait on the FTP lock or IO.
    let (paths,guard)={
     let mut clip=p.state.clipboard.lock().unwrap();
@@ -1587,7 +1591,7 @@ fn call_inner(v:Value, port_mapping:Option<BoundMapping>)->Value{
   let Some(p)=w.peer.as_ref()else{return error("no_active_peer")};
   if !peer_files_permitted(p){return error("mac_desktop_only")}
   let event=&v["event"];
-  if event.get("desktopSource").is_some()&&(!p.mac_target||p.files_only||!p.state.clipboard.lock().unwrap().desktop_current(event)){
+  if event.get("desktopSource").is_some()&&(!desktop_files_permitted(p,&v)||!p.state.clipboard.lock().unwrap().desktop_current(event)){
    return error("stale_clipboard_command")
   }
   p.state.files.lock().unwrap().status_for(event)
@@ -1595,7 +1599,7 @@ fn call_inner(v:Value, port_mapping:Option<BoundMapping>)->Value{
  Some("peer_files_read")=>{let Some(p)=w.peer.as_ref()else{return error("no_active_peer")};if !peer_files_permitted(p){return error("mac_desktop_only")}
   let event=&v["event"];
   if event.get("desktopSource").is_some(){
-   if !p.mac_target||p.files_only||!p.state.clipboard.lock().unwrap().desktop_current(event){
+   if !desktop_files_permitted(p,&v)||!p.state.clipboard.lock().unwrap().desktop_current(event){
     return error("stale_clipboard_command")
    }
    return p.state.files.lock().unwrap().read_desktop_chunk(event)

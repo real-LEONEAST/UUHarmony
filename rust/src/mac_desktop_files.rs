@@ -50,6 +50,58 @@ pub fn parse_list(data: &[u8]) -> Result<Vec<String>, &'static str> {
     if paths.is_empty() { Err(INVALID) } else { Ok(paths) }
 }
 
+// Desktop gestures never accept drive-relative, UNC, device, ADS or shell paths.
+// Normalize separators before comparing an advertisement with FTP metadata.
+pub fn windows_path(raw: &str) -> Option<String> {
+    let path = raw.replace('/', "\\");
+    let bytes = path.as_bytes();
+    if bytes.len() <= 3 || bytes.len() > 4096 || !bytes[0].is_ascii_alphabetic()
+        || &bytes[1..3] != b":\\" || path.contains('%') || path.contains("\\\\")
+        || path.chars().any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
+        return None;
+    }
+    let path = path.trim_end_matches('\\');
+    for part in path[3..].split('\\') {
+        name(part).ok()?;
+        let stem = part.split('.').next()?.trim_end().to_ascii_uppercase();
+        if matches!(stem.as_str(),"CONIN$"|"CONOUT$") ||
+           ["COM","LPT"].iter().any(|prefix| matches!(stem.strip_prefix(prefix),Some("¹"|"²"|"³"))) {
+            return None;
+        }
+        if !stem.is_empty() {name(&stem).ok()?;}
+    }
+    Some(path.to_owned())
+}
+
+pub fn windows_list(data: &[u8], hdrop: bool) -> Result<Vec<String>, &'static str> {
+    const INVALID: &str = "invalid_windows_file_list";
+    if data.is_empty() || data.len() > MAX_LIST_BYTES {return Err(INVALID);}
+    let mut paths: Vec<String> = Vec::new();
+    let mut add = |raw: &str| {
+        let path = windows_path(raw).ok_or(INVALID)?;
+        if paths.len() >= MAX_FILES || raw.ends_with(['/', '\\']) ||
+           paths.iter().any(|p| p.eq_ignore_ascii_case(&path)) {return Err(INVALID);}
+        paths.push(path);
+        Ok(())
+    };
+    if hdrop {
+        // DROPFILES followed by a double-NUL terminated wide string list.
+        if data.len() < 26 || data.len()%2 != 0 || data[16..20] != 1u32.to_le_bytes() {return Err(INVALID);}
+        let offset = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+        if offset < 20 || offset%2 != 0 || offset > data.len()-6 {return Err(INVALID);}
+        let words: Vec<u16> = data[offset..].chunks_exact(2).map(|c|u16::from_le_bytes([c[0],c[1]])).collect();
+        let list = String::from_utf16(&words).map_err(|_|INVALID)?;
+        for item in list.strip_suffix("\0\0").ok_or(INVALID)?.split('\0') {add(item)?;}
+    } else {
+        for line in std::str::from_utf8(data).map_err(|_|INVALID)?.lines() {
+            let raw = line.strip_prefix("file:///").ok_or(INVALID)?;
+            if raw.contains(['?', '#', '\\']) || raw.as_bytes().get(1..3)!=Some(b":/") {return Err(INVALID);}
+            add(&decode_path(raw).ok_or(INVALID)?)?;
+        }
+    }
+    if paths.is_empty() {Err(INVALID)} else {Ok(paths)}
+}
+
 /// Address the parent via ~/ so the host must prove the expansion. An
 /// arbitrary /Users/<name> supplied in a clipboard is never an authority.
 pub fn parent(path: &str) -> Option<String> {
@@ -63,6 +115,25 @@ mod copy_tests {
     use super::*;
     use crate::{clipboard::Clipboard, file_protocol::*, wire};
     use serde_json::json;
+
+    #[test]
+    fn windows_clipboard_uri_and_wide_dropfiles_are_bounded() {
+        let paths=windows_list("file:///D:/Docs/a%20b\r\nfile:///C:/Docs/二".as_bytes(),false).unwrap();
+        assert_eq!(paths,[r"D:\Docs\a b",r"C:\Docs\二"]);
+        for bad in ["file://server/d:/a","file:///C:/a/../x","file:///C:/a/%252e","file:///C:/a/%5c",
+            "file:///C:/x/COM1.txt","file:///C:/x/conout$","file:///C:/x/a:b","file:///C:/x//a",
+            "file:///C:/x/a%00","file:///C:/x/a%2Fz","file:///C:/x/a#z","file:///C:/x/b\nfile:///c:/X/B",
+            "file:///Users/mac/a","file:///C:/x/a/","file:////?/C:/x"] {
+            assert!(windows_list(bad.as_bytes(),false).is_err());
+        }
+        let mut drop=vec![0;20];drop[0]=20;drop[16]=1;
+        for unit in "C:\\Docs\\a\0D:\\Docs\\二\0\0".encode_utf16(){drop.extend(unit.to_le_bytes());}
+        assert_eq!(windows_list(&drop,true).unwrap(),[r"C:\Docs\a",r"D:\Docs\二"]);
+        assert!(windows_list(&drop[..drop.len()-2],true).is_err());
+        drop[0]=19;
+        assert!(windows_list(&drop,true).is_err());
+        assert!(windows_list(&b"file:///C:/x/a\n".repeat(9),false).is_err());
+    }
 
     #[test]
     fn strict_local_file_urls_and_list_limits() {
@@ -90,6 +161,40 @@ mod copy_tests {
         let mut rpc=nested(1,&[8,1]);
         wire::bytes(if reply{5}else{9},&nested(case,body),&mut rpc);
         wire::envelope(1,if reply{22}else{21},&rpc)
+    }
+
+    #[test]
+    fn windows_asks_for_the_actual_uri_offer_and_never_falls_back_to_path_text(){
+        let mut format=vec![];
+        wire::int(1,49321,&mut format);
+        wire::bytes(2,b"text/uri-list",&mut format);
+        let mut list=nested(1,&[8,13]);
+        list.extend(nested(1,&format));
+        let offer=message(false,1,&list);
+        let mut clip=Clipboard::default();
+        clip.command_for_target(&json!({"action":"listen","imageSync":false}),false).unwrap();
+        assert_eq!(clip.receive(&offer).len(),1);
+        clip.allow_file_offers(true);
+        let replies=clip.receive(&offer);
+        let ask=blob(blob(blob(&replies[1],21).unwrap(),9).unwrap(),2).unwrap();
+        assert_eq!(uint(ask,1),49321);
+        assert_eq!(text(ask,3).unwrap(),"text/uri-list");
+        let key=blob(ask,2).unwrap();
+        let mut confirm=vec![8,1];
+        wire::bytes(2,key,&mut confirm);
+        wire::int(3,1,&mut confirm);
+        clip.receive(&message(true,2,&confirm));
+        let mut block=nested(1,key);
+        wire::int(2,1,&mut block);
+        wire::bytes(3,b"file:///D:/Docs/a%20b",&mut block);
+        clip.receive(&message(false,3,&block));
+        let peek=clip.command(&json!({"action":"peek"})).unwrap().0;
+        assert_eq!(peek["paths"],json!([r"D:\Docs\a b"]));
+        assert!(peek["text"].is_null());
+        assert!(clip.file_paths(peek["version"].as_u64()).is_some());
+        assert!(!clip.snapshot().to_string().contains("Docs"));
+        clip.allow_file_offers(false);
+        assert!(clip.file_paths(peek["version"].as_u64()).is_none());
     }
 
     #[test]

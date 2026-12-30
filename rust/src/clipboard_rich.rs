@@ -28,8 +28,16 @@ impl TextFormat {
     fn name(self)->&'static str{match self{Self::Windows=>"CF_UNICODETEXT",Self::Mac=>MAC_TEXT}}
 }
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
-pub enum FormatKind {WindowsText,MacText,Html,Rtf,Png,Jpeg,Tiff,Files}
+pub enum FormatKind {WindowsText,MacText,Html,Rtf,Png,Jpeg,Tiff,Dib,Files,WindowsUris,Hdrop,Descriptor,Contents}
 impl FormatKind {
+    fn label(self)->&'static str{
+        match self {
+            Self::MacText|Self::WindowsText=>"text",Self::Html=>"html",Self::Rtf=>"rtf",
+            Self::Png=>"png",Self::Jpeg=>"jpeg",Self::Tiff=>"tiff",Self::Dib=>"dib",
+            Self::Files|Self::WindowsUris=>"uri",Self::Hdrop=>"hdrop",
+            Self::Descriptor=>"fgd_w",Self::Contents=>"file_contents",
+        }
+    }
     fn of(id:u64,name:&str)->Option<Self>{
         if name.len()>128{return None;}
         let lower=name.to_ascii_lowercase();
@@ -46,14 +54,15 @@ impl FormatKind {
         };
         Some(kind)
     }
-    fn is_image(self)->bool{matches!(self,Self::Png|Self::Jpeg|Self::Tiff)}
+    fn is_file(self)->bool{matches!(self,Self::Files|Self::WindowsUris|Self::Hdrop|Self::Descriptor|Self::Contents)}
+    fn is_image(self)->bool{matches!(self,Self::Png|Self::Jpeg|Self::Tiff|Self::Dib)}
     fn rank(self)->u8{match self{
-        Self::Files=>0,Self::Html=>1,Self::Png=>2,Self::Jpeg=>3,Self::Tiff=>4,
+        Self::Files|Self::WindowsUris|Self::Hdrop|Self::Descriptor|Self::Contents=>0,Self::Dib=>5,Self::Html=>1,Self::Png=>2,Self::Jpeg=>3,Self::Tiff=>4,
         Self::WindowsText=>5,Self::MacText=>6,Self::Rtf=>7,
     }}
     fn name(self)->&'static str{match self{
         Self::WindowsText=>"CF_UNICODETEXT",Self::MacText=>MAC_TEXT,
-        Self::Files=>"public.file-url",
+        Self::Files=>"public.file-url",Self::WindowsUris|Self::Hdrop|Self::Descriptor|Self::Contents|Self::Dib=>"",
         Self::Html=>"public.html",Self::Rtf=>"public.rtf",Self::Png=>"public.png",
         Self::Jpeg=>"public.jpeg",Self::Tiff=>"public.tiff",
     }}
@@ -61,24 +70,28 @@ impl FormatKind {
 #[derive(Clone,PartialEq,Eq,Debug)]
 pub enum RichContent {
     Files(Vec<String>),
+    Virtual(VirtualFile),
     Text(String),
     Html(String),
     Rtf(Vec<u8>),
     Png(Vec<u8>),
     Jpeg(Vec<u8>),
     Tiff(Vec<u8>),
+    Bmp(Vec<u8>),
 }
 impl RichContent {
-    pub fn is_image(&self)->bool{matches!(self,Self::Png(_)|Self::Jpeg(_)|Self::Tiff(_))}
+    pub fn is_image(&self)->bool{matches!(self,Self::Png(_)|Self::Jpeg(_)|Self::Tiff(_)|Self::Bmp(_))}
     pub fn bytes_len(&self)->usize{match self{
+        Self::Virtual(file)=>file.size,
         Self::Files(paths)=>paths.iter().map(String::len).sum(),
         Self::Text(v)|Self::Html(v)=>v.len(),
-        Self::Rtf(v)|Self::Png(v)|Self::Jpeg(v)|Self::Tiff(v)=>v.len(),
+        Self::Rtf(v)|Self::Png(v)|Self::Jpeg(v)|Self::Tiff(v)|Self::Bmp(v)=>v.len(),
     }}
     pub fn format(&self)->&'static str{match self{
         Self::Files(_)=>"files",
+        Self::Virtual(file)=>if file.bytes.is_some(){"file_contents"}else{"fgd_w"},
         Self::Text(_)=>"text",Self::Html(_)=>"html",Self::Rtf(_)=>"rtf",
-        Self::Png(_)=>"png",Self::Jpeg(_)=>"jpeg",Self::Tiff(_)=>"tiff",
+        Self::Png(_)=>"png",Self::Jpeg(_)=>"jpeg",Self::Tiff(_)=>"tiff",Self::Bmp(_)=>"bmp",
     }}
 }
 #[derive(Clone,Default)]
@@ -101,7 +114,7 @@ impl Payload {
         let data=match kind{
             FormatKind::WindowsText=>self.text.as_ref().filter(|text|text.len()<=MAX_TEXT&&!text.contains('\0')).map(|text|encode_windows(text.as_str())),
             FormatKind::MacText=>self.text.as_ref().filter(|text|text.len()<=MAX_CLIPBOARD_BYTES&&!text.contains('\0')).map(|text|text.as_bytes().to_vec()),
-            FormatKind::Files=>None, // Never serve a local URI or fabricate an outbound format id.
+            FormatKind::Files|FormatKind::WindowsUris|FormatKind::Hdrop|FormatKind::Descriptor|FormatKind::Contents|FormatKind::Dib=>None, // Never serve a local URI or fabricate an outbound format id.
             FormatKind::Html=>self.html.as_ref().filter(|text|text.len()<=MAX_CLIPBOARD_BYTES&&!text.contains('\0')).map(|text|text.as_bytes().to_vec()),
             FormatKind::Rtf=>self.rtf.clone().filter(|data|!data.is_empty()&&data.len()<=MAX_CLIPBOARD_BYTES&&!data.contains(&0)),
             FormatKind::Png=>self.png.clone().filter(|data|valid_image(data,kind)),
@@ -114,9 +127,66 @@ impl Payload {
 }
 pub struct ResultMessages {pub messages:Vec<(u32,Vec<u8>)>,pub text:Option<String>,pub rich:Option<RichContent>}
 impl Default for ResultMessages {fn default()->Self{Self{messages:Vec::new(),text:None,rich:None}}}
-#[derive(Clone,Debug)]
+#[derive(Clone,PartialEq,Eq)]
 struct FormatEntry {id:u64,name:String,kind:FormatKind}
+// FILEGROUPDESCRIPTORW is a DWORD count followed by packed, fixed-size
+// FILEDESCRIPTORW records (shlobj_core.h). These are leaf names, never paths.
+// The only content request we can express without inventing a file index is
+// a single, confirmed, size-bounded file using the original registration.
+#[derive(Clone,PartialEq,Eq)]
+pub struct VirtualFile {
+    contents:FormatEntry,
+    pub(crate) leaf:String,
+    pub(crate) size:usize,
+    pub(crate) consent:u64,
+    pub(crate) bytes:Option<Vec<u8>>,
+}
+impl std::fmt::Debug for VirtualFile {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("VirtualFile(redacted)")}
+}
+fn virtual_kind(name:&str)->Option<FormatKind>{
+    if name.eq_ignore_ascii_case("FileGroupDescriptorW"){Some(FormatKind::Descriptor)}
+    else if name.eq_ignore_ascii_case("FileContents"){Some(FormatKind::Contents)}
+    else{None}
+}
+fn parse_descriptor(data:&[u8],contents:FormatEntry)->Result<VirtualFile,&'static str>{
+    use crate::mac_desktop_files::{MAX_FILES,MAX_BYTES};
+    const RECORD:usize=592;
+    const INVALID:&str="descriptor_invalid";
+    if data.len()<4{return Err(INVALID);}
+    let word=|buf:&[u8],n:usize|u32::from_le_bytes(buf[n..n+4].try_into().unwrap());
+    let count=word(data,0) as usize;
+    if !(1..=MAX_FILES).contains(&count)||data.len()!=4+count*RECORD{return Err(INVALID);}
+    let mut total=0u64;
+    let mut leaves:Vec<String>=Vec::new();
+    for record in data[4..].chunks_exact(RECORD){
+        let flags=word(record,0);
+        // Require FD_FILESIZE, reject unknown flags, FD_LINKUI, directories,
+        // devices and reparse points. Only interpret attributes when supplied.
+        if flags&0x40==0||flags&!0x8000_407f!=0||
+           (flags&4!=0&&word(record,36)&(0x10|0x40|0x400)!=0){return Err(INVALID);}
+        let size=(u64::from(word(record,64))<<32)|u64::from(word(record,68));
+        if size>MAX_BYTES-total{return Err("file_size_limit");}
+        total+=size;
+        let words:Vec<_>=record[72..].chunks_exact(2).map(|w|u16::from_le_bytes([w[0],w[1]])).collect();
+        let end=words.iter().position(|&w|w==0).ok_or(INVALID)?;
+        let leaf=String::from_utf16(&words[..end]).map_err(|_|INVALID)?;
+        let stem=leaf.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+        if crate::file_protocol::name(&leaf).is_err()||leaf.starts_with(".uu-partial-")||
+           leaf.chars().any(|c|matches!(c,'%'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))||
+           matches!(stem.as_str(),"CONIN$"|"CONOUT$")||(!stem.is_empty()&&crate::file_protocol::name(&stem).is_err())||
+           ["COM","LPT"].iter().any(|p|matches!(stem.strip_prefix(p),Some("¹"|"²"|"³")))||
+           leaves.iter().any(|n|n.to_lowercase()==leaf.to_lowercase()){return Err(INVALID);}
+        leaves.push(leaf);
+    }
+    if count!=1{return Err("index_unverified");}
+    if total>MAX_CLIPBOARD_BYTES as u64{return Err("contents_limit");}
+    Ok(VirtualFile{contents,leaf:leaves.remove(0),size:total as usize,consent:0,bytes:None})
+}
+
 struct Pending {
+    contents:Option<FormatEntry>,
+    confirmed:Option<VirtualFile>,
     key:String,
     kind:FormatKind,
     count:Option<usize>,
@@ -124,8 +194,81 @@ struct Pending {
     started:Instant,
     candidates:Vec<FormatEntry>,
 }
+// Windows standard clipboard IDs (WinUser.h). The official Windows peer's
+// predefined_13 spelling is documented by uu-remote-linux issue #151. Only
+// bind this spelling to the *same* advertised standard ID, never a dynamic ID.
+fn standard_name(id:u64)->Option<&'static str>{
+    Some(match id {
+        1=>"cf_text", 2=>"cf_bitmap", 3=>"cf_metafilepict", 4=>"cf_sylk", 5=>"cf_dif",
+        6=>"cf_tiff", 7=>"cf_oemtext", 8=>"cf_dib", 9=>"cf_palette", 10=>"cf_pendata",
+        11=>"cf_riff", 12=>"cf_wave", 13=>"cf_unicodetext", 14=>"cf_enhmetafile",
+        15=>"cf_hdrop", 16=>"cf_locale", 17=>"cf_dibv5", _=>return None,
+    })
+}
+fn predefined_id(name:&str)->Option<u64>{
+    const PREFIX:&str="predefined_";
+    if !name.get(..PREFIX.len())?.eq_ignore_ascii_case(PREFIX){return None;}
+    let digits=&name[PREFIX.len()..];
+    if digits.starts_with('0')||digits.len()>20||!digits.bytes().all(|b|b.is_ascii_digit()){return None;}
+    digits.parse().ok()
+}
+fn standard_alias(id:u64,name:&str)->bool{
+    standard_name(id).is_some_and(|cf|name.is_empty()||cf.eq_ignore_ascii_case(name)||predefined_id(name)==Some(id))
+}
+// Only a numeric format ID and fixed categories may cross the diagnostic
+// boundary. Names, keys, paths, hashes and payload bytes never enter it.
+#[derive(serde::Serialize)]
+pub(crate) struct FormatDiagnostic {
+    fmt_id:u64,
+    field2:&'static str,
+    field3:&'static str,
+    is_predefined_match:bool,
+}
+impl std::fmt::Display for FormatDiagnostic {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+        write!(f,"fmt_id={} field2={} field3={} is_predefined_match={}",
+               self.fmt_id,self.field2,self.field3,self.is_predefined_match)
+    }
+}
+fn field_label(id:u64,name:Option<&str>)->&'static str{
+    let Some(name)=name else{return "absent";};
+    if name.is_empty(){return "empty";}
+    if name.len()>128{return "other";}
+    if predefined_id(name).is_some(){return "predefined";}
+    if let Some(kind)=virtual_kind(name){return kind.label();}
+    if let Some(label)=(1..=17).filter_map(standard_name).find(|cf|cf.eq_ignore_ascii_case(name)){
+        return label;
+    }
+    FormatKind::of(id,name).map_or("other",FormatKind::label)
+}
+// Session-local status for the most recent case 9 advertisement.
+#[derive(Default,serde::Serialize)]
+pub(crate) struct OfferDiagnostic {
+    pub(crate) formats:Vec<FormatDiagnostic>,
+    pub(crate) format_count:u64,
+    pub(crate) unknown_count:u64,
+    pub(crate) kind:&'static str,
+    pub(crate) skip_reason:&'static str,
+    pub(crate) chunk:&'static str,
+    pub(crate) received:usize,
+    pub(crate) expected:usize,
+}
+impl OfferDiagnostic {
+    fn request(&mut self,kind:FormatKind){
+        self.kind=kind.label();
+        self.skip_reason="none";
+        self.chunk="waiting";
+        self.received=0;
+        self.expected=0;
+    }
+    fn fail(&mut self,reason:&'static str){
+        self.chunk="fail";
+        self.skip_reason=reason;
+        trace("chunk_fail",self.kind,reason,self.received as u64);
+    }
+}
 #[derive(Default)]
-pub struct State {images_disabled:bool, local:Option<Payload>, pending:Option<Pending>, fallback:Option<FormatEntry> }
+pub struct State {pub(crate) diagnostic:OfferDiagnostic,images_disabled:bool, local:Option<Payload>, pending:Option<Pending>, fallback:Option<FormatEntry> }
 pub fn format_ids(rpc:&[u8])->Vec<u64>{
     let Ok(Some(clip))=bytes(rpc,9) else{return Vec::new();};
     let Ok(Some(list))=bytes(clip,1) else{return Vec::new();};
@@ -246,12 +389,41 @@ fn valid_image(data:&[u8],kind:FormatKind)->bool{
 }
 #[cfg(test)]
 pub const PNG_HEADER:&[u8]=b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01";
+// A packed Windows DIB has no BITMAPFILEHEADER. Only accept bounded
+// uncompressed RGB pixels or standard BGR masks, without palettes/profiles.
+fn dib_bitmap(data:&[u8])->Option<Vec<u8>> {
+    if data.len()<40 || data.len()+14>MAX_CLIPBOARD_BYTES {return None;}
+    let word=|i:usize|u32::from_le_bytes(data[i..i+4].try_into().unwrap());
+    let header=word(0) as usize;
+    let (width,height)=(word(4),(word(8) as i32).unsigned_abs());
+    let bits=u16::from_le_bytes([data[14],data[15]]);
+    if !matches!(header,40|108|124)||data.len()<header||data[12..14]!=[1,0]||
+        !matches!(bits,24|32)||!(1..=8192).contains(&width)||!(1..=8192).contains(&height)||
+        width*height>8*1024*1024||word(32)!=0||(header==124&&(word(112)!=0||word(116)!=0)){return None;}
+    let offset=match word(16) {
+        0=>header,
+        3 if bits==32&&data.len()>=52&&word(40)==0xff0000&&word(44)==0xff00&&word(48)==0xff=>header.max(52),
+        _=>return None,
+    };
+    let pixels=(width*u32::from(bits)).div_ceil(32)*4*height;
+    if data.len()!=offset+pixels as usize || (word(20)!=0&&word(20)!=pixels){return None;}
+    let mut bmp=b"BM".to_vec();
+    bmp.extend_from_slice(&((data.len()+14) as u32).to_le_bytes());
+    bmp.extend_from_slice(&[0;4]);
+    bmp.extend_from_slice(&((offset+14) as u32).to_le_bytes());
+    bmp.extend_from_slice(data);
+    Some(bmp)
+}
+
 fn decode_content(kind:FormatKind,data:&[u8])->Result<RichContent,&'static str>{
     if data.len()>MAX_CLIPBOARD_BYTES{return Err("clipboard transfer exceeds limit");}
     match kind{
         FormatKind::WindowsText=>Ok(RichContent::Text(decode_windows(data)?)),
         FormatKind::MacText=>Ok(RichContent::Text(decode_mac_text(data)?)),
         FormatKind::Files=>crate::mac_desktop_files::parse_list(data).map(RichContent::Files),
+        FormatKind::WindowsUris|FormatKind::Hdrop=>crate::mac_desktop_files::windows_list(data,kind==FormatKind::Hdrop).map(RichContent::Files),
+        FormatKind::Descriptor|FormatKind::Contents=>Err("missing_virtual_context"),
+        FormatKind::Dib=>dib_bitmap(data).map(RichContent::Bmp).ok_or("invalid clipboard bitmap"),
         FormatKind::Html=>{
             let data=strip_nul(data);
             if data.len()>MAX_CLIPBOARD_BYTES{return Err("clipboard text exceeds limit");}
@@ -275,26 +447,63 @@ fn decode_content(kind:FormatKind,data:&[u8])->Result<RichContent,&'static str>{
         }
     }
 }
-fn parse_formats(list:&[u8],mac:bool)->Result<Vec<FormatEntry>,&'static str>{
+use crate::clipboard::trace;
+fn parse_formats(list:&[u8],mac:bool,diag:&mut OfferDiagnostic)->Result<Vec<FormatEntry>,&'static str>{
     // Truncating the list before seeing the file UTI could select its path
-    // text instead. Reject ambiguous Mac advertisements as a whole.
-    let fields=crate::protocol::decode_wire_limited(list,if mac{32}else{usize::MAX})
+    // text instead. Reject ambiguous advertisements as a whole.
+    let fields=crate::protocol::decode_wire_limited(list,32)
         .map_err(|_|"invalid clipboard format list")?;
     let mut entries=Vec::new();
     // Inspect the entire advertisement before filtering unsupported formats.
     // An unknown Office/vector type must not leave its bitmap preview as the
     // only candidate (including on refusal, timeout or failed decoding).
+    let count=fields.iter().filter(|f|f.number==1).count() as u64;
+    diag.format_count=count;
+    let mut unknown=0;
     let mut image=false;
     let mut other=false;
+    let mut ambiguous=false;
     for field in fields{
         if field.number!=1{continue;}
         let WireValue::Bytes(format)=field.value else{other=true;continue;};
-        let id=match number(format,1){Ok(id)=>id,Err(e) if mac=>return Err(e),Err(_)=>continue};
-        let a=text_field(format,2);
-        let b=text_field(format,3);
-        let (a,b)=if mac{(a?,b?)}else{(a.unwrap_or(""),b.unwrap_or(""))};
+        let id=number(format,1)?;
+        let field_name=|n|bytes(format,n)?.map(|v|std::str::from_utf8(v)
+            .map_err(|_|"invalid clipboard string")).transpose();
+        let first=field_name(2)?;
+        let second=field_name(3)?;
+        let (a,b)=(first.unwrap_or_default(),second.unwrap_or_default());
+        diag.formats.push(FormatDiagnostic{
+            fmt_id:id,field2:field_label(id,first),field3:field_label(id,second),
+            is_predefined_match:standard_name(id).is_some()&&
+                (predefined_id(a)==Some(id)||predefined_id(b)==Some(id)),
+        });
         let name=if a.is_empty(){b}else{a};
-        let kind=FormatKind::of(id,name);
+        let kind=if mac {FormatKind::of(id,name)}
+        else if standard_alias(id,a)&&standard_alias(id,b){
+            match id {
+                // Bitmap and palette are handles. Neither is a transferable
+                // image. They can accompany a real packed bitmap or PNG.
+                2=>{image=true;continue;},
+                9=>continue,
+                8|17=>Some(FormatKind::Dib),
+                15=>Some(FormatKind::Hdrop),
+                6=>Some(FormatKind::Tiff),
+                UNICODE_TEXT=>Some(FormatKind::WindowsText),
+                // No code page, vector or application-specific conversions.
+                _=>None,
+            }
+        }else{
+            if !a.is_empty()&&!b.is_empty()&&!a.eq_ignore_ascii_case(b){
+                // Reject the whole advertisement, after collecting the other
+                // entries' fixed diagnostic categories.
+                ambiguous=true;
+                continue;
+            }
+            match virtual_kind(name).or_else(||FormatKind::of(id,name)) {
+                Some(FormatKind::Files)=>Some(FormatKind::WindowsUris),
+                kind=>kind,
+            }
+        };
         if mac&&!a.is_empty()&&!b.is_empty()&&!a.eq_ignore_ascii_case(b){
             let alternate=FormatKind::of(id,b);
             if kind==Some(FormatKind::Files)||alternate==Some(FormatKind::Files){
@@ -305,14 +514,21 @@ fn parse_formats(list:&[u8],mac:bool)->Result<Vec<FormatEntry>,&'static str>{
             }
         }
         if kind.is_some_and(FormatKind::is_image){image=true;}else{other=true;}
+        if kind.is_none(){unknown+=1;}
         if name.len()>128{continue;}
         if let Some(kind)=kind{entries.push(FormatEntry{id,name:name.to_owned(),kind});}
         if entries.len()>=32{break;}
     }
-    if mac&&image&&other{
+    if ambiguous{return Err("ambiguous clipboard format");}
+    diag.unknown_count=unknown;
+    diag.kind=if image{"image"}else{"formats"};
+    diag.skip_reason=if image&&other{"composite"}else{"no_candidate"};
+    trace("format_count",if image{"image"}else{"formats"},if image&&other{"composite"}else{"none"},count);
+    if unknown>0{trace("unknown_count","formats","unsupported",unknown);}
+    if image&&other{
         // Files retain their separate explicit confirmation path. Never use
         // an object's plain-text or HTML preview to replace the original either.
-        entries.retain(|e|e.kind==FormatKind::Files);
+        entries.retain(|e|e.kind.is_file());
     }
     Ok(entries)
 }
@@ -335,9 +551,9 @@ fn make_key(id:u64)->String{
 fn ask_message(next:&mut impl FnMut()->u64,entry:&FormatEntry)->(Vec<u8>,Pending){
     let id=next();
     let key=make_key(id);
-    let name=if entry.name.is_empty(){entry.kind.name().to_owned()}else{entry.name.clone()};
-    let mut ask=Vec::new();int(1,entry.id,&mut ask);string(2,&key,&mut ask);string(3,&name,&mut ask);
-    let pending=Pending{key,kind:entry.kind,count:None,blocks:BTreeMap::new(),started:Instant::now(),candidates:Vec::new()};
+    let name=if entry.name.is_empty()&&!entry.kind.is_image()&&!entry.kind.is_file(){entry.kind.name().to_owned()}else{entry.name.clone()};
+    let mut ask=Vec::new();int(1,entry.id,&mut ask);string(2,&key,&mut ask);if !name.is_empty(){string(3,&name,&mut ask);}
+    let pending=Pending{key,contents:None,confirmed:None,kind:entry.kind,count:None,blocks:BTreeMap::new(),started:Instant::now(),candidates:Vec::new()};
     (request(id,2,&ask),pending)
 }
 impl State{
@@ -367,6 +583,7 @@ impl State{
             if !pending.candidates.is_empty(){
                 let entry=pending.candidates.remove(0);
                 let rest=pending.candidates;
+                self.diagnostic.request(entry.kind);
                 let (ask,mut replacement)=ask_message(next,&entry);
                 replacement.candidates=rest;
                 self.pending=Some(replacement);
@@ -374,7 +591,19 @@ impl State{
             }
         }
     }
-    pub fn clear_incoming(&mut self){self.pending=None;self.fallback=None;}
+    pub fn request_contents(&mut self,mut file:VirtualFile,version:u64,next:&mut impl FnMut()->u64)->Vec<u8>{
+        let (ask,mut pending)=ask_message(next,&file.contents);
+        file.consent=version;
+        pending.confirmed=Some(file);
+        self.pending=Some(pending);
+        self.diagnostic.request(FormatKind::Contents);
+        trace("ask_data","file_contents","none",0);
+        ask
+    }
+    pub fn clear_incoming(&mut self){
+        if self.pending.is_some()&&self.diagnostic.chunk!="fail"{self.diagnostic.fail("cancelled");}
+        self.pending=None;self.fallback=None;
+    }
     pub fn set_image_sync(&mut self,enabled:bool){
         self.images_disabled=!enabled;
         if !enabled{self.clear_image_request();}
@@ -383,18 +612,21 @@ impl State{
         if self.pending.as_ref().is_some_and(|p|p.kind.is_image()){self.clear_incoming();}
     }
     pub fn clear_file_request(&mut self){
-        if self.pending.as_ref().is_some_and(|p|p.kind==FormatKind::Files){self.clear_incoming();}
+        if self.pending.as_ref().is_some_and(|p|p.kind.is_file()){self.clear_incoming();}
     }
+    pub fn requesting_contents(&self)->bool{self.pending.as_ref().is_some_and(|p|p.kind==FormatKind::Contents)}
     pub fn receiving(&self)->bool{self.pending.is_some()}
     pub fn has_fallback(&self)->bool{self.fallback.is_some()}
     pub fn fallback(&mut self,next:&mut impl FnMut()->u64)->Option<Vec<u8>>{
         let plain=self.fallback.take()?;
+        self.diagnostic.request(plain.kind);
         let (ask,pending)=ask_message(next,&plain);
         self.pending=Some(pending);
         Some(ask)
     }
     pub fn expire(&mut self,next:&mut impl FnMut()->u64)->Option<Vec<u8>>{
         if !self.pending.as_ref().is_some_and(|p|p.started.elapsed()>=REASSEMBLY_TIMEOUT){return None;}
+        self.diagnostic.fail("timeout");
         self.fallback=self.pending.take()?.candidates.into_iter().find(|entry|matches!(entry.kind,FormatKind::MacText|FormatKind::WindowsText));
         self.fallback(next)
     }
@@ -412,22 +644,55 @@ impl State{
         let mut out=ResultMessages::default();
         if let Some(list)=bytes(clip,1)?{
             out.messages.push((22,response(h,1,&[])));
-            let mut entries=parse_formats(list,mac)?;
+            self.diagnostic=OfferDiagnostic{skip_reason:"invalid",..Default::default()};
+            let parsed=parse_formats(list,mac,&mut self.diagnostic);
+            crate::clipboard::trace_formats(&self.diagnostic.formats);
+            let mut entries=parsed?;
+            // FileContents must never become a candidate or a fallback on its own.
+            // Descriptors and contents need distinct, unambiguous registered IDs.
+            let mut contents=None;
+            if !mac&&entries.iter().any(|e|matches!(e.kind,FormatKind::Descriptor|FormatKind::Contents)){
+                let descriptors:Vec<_>=entries.iter().filter(|e|e.kind==FormatKind::Descriptor).collect();
+                let streams:Vec<_>=entries.iter().filter(|e|e.kind==FormatKind::Contents).collect();
+                let unique=|id| (0xc000..=0xffff).contains(&id)&&
+                    self.diagnostic.formats.iter().filter(|f|f.fmt_id==id).count()==1;
+                if let ([desc],[stream])=(descriptors.as_slice(),streams.as_slice()){
+                    if unique(desc.id)&&unique(stream.id){
+                        contents=Some((*stream).clone());
+                    }
+                }
+                if contents.is_some(){entries.retain(|e|e.kind==FormatKind::Descriptor);}
+                else{
+                    self.diagnostic.kind="fgd_w";
+                    self.diagnostic.skip_reason="pair_invalid";
+                    entries.retain(|e|matches!(e.kind,FormatKind::Hdrop|FormatKind::WindowsUris));
+                }
+            }
+            if let Some(image)=entries.iter().find(|e|e.kind.is_image()){
+                if self.images_disabled||(!mac&&!allow_files){
+                    self.diagnostic.kind=image.kind.label();
+                    self.diagnostic.skip_reason=if self.images_disabled{"images_off"}else{"scope"};
+                }
+            }
             if self.images_disabled{entries.retain(|e|!e.kind.is_image());}
-            if !mac {entries.retain(|e|matches!(e.kind,FormatKind::WindowsText|FormatKind::MacText));}
+            if !mac {entries.retain(|e|matches!(e.kind,FormatKind::WindowsText|FormatKind::MacText)||e.kind.is_file()||(allow_files&&e.kind.is_image()));}
             // A file offer must never fall back to syncing paths as ordinary text.
-            if entries.iter().any(|e|e.kind==FormatKind::Files){
-                entries.retain(|e|allow_files&&e.kind==FormatKind::Files);
+            if entries.iter().any(|e|e.kind.is_file()){
+                if !allow_files{self.diagnostic.kind="files";self.diagnostic.skip_reason="scope";}
+                entries.retain(|e|allow_files&&e.kind.is_file());
             }
             self.fallback=None;
             let (chosen,candidates)=choose_candidates(&entries);
             self.pending=None;
             if let Some(entry)=chosen{
+                self.diagnostic.request(entry.kind);
+                trace("ask_data",entry.kind.label(),"none",0);
                 let (ask,mut pending)=ask_message(next,&entry);
+                pending.contents=contents;
                 pending.candidates=candidates;
                 self.pending=Some(pending);
                 out.messages.push((21,ask));
-            }
+            }else{trace("skip",self.diagnostic.kind,self.diagnostic.skip_reason,0);}
         }else if let Some(ask)=bytes(clip,2)?{
             let key=text_field(ask,2)?;
             if key.len()>256||key.is_empty(){return Err("invalid clipboard block key");}
@@ -452,21 +717,25 @@ impl State{
             let index=usize::try_from(number(block,2)?).map_err(|_|"invalid clipboard block index")?;
             let data=bytes(block,3)?.unwrap_or(&[]);
             let Some(pending)=self.pending.as_mut() else{return Err(UNSOLICITED_BLOCK);};
-            if key!=pending.key{return Ok(out);} // late block from a superseded format
+            if key!=pending.key{trace("chunk_fail","block","stale",0);return Ok(out);} // late block from a superseded format
             if index>MAX_BLOCKS||data.len()>BLOCK_BYTES{
+                self.diagnostic.fail("block_limit");
                 self.switch_to_next(&mut out,next);
                 if self.pending.is_none(){return Err("clipboard block exceeds limit");}
                 return Ok(out);
             }
             if let Some(existing)=pending.blocks.get(&index){
-                if existing!=data{self.pending=None;return Err("conflicting clipboard block");}
+                if existing!=data{self.diagnostic.fail("conflict");self.pending=None;return Err("conflicting clipboard block");}
             }else if pending.blocks.values().map(Vec::len).sum::<usize>()+data.len()>
-              (if pending.kind==FormatKind::Files{crate::mac_desktop_files::MAX_LIST_BYTES}else{MAX_CLIPBOARD_BYTES}){
+              pending.confirmed.as_ref().map_or(if pending.kind.is_file(){crate::mac_desktop_files::MAX_LIST_BYTES}else{MAX_CLIPBOARD_BYTES},|file|file.size){
+                self.diagnostic.fail("transfer_limit");
                 self.switch_to_next(&mut out,next);
                 if self.pending.is_none(){return Err("clipboard transfer exceeds limit");}
                 return Ok(out);
             }else{
                 pending.blocks.insert(index,data.to_vec());
+                self.diagnostic.received=pending.blocks.len();
+                self.diagnostic.chunk="receiving";
             }
             let mut confirm=Vec::new();string(1,key,&mut confirm);int(2,index as u64,&mut confirm);int(3,1,&mut confirm);
             out.messages.push((22,response(h,3,&confirm)));
@@ -482,13 +751,16 @@ impl State{
         if text_field(confirm,2)?!=pending.key{return Ok(ResultMessages::default());}
         let mut out=ResultMessages::default();
         let status=number(confirm,1)?;
-        if status!=1{self.switch_to_next(&mut out,next);return Ok(out);}
+        if status!=1{self.diagnostic.fail("refused");self.switch_to_next(&mut out,next);return Ok(out);}
         let count=usize::try_from(number(confirm,3)?).map_err(|_|"invalid clipboard block count")?;
-        if count==0||count>MAX_BLOCKS{self.switch_to_next(&mut out,next);return Ok(out);}
+        if count==0||count>MAX_BLOCKS{self.diagnostic.fail("count_limit");self.switch_to_next(&mut out,next);return Ok(out);}
         if pending.count.is_some_and(|previous|previous!=count){
+            self.diagnostic.fail("conflict");
             self.pending=None;
             return Err("conflicting clipboard block count");
         }
+        trace("data_confirm",pending.kind.label(),"none",count as u64);
+        self.diagnostic.expected=count;
         pending.count=Some(count);
         self.complete(&mut out,next)?;
         Ok(out)
@@ -500,6 +772,7 @@ impl State{
         let max=pending.count.unwrap_or(MAX_BLOCKS);
         if pending.blocks.len()>max || pending.blocks.keys().any(|i|*i>max) ||
            (pending.blocks.contains_key(&0)&&pending.blocks.contains_key(&max)) {
+            self.diagnostic.fail("range");
             self.pending=None;
             return Err("invalid clipboard block range");
         }
@@ -509,8 +782,21 @@ impl State{
             else{return Ok(());};
         let data:Vec<u8>=(first..first+count).flat_map(|i|pending.blocks[&i].iter().copied()).collect();
         let kind=pending.kind;
-        match decode_content(kind,&data){
+        let decoded=match kind{
+            FormatKind::Descriptor=>parse_descriptor(&data,pending.contents.clone().ok_or("missing_contents")?).map(RichContent::Virtual),
+            FormatKind::Contents=>{
+                let mut file=pending.confirmed.clone().ok_or("missing_consent")?;
+                if data.len()!=file.size{Err("contents_size")}else{
+                    file.bytes=Some(data);
+                    Ok(RichContent::Virtual(file))
+                }
+            }
+            _=>decode_content(kind,&data),
+        };
+        match decoded{
             Ok(content)=>{
+                self.diagnostic.chunk="ok";
+                trace("chunk_ok",kind.label(),"none",count as u64);
                 self.fallback=if matches!(content,RichContent::Text(_)){None}else{
                     pending.candidates.iter().find(|e|matches!(e.kind,FormatKind::MacText|FormatKind::WindowsText)).cloned()
                 };
@@ -522,6 +808,10 @@ impl State{
                 Ok(())
             }
             Err(reason)=>{
+                self.diagnostic.fail(match reason{
+                    "descriptor_invalid"|"file_size_limit"|"index_unverified"|"contents_limit"|"contents_size"=>reason,
+                    _=>"decode",
+                });
                 self.switch_to_next(out,next);
                 if self.pending.is_none(){Err(reason)}else{Ok(())}
             }
@@ -550,6 +840,344 @@ mod tests{
             return Some((id,key,name));
         }
         None
+    }
+    #[test]
+    fn clipboard_trace_uses_fixed_labels_and_counts_only(){
+        use crate::clipboard::{Clipboard,CLIP_LOG};
+        let mut c=Clipboard::default();
+        let secret="private-marker://dummy/file";
+        let text=crate::wire::envelope(1,21,&crate::clipboard_protocol::text_request(2,secret));
+        let offer=|formats:&[(u64,&str)]|crate::wire::envelope(3,21,&mac_offer(formats));
+        c.receive(&text);
+        c.command(&serde_json::json!({"action":"listen","persistent":true})).unwrap();
+        c.receive(&text);
+        c.receive(&offer(&[(49157,"PNG"),(49158,secret)]));
+        c.receive(&offer(&[(15,"")]));
+        c.allow_file_offers(true);
+        c.receive(&offer(&[(15,"")]));
+        c.receive(&offer(&[(49157,"PNG")]));
+        let log=CLIP_LOG.with(|lines|lines.borrow().join("\n"));
+        for stage in ["case10_recv kind=text skip_reason=not_listening","case10_recv kind=text skip_reason=none count=2",
+                     "case9_recv","format_count kind=image skip_reason=composite count=2","unknown_count",
+                     "skip kind=files skip_reason=scope","ask_data kind=hdrop","ask_data kind=png"] {
+            assert!(log.contains(stage),"missing {stage}");
+        }
+        assert!(!log.contains("private-marker")&&!log.contains("dummy")&&!log.contains("PNG"));
+        assert!(log.contains("fmt_id=49157 field2=png field3=absent is_predefined_match=false"));
+        assert!(log.contains("fmt_id=49158 field2=other field3=absent is_predefined_match=false"));
+    }
+    #[test]
+    fn panel_diagnostics_track_latest_offer_and_blocks_independent_of_log_limit(){
+        use crate::clipboard::Clipboard;
+        let mut c=Clipboard::default();
+        let offer=|entries:&[(u64,&str)]|crate::wire::envelope(1,21,&mac_offer(entries));
+        let hidden="private-marker://dummy/file";
+        c.receive(&offer(&[(48150,hidden)]));
+        assert_eq!(c.snapshot()["lastCase9"]["skip_reason"],"not_listening");
+        c.command(&serde_json::json!({"action":"listen","persistent":true})).unwrap();
+        c.allow_file_offers(true);
+        for _ in 0..5{c.receive(&offer(&[(49157,"PNG"),(49158,hidden)]));}
+        let s=c.snapshot();
+        assert_eq!(s["case9Count"],6);
+        assert_eq!(s["lastCase9"]["format_count"],2);
+        assert_eq!(s["lastCase9"]["unknown_count"],1);
+        assert_eq!(s["lastCase9"]["skip_reason"],"composite");
+        assert!(!s.to_string().contains(hidden));
+        c.receive(&offer(&[(15,"CF_HDROP")]));
+        assert_eq!(c.snapshot()["lastCase9"]["kind"],"hdrop");
+        let s=c.snapshot();
+        assert_eq!(s["lastCase9"]["chunk"],"waiting");
+        assert_eq!(s["lastCase9"]["skip_reason"],"none");
+        c.receive(&crate::wire::envelope(2,21,&crate::clipboard_protocol::text_request(3,hidden)));
+        assert_eq!(c.snapshot()["case10Count"],1);
+        assert_eq!(c.snapshot()["lastCase9"]["skip_reason"],"cancelled");
+        c.disable();
+        assert_eq!(c.snapshot()["case9Count"],0);
+        assert_eq!(c.snapshot()["lastCase9"]["format_count"],0);
+
+        let mut viewer=State::default();
+        let mut host=State::default();
+        let mut png=PNG_HEADER.to_vec();png.resize(BLOCK_BYTES+1,0);
+        host.set_local(Payload::default().with_png(png));
+        let mut seq=1;let mut next=||{seq+=1;seq};
+        let ask=viewer.request_for_target(&mac_offer(&[(49157,"PNG")]),&mut next,false,true).unwrap();
+        let sent=host.request(&ask.messages[1].1,&mut next).unwrap();
+        viewer.response(&sent.messages[0].1,&mut next).unwrap();
+        assert_eq!(viewer.diagnostic.expected,2);
+        viewer.request(&sent.messages[1].1,&mut next).unwrap();
+        assert_eq!((viewer.diagnostic.chunk,viewer.diagnostic.received),("receiving",1));
+        viewer.request(&sent.messages[2].1,&mut next).unwrap();
+        assert_eq!((viewer.diagnostic.kind,viewer.diagnostic.chunk,viewer.diagnostic.received),("png","ok",2));
+        host.set_local(Payload::default());
+        let ask=viewer.request_for_target(&mac_offer(&[(49157,"PNG")]),&mut next,false,true).unwrap();
+        let sent=host.request(&ask.messages[1].1,&mut next).unwrap();
+        viewer.response(&sent.messages[0].1,&mut next).unwrap();
+        assert_eq!((viewer.diagnostic.chunk,viewer.diagnostic.skip_reason),("fail","refused"));
+        assert_eq!(viewer.diagnostic.received,0);
+    }
+    fn descriptor(name:&str,size:u64)->Vec<u8>{
+        let mut buf=vec![0;4+592];buf[0]=1;
+        let f=&mut buf[4..];
+        f[0]=0x44;f[36]=0x20;
+        f[64..68].copy_from_slice(&((size>>32) as u32).to_le_bytes());
+        f[68..72].copy_from_slice(&(size as u32).to_le_bytes());
+        for (slot,u) in f[72..].chunks_exact_mut(2).zip(name.encode_utf16()){slot.copy_from_slice(&u.to_le_bytes());}
+        buf
+    }
+    #[test]
+    fn windows_virtual_descriptors_reject_unsafe_or_unbound_items(){
+        let parse=|data:&[u8]|parse_descriptor(data,FormatEntry{id:50000,name:"FileContents".into(),kind:FormatKind::Contents});
+        let valid=descriptor("测试.bin",257);
+        assert_eq!(parse(&valid).unwrap().size,257);
+        for n in [0,1,3,4,591,595]{assert!(parse(&valid[..n]).is_err());}
+        for n in [0u32,2,9,u32::MAX]{
+            let mut d=valid.clone();d[..4].copy_from_slice(&n.to_le_bytes());assert!(parse(&d).is_err());
+        }
+        let mut d=valid.clone();d.push(0);assert!(parse(&d).is_err());
+        let mut d=valid.clone();d[0]=2;d.extend_from_slice(&descriptor("b",123)[4..]);
+        assert_eq!(parse(&d).unwrap_err(),"index_unverified");
+        for (offset,value) in [(4,0),(5,1),(5,128),(40,16),(41,4)]{
+            let mut d=valid.clone();d[offset]=value;assert!(parse(&d).is_err());
+        }
+        let mut d=valid.clone();d[76..].fill(1);assert!(parse(&d).is_err());
+        let mut d=valid.clone();d[76..78].copy_from_slice(&0xd800u16.to_le_bytes());assert!(parse(&d).is_err());
+        for bad in ["","..","../a","a/b",r"..\a",r"C:\a","a:b","a\u{0001}","a\u{202e}","nul.txt","CONIN$","a%2fb","a.","a ",".uu-partial-x"]{
+            assert!(parse(&descriptor(bad,3)).is_err());
+        }
+        assert_eq!(parse(&descriptor("a",1<<32)).unwrap_err(),"file_size_limit");
+        assert_eq!(parse(&descriptor("a",MAX_CLIPBOARD_BYTES as u64+1)).unwrap_err(),"contents_limit");
+    }
+    #[test]
+    fn windows_virtual_requires_pair_and_owner_preserves_office_and_mac(){
+        let mut s=State::default();
+        let a=(50222,"FileGroupDescriptorW");let b=(50777,"FileContents");
+        for formats in [vec![a],vec![b],vec![a,b,b],vec![a,(50222,b.1)],vec![a,(13,b.1)],
+                        vec![a,(50777,"FileContentsX")],vec![a,b,(50222,"PNG")]]{
+            let r=s.request_for_target(&mac_offer(&formats),&mut||1,false,true).unwrap();
+            assert!(ask_of(&r.messages).is_none());
+        }
+        for (mac,allowed) in [(true,true),(false,false)]{
+            let r=s.request_for_target(&mac_offer(&[a,b]),&mut||2,mac,allowed).unwrap();
+            assert!(ask_of(&r.messages).is_none());
+        }
+        let office=(52001,"PowerPoint 12.0 Internal Shapes");
+        let png=(52002,"PNG");
+        let r=s.request_for_target(&mac_offer(&[a,b,office,png]),&mut||3,false,true).unwrap();
+        assert_eq!(ask_of(&r.messages).unwrap().0,a.0);
+        let r=s.request_for_target(&mac_offer(&[a,office,png]),&mut||4,false,true).unwrap();
+        assert!(ask_of(&r.messages).is_none());
+    }
+    fn send_payload(c:&mut crate::clipboard::Clipboard,key:&str,data:&[u8]){
+        let mut confirm=Vec::new();int(1,1,&mut confirm);string(2,key,&mut confirm);
+        int(3,data.chunks(BLOCK_BYTES).len() as u64,&mut confirm);
+        c.receive(&crate::wire::envelope(1,22,&response(&[8,1],2,&confirm)));
+        for (i,part) in data.chunks(BLOCK_BYTES).enumerate(){
+            let mut b=Vec::new();string(1,key,&mut b);int(2,i as u64,&mut b);nested(3,part,&mut b);
+            c.receive(&crate::wire::envelope(2,21,&request(2,3,&b)));
+        }
+    }
+    #[test]
+    fn windows_virtual_dynamic_offer_confirmation_and_exact_size(){
+        use crate::clipboard::{Clipboard,CLIP_LOG};
+        use serde_json::json;
+        for (id,delta) in [(51333,0),(60222,1),(52000,-1),(51000,2)]{
+            let mut c=Clipboard::default();
+            c.command(&json!({"action":"listen","persistent":true})).unwrap();
+            c.allow_file_offers(true);
+            let offer=offer_fields(&[(id+1,"","fiLEContents"),(id,"fIlEgroupdescriptorW","")]);
+            let replies=c.receive(&crate::wire::envelope(1,21,&offer));
+            let rpc=bytes(&replies[1],21).unwrap().unwrap();
+            let (asked,key,name)=ask_of(&[(21,rpc.to_vec())]).unwrap();
+            assert_eq!((asked,name.as_str()),(id,"fIlEgroupdescriptorW"));
+            let size=BLOCK_BYTES+19;
+            send_payload(&mut c,&key,&descriptor("private-marker.bin",size as u64));
+            let peek=c.command(&json!({"action":"peek"})).unwrap().0;
+            assert_eq!(peek["format"],"fgd_w");
+            assert!(!peek.to_string().contains("private-marker"));
+            assert!(!c.snapshot()["receiving"].as_bool().unwrap());
+            let version=peek["version"].as_u64().unwrap();
+            let confirm=json!({"action":"confirm_virtual","version":version,"confirmed":true});
+            assert!(c.command(&json!({"action":"confirm_virtual","version":version})).is_err());
+            assert!(c.command(&json!({"action":"confirm_virtual","version":version+1,"confirmed":true})).is_err());
+            let (_,messages)=c.command(&confirm).unwrap();
+            assert!(c.command(&confirm).is_err());
+            let rpc=bytes(&messages[0].1,21).unwrap().unwrap();
+            let (asked,key,name)=ask_of(&[(21,rpc.to_vec())]).unwrap();
+            assert_eq!((asked,name.as_str()),(id+1,"fiLEContents"));
+            let body=bytes(bytes(rpc,9).unwrap().unwrap(),2).unwrap().unwrap();
+            assert_eq!(decode_wire(body).unwrap().len(),3);
+            if delta==2{c.allow_file_offers(false);}
+            send_payload(&mut c,&key,&vec![1;(size as isize+delta) as usize]);
+            let snap=c.snapshot();
+            assert!(!snap.to_string().contains("private-marker"));
+            if delta==0{
+                assert_eq!(snap["incomingFormat"],"file_contents");
+                assert!(c.command(&json!({"action":"peek"})).is_err());
+                let data=c.command(&json!({"action":"peek","version":version})).unwrap().0;
+                assert_eq!(data["textBytes"],size);
+                assert_eq!(data["leaf"],"private-marker.bin");
+                assert!(data["paths"].is_null());
+                c.allow_file_offers(false);
+                assert_eq!(c.snapshot()["incomingAvailable"],false);
+            }else{assert_eq!(snap["incomingAvailable"],false);}
+        }
+        let log=CLIP_LOG.with(|l|l.borrow().join("\n"));
+        assert!(log.contains("field2=fgd_w")&&log.contains("field3=file_contents"));
+        assert!(!log.contains("private-marker")&&!log.contains("fiLEContents")&&!log.contains("fIlEgroupdescriptorW"));
+    }
+    fn offer_fields(entries:&[(u64,&str,&str)])->Vec<u8>{
+        let mut list=Vec::new();
+        for (id,a,b) in entries{
+            let mut f=Vec::new();
+            int(1,*id,&mut f);
+            string(2,a,&mut f);
+            string(3,b,&mut f);
+            nested(1,&f,&mut list);
+        }
+        request(1,1,&list)
+    }
+    #[test]
+    fn windows_standard_names_require_exact_ids_in_both_fields(){
+        let mut s=State::default();
+        for (id,kind) in [(6,"tiff"),(8,"dib"),(17,"dib"),(13,"text"),(15,"hdrop")] {
+            let alias=format!("predefined_{id}");
+            let cf=standard_name(id).unwrap();
+            for (a,b) in [(alias.as_str(),""),("",alias.as_str()),(cf,&alias),(&alias,cf)]{
+                let result=s.request_for_target(&offer_fields(&[(id,a,b)]),&mut||9,false,true).unwrap();
+                let (asked,_,name)=ask_of(&result.messages).unwrap();
+                assert_eq!((asked,name.as_str()),(id,if a.is_empty(){b}else{a}));
+                assert_eq!(s.diagnostic.kind,kind);
+                assert!(s.diagnostic.formats[0].is_predefined_match);
+            }
+        }
+        for (id,name) in [(8,"predefined_17"),(17,"predefined_8"),(8,"predefined_08"),(15,"predefined_15x"),
+            (8,"predefined_+8"),(13,"predefined_1"),(49154,"predefined_8"),(49154,"predefined_49154"),
+            (2,"predefined_2"),(9,"cf_palette"),(1,"predefined_1"),(14,"predefined_14"),(8,"任意字符串")] {
+            let r=s.request_for_target(&mac_offer(&[(id,name)]),&mut||10,false,true).unwrap();
+            assert!(ask_of(&r.messages).is_none()&&!s.receiving());
+        }
+        for b in ["predefined_17","private-marker","CF_HDROP"]{
+            let bad=offer_fields(&[(8,"predefined_8",b),(15,"","CF_HDROP")]);
+            assert!(s.request_for_target(&bad,&mut||11,false,true).is_err());
+            assert_eq!(s.diagnostic.formats.len(),2);
+        }
+        let a=mac_offer(&[(8,"predefined_8")]);
+        assert!(ask_of(&s.request_for_target(&a,&mut||12,true,true).unwrap().messages).is_none());
+        assert!(ask_of(&s.request_for_target(&a,&mut||12,false,false).unwrap().messages).is_none());
+        s.set_image_sync(false);
+        assert!(ask_of(&s.request_for_target(&a,&mut||12,false,true).unwrap().messages).is_none());
+        assert_eq!(s.diagnostic.skip_reason,"images_off");
+    }
+    #[test]
+    fn windows_predefined_preserves_composite_protection_and_file_scope(){
+        let mut s=State::default();
+        let mut entries=vec![(2,"predefined_2"),(9,"predefined_9"),(17,"predefined_17")];
+        let r=s.request_for_target(&mac_offer(&entries),&mut||9,false,true).unwrap();
+        assert_eq!(ask_of(&r.messages).unwrap().0,17);
+        assert_eq!(s.diagnostic.unknown_count,0);
+        for extra in [(14,"predefined_14"),(13,"predefined_13"),(3,"predefined_3"),
+                      (49158,"PowerPoint 12.0 Internal Shapes"),(49159,"WPS Presentation"),
+                      (49160,"HTML Format"),(49161,"Rich Text Format"),(49162,"private-marker"),(8,"predefined_9")]{
+            entries.push(extra);
+            let r=s.request_for_target(&mac_offer(&entries),&mut||10,false,true).unwrap();
+            assert!(ask_of(&r.messages).is_none()&&!s.receiving());
+            assert_eq!(s.diagnostic.skip_reason,"composite");
+            entries.pop();
+        }
+        let files=mac_offer(&[(13,"predefined_13"),(15,"predefined_15")]);
+        assert!(ask_of(&s.request_for_target(&files,&mut||11,false,false).unwrap().messages).is_none());
+        assert_eq!(s.diagnostic.skip_reason,"scope");
+        assert_eq!(ask_of(&s.request_for_target(&files,&mut||12,false,true).unwrap().messages).unwrap().0,15);
+    }
+    #[test]
+    fn windows_predefined_dib_and_dropfiles_decode_using_the_advertised_id(){
+        let mut s=State::default();
+        let mut drop=vec![0;20];drop[0]=20;drop[16]=1;
+        for u in "D:\\Docs\\sample\0\0".encode_utf16(){drop.extend(u.to_le_bytes());}
+        let mut dib=vec![0;40+4*256*160];
+        dib[0]=40;dib[5]=1;dib[8]=160;dib[12]=1;dib[14]=32;
+        for (id,data) in [(8,dib),(15,drop)]{
+            let name=format!("predefined_{id}");
+            let offer=offer_fields(&[(id,"",&name)]);
+            let r=s.request_for_target(&offer,&mut||1,false,true).unwrap();
+            let (_,key,_)=ask_of(&r.messages).unwrap();
+            let count=data.chunks(BLOCK_BYTES).len();
+            let mut confirm=Vec::new();
+            int(1,1,&mut confirm);string(2,&key,&mut confirm);int(3,count as u64,&mut confirm);
+            s.response(&response(&[8,1],2,&confirm),&mut||2).unwrap();
+            for (i,part) in data.chunks(BLOCK_BYTES).enumerate(){
+                let mut block=Vec::new();string(1,&key,&mut block);int(2,i as u64,&mut block);nested(3,part,&mut block);
+                let r=s.request_for_target(&request(3,3,&block),&mut||4,false,true).unwrap();
+                if i+1<count{assert!(r.rich.is_none());continue;}
+                match r.rich.unwrap(){
+                    RichContent::Bmp(bmp) if id==8=>assert_eq!(&bmp[14..],&data),
+                    RichContent::Files(items) if id==15=>assert_eq!(items,[r"D:\Docs\sample"]),
+                    _=>panic!("unexpected format"),
+                }
+            }
+            assert_eq!(s.diagnostic.chunk,"ok");
+        }
+    }
+    #[test]
+    fn clipboard_format_metadata_bounded_redacted_and_rate_limited_per_offer(){
+        use crate::clipboard::{Clipboard,CLIP_LOG};
+        let mut c=Clipboard::default();
+        c.command(&serde_json::json!({"action":"listen","persistent":true})).unwrap();
+        let secret="private-marker://dummy/file";
+        let mut entries=vec![(8,"","predefined_8"),(13,"predefined_15","")];
+        entries.extend((0..30).map(|n|(49160+n,secret,secret)));
+        let offer=crate::wire::envelope(1,21,&offer_fields(&entries));
+        for _ in 0..5{c.receive(&offer);}
+        let s=c.snapshot();
+        assert_eq!(s["case9Count"],5);
+        let f=&s["lastCase9"]["formats"];
+        assert_eq!(f.as_array().unwrap().len(),32);
+        assert_eq!(f[0],serde_json::json!({"fmt_id":8,"field2":"empty","field3":"predefined","is_predefined_match":true}));
+        assert_eq!(f[1]["is_predefined_match"],false);
+        assert_eq!(f[31]["field2"],"other");
+        assert_eq!(f[31]["field3"],"other");
+        let log=CLIP_LOG.with(|lines|lines.borrow().join("\n"));
+        assert_eq!(log.matches("stage=format_items").count(),2);
+        assert_eq!(log.matches("fmt_id=").count(),64);
+        assert!(log.contains("fmt_id=8 field2=empty field3=predefined is_predefined_match=true"));
+        for forbidden in ["private-marker","dummy","predefined_8","predefined_15"]{
+            assert!(!log.contains(forbidden)&&!s.to_string().contains(forbidden));
+        }
+        c.command(&serde_json::json!({"action":"disable"})).unwrap();
+        assert_eq!(c.snapshot()["lastCase9"]["formats"],serde_json::json!([]));
+    }
+    #[test]
+    fn windows_only_requests_pure_images_using_advertised_ids() {
+        let mut state=State::default();
+        let png=(49157,"PNG");
+        for mixed in [(49158,"PowerPoint 12.0 Internal Shapes"),(49159,"WPS Presentation"),
+                      (49160,"HTML Format"),(49161,"Rich Text Format"),(14,""),(13,"CF_UNICODETEXT"),(7,"unknown")] {
+            for entries in [[png,mixed],[mixed,png]] {
+                let out=state.request_for_target(&mac_offer(&entries),&mut||9,false,true).unwrap();
+                assert!(ask_of(&out.messages).is_none()&&!state.receiving());
+            }
+        }
+        let pure=mac_offer(&[(2,""),(8,""),(17,"CF_DIBV5"),png]);
+        let out=state.request_for_target(&pure,&mut||10,false,true).unwrap();
+        let (id,_,name)=ask_of(&out.messages).unwrap();
+        assert_eq!((id,name.as_str()),png);
+        state.set_image_sync(false);
+        assert!(!state.receiving());
+        assert!(ask_of(&state.request_for_target(&pure,&mut||11,false,true).unwrap().messages).is_none());
+        let text=mac_offer(&[(13,"")]);
+        assert_eq!(ask_of(&state.request_for_target(&text,&mut||12,false,true).unwrap().messages).unwrap().0,13);
+        state.set_image_sync(true);
+        assert!(ask_of(&state.request_for_target(&pure,&mut||13,false,false).unwrap().messages).is_none());
+        let dib=mac_offer(&[(8,"")]);
+        let out=state.request_for_target(&dib,&mut||14,false,true).unwrap();
+        let (id,_,name)=ask_of(&out.messages).unwrap();
+        assert_eq!((id,name.as_str()),(8,""));
+        let mut data=vec![0;44];
+        data[0]=40;data[4]=1;data[8]=1;data[12]=1;data[14]=24;
+        assert_eq!(&dib_bitmap(&data).unwrap()[..2],b"BM");
+        assert!(dib_bitmap(&data[..43]).is_none());
+        data[16]=1;
+        assert!(dib_bitmap(&data).is_none());
     }
     #[test] fn mac_utf8_budget_independent_of_windows_crlf_expansion(){
         let text="A\n".repeat(MAX_TEXT/2);

@@ -709,7 +709,7 @@ test('settings copy and GitHub feedback keep the failed handshake and inventory 
     assert.ok(prefilled.includes(feedback.CLIPBOARD_FALLBACK_NOTE));
     for (const report of [...clipboard, prefilled]) {
       for (const row of [
-        'buildTag=v1.3.0-rc.1',
+        'buildTag=v1.3.0',
         'video_perf ', 'freeze_before ', 'freeze_gap ', 'freeze_after gapMs=860 ', 'needIdr=1/rtp/590', 'pli=8/5/2/1',
         'join attempt=3 kind=normal platform=pc wire=1 version=4.49.0.6162 build=6162 http=200 code=0 reason=none',
         'epoch=3 signal_meta candidates=3 wsTimeoutMs=12000 candIdx=0',
