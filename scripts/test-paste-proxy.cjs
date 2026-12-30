@@ -102,7 +102,7 @@ test('latest manual sync supersedes previous automatic A before the user copies 
   const {AdvancedClient}=vm.runInNewContext(stripTypeScriptTypes(source+'\n({AdvancedClient})'),{
     RemoteFiles:class {},setInterval:()=>1,clearInterval(){},
     util:{TextEncoder:class {encodeInto(s){return Buffer.from(s);}}},
-    pasteboard:{getSystemPasteboard:()=>({getData:async()=>({hasType:()=>true,getPrimaryText:()=> 'A'})})}
+    pasteboard:{MIMETYPE_TEXT_PLAIN:'text/plain',getSystemPasteboard:()=>({getData:async()=>({getTag:()=>'',getRecordCount:()=>1,getMimeTypes:()=>['text/plain'],hasType:()=>true,getPrimaryText:()=> 'A'})})}
   });
   const sent=[];
   const c=new AdvancedClient(async command=>{
@@ -189,7 +189,8 @@ test('manual receive window applies waiting text before the persistent listener 
   const {AdvancedClient}=vm.runInNewContext(stripTypeScriptTypes(source+'\n({AdvancedClient})'),{
     RemoteFiles:class {},setInterval:()=>1,clearInterval(){},
     util:{TextEncoder:class {encodeInto(s){return Buffer.from(s);}}},
-    pasteboard:{createData:(_,text)=>text,getSystemPasteboard:()=>({setData:async text=>writes.push(text)})}
+    pasteboard:{ShareOption:{LOCALDEVICE:1},createData:(_,text)=>({text,getProperty:()=>({}),setProperty(){}}),
+      getSystemPasteboard:()=>({getChangeCount:()=>1,getMimeTypes:async()=>[],hasDataSync:()=>false,setData:async data=>writes.push(data.text)})}
   });
   const c=new AdvancedClient(async command=>{
     const action=command.event.action;calls.push(action);
@@ -231,8 +232,8 @@ test('clipboard sends follow the selected desktop for manual, proxy and automati
   const source = readSource('AdvancedClient.ets').replace(/^import .*$/gm,'').replace(/^export /gm,'');
   const { AdvancedClient } = vm.runInNewContext(stripTypeScriptTypes(source+'\n({AdvancedClient})'), {
     RemoteFiles: class {}, util:{ TextEncoder:class { encodeInto(text){return new TextEncoder().encode(text);} } }, JSON, Math, Number, String, Date,
-    pasteboard:{getSystemPasteboard:()=>({getData:async()=>({
-      hasType:()=>true, getPrimaryText:()=> '自动文本🙂'
+    pasteboard:{MIMETYPE_TEXT_PLAIN:'text/plain',getSystemPasteboard:()=>({getData:async()=>({
+      getTag:()=>'',getRecordCount:()=>1,getMimeTypes:()=>['text/plain'],hasType:()=>true, getPrimaryText:()=> '自动文本🙂'
     })})}
   });
   for(const mac of [true,false]){

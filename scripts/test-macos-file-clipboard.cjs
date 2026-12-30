@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const {fixture,allowed}=require('./macos-desktop-files-fixture.cjs');
 const uri='file://docs/storage/Users/currentUser/a';
 const copy={source:'copy',version:19,items:['/Users/m/Downloads/a']};
-const data=uris=>({hasType:()=>true,getRecordCount:()=>uris.length,getRecord:i=>({mimeType:'text/uri',uri:uris[i]}),
+const data=uris=>({getTag:()=>'',getMimeTypes:()=>['text/uri','text/plain'],hasType:()=>true,getRecordCount:()=>uris.length,getRecord:i=>({mimeType:'text/uri',uri:uris[i]}),
   getPrimaryText:()=> 'text fallback'});
 
 test('A: PasteButton handles only granted URIs, never a path from text or automatic sync',async()=>{
@@ -128,7 +128,8 @@ test('A: losing manual Mac clipboard context synchronously revokes the native wi
 
 test('A: automatic text sync can supersede an ignored file offer only after a new local copy',async()=>{
   let local='old';
-  const f=fixture({data:{hasType:t=>t==='text/plain',getPrimaryText:()=>local}}),sent=[];
+  const f=fixture({data:{getTag:()=>'',getRecordCount:()=>1,getMimeTypes:()=>['text/plain'],
+    hasType:t=>t==='text/plain',getPrimaryText:()=>local}}),sent=[];
   const client=new f.AdvancedClient(async c=>{
     if(c.event.action==='send')sent.push(c.event.text);
     return JSON.stringify({incomingAvailable:true,incomingFormat:'files',incomingVersion:12,persistent:true});

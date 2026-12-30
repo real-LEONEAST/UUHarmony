@@ -52,6 +52,22 @@ export class RemotePreferences {
     const next=this.tail.then(async()=>{try{const store=this.getStore();store.putSync('videoCodec',selected);store.putSync('videoCodecPolicy',2);await store.flush();return true;}catch(_){return false;}});
     this.tail=next;return next;
   }
+  loadClipboardImageSync(): boolean {
+    // Existing Mac sessions already receive images. Preserve that choice on upgrade.
+    try { return this.getStore().getSync('clipboardImageSync', true) === true; } catch (_) { return false; }
+  }
+  saveClipboardImageSync(enabled: boolean): Promise<boolean> {
+    const next = this.tail.then(async () => {
+      try {
+        const store = this.getStore();
+        store.putSync('clipboardImageSync', enabled);
+        await store.flush();
+        return true;
+      } catch (_) { return false; }
+    });
+    this.tail = next;
+    return next;
+  }
   loadWindowsCursorCapture(): boolean {
     try { return this.getStore().getSync('captureWindowsCursor', false) === true; } catch (_) { return false; }
   }

@@ -73,7 +73,15 @@ export struct AdvancedPanel {
   clipboardTools(){
     Text(this.client.clipboardHost==='Mac'?'Mac 剪贴板':'手动文本剪贴板').fontSize(UiFont.heading).fontColor(UiColor.text).width('100%')
     Row({space:UiSpace.gapSm}){Text(this.client.clipboardHost==='Mac'?'自动同步剪贴板':'自动同步纯文本').fontSize(UiFont.item).fontColor(UiColor.text).layoutWeight(1);Toggle({type:ToggleType.Switch,isOn:this.view.autoClipboard}).id('autoClipboard').accessibilityText(this.client.clipboardHost==='Mac'?'自动同步剪贴板':'自动同步纯文本').onChange((on:boolean)=>this.client.setAutoClipboard(on))}.width('100%')
-    if(this.client.clipboardHost==='Mac'){Text('文本、HTML 和图片上限 1 MiB。粘贴本机文件可发送到 Mac 下载目录。接收 Mac 文件请点“获取远端内容”。文件需手动确认，每批最多 8 个、合计 128 MiB。').fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')}
+    if(this.client.clipboardHost==='Mac'){
+      Row({space:UiSpace.gapSm}){
+        Text('剪贴板图片同步').fontSize(UiFont.item).fontColor(UiColor.text).layoutWeight(1)
+        Toggle({type:ToggleType.Switch,isOn:this.view.imageSync}).id('clipboardImageSync')
+          .accessibilityText('剪贴板图片同步').onChange((on:boolean)=>this.client.setImageSync(on))
+      }.width('100%')
+      Text('仅接收 Mac 纯图片，跳过含图片预览的复合对象。关闭后仍可同步文本。文本、HTML 和图片上限 1 MiB。').fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')
+      Text('粘贴本机文件可发送到 Mac 下载目录。接收 Mac 文件请点“获取远端内容”。文件需手动确认，每批最多 8 个、合计 128 MiB。').fontSize(UiFont.caption).fontColor(UiColor.secondary).width('100%')
+    }
     Text('鸿蒙 → '+this.client.clipboardHost).fontSize(UiFont.item).fontColor(UiColor.text).width('100%')
     Flex({wrap:FlexWrap.Wrap}){
       PasteButton({icon:PasteIconStyle.LINES,text:PasteDescription.PASTE,buttonType:ButtonType.Normal}).padding({top:UiSpace.gap,bottom:UiSpace.gap,left:UiSpace.page,right:UiSpace.page}).onClick((event:ClickEvent,result:PasteButtonOnClickResult)=>{if(result===PasteButtonOnClickResult.SUCCESS){this.client.pushLocalClipboardNow().then((res:ClipboardPushResult)=>{this.getUIContext().getPromptAction().showToast({message:res.message,duration:2000});}).catch(()=>{this.getUIContext().getPromptAction().showToast({message:'剪贴板发送未完成，请重试',duration:2000});});}else{hilog.warn(0x0303,'UUS5','paste_button_denied result=%{public}d',result);this.getUIContext().getPromptAction().showToast({message:'剪贴板未获系统授权，请重试',duration:2000});}})

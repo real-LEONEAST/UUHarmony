@@ -148,10 +148,13 @@ test('AdvancedClient normalizes CRLF to avoid clipboard ping-pong echo', async (
   let clip = { text: 'line1\r\nline2', version: 1 };
   const pasteboard = {
     MIMETYPE_TEXT_PLAIN: 'text/plain',
-    createData: (_type, text) => ({ text }),
+    ShareOption: {LOCALDEVICE:1},
+    createData: (_type, text) => ({ text, getProperty:()=>({}),setProperty(){} }),
     getSystemPasteboard: () => ({
       setData: async data => { clip = { ...clip, text: data.text.replace(/\r\n/g, '\n') }; },
-      getData: async () => ({ hasType: () => true, getPrimaryText: () => clip.text }),
+      getChangeCount:()=>1,getMimeTypes:async()=>['text/plain'],
+      getData: async () => ({ getTag:()=>'',getRecordCount:()=>1,getMimeTypes:()=>['text/plain'],
+        hasType: () => true, getPrimaryText: () => clip.text }),
     }),
   };
   const code = stripModule('pages/AdvancedClient.ets') + '\n({AdvancedClient, normalizeClipboardText})';

@@ -13,16 +13,27 @@ const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages
 function load(options = {}) {
   const writes = [];
   const calls = [];
+  const logs = [];
+  let changes = 1;
   const pasteboard = {
     MIMETYPE_TEXT_PLAIN: 'text/plain',
     MIMETYPE_TEXT_HTML: 'text/html',
     MIMETYPE_PIXELMAP: 'pixelMap',
-    createData: (type, value) => ({ type, value }),
+    ShareOption: { LOCALDEVICE: 1 },
+    createData: (type, value) => ({ type, value, getProperty: () => ({}),
+      setProperty(property) { this.property = property; }, getTag() { return this.property.tag; },
+      getMimeTypes: () => [type], getRecordCount: () => 1, hasType: t => t === type,
+      getPrimaryText: () => value,
+    }),
     getSystemPasteboard: () => ({
-      getData: async () => {options.onRead?.(); return options.data || {
+      getChangeCount: () => options.change?.() ?? changes,
+      getMimeTypes: async () => options.types?.() ?? ['text/plain'],
+      hasDataSync: () => false,
+      getData: async () => {options.onRead?.(); return options.data || writes.at(-1) || {
+        getTag: () => '', getMimeTypes: () => ['text/plain'], getRecordCount: () => 1,
         hasType: () => true, getPrimaryText: () => options.localText || '',
       };},
-      setData: async payload => { writes.push(payload); },
+      setData: async payload => { writes.push(payload); changes++; },
     }),
   };
   const env = {
@@ -31,7 +42,7 @@ function load(options = {}) {
       TextEncoder: class { encodeInto(s) { return Buffer.from(s, 'utf8'); } },
       Base64Helper: options.Base64Helper || class { decodeSync() { return new Uint8Array([0]); } },
     },
-    hilog: { warn() {}, info() {} },
+    hilog: { warn(...args) { logs.push(args); }, info(...args) { logs.push(args); } },
     audioConfigure: () => '{}', audioStatus: () => '{}', audioStop() {},
     RemoteFiles: class { setForeground() {} disconnect() {} dispose() {} },
     displayStatus: () => '', displayErrorText: s => s,
@@ -44,9 +55,10 @@ function load(options = {}) {
   const client = new AdvancedClient(async command => {
     calls.push(command);
     if (options.replies && options.replies[command.event.action]) return JSON.stringify(options.replies[command.event.action]);
+    if (command.event.action === 'status') return JSON.stringify({ incomingVersion: options.replies?.peek?.version });
     return JSON.stringify({ sent: true, sentMessages: 1, totalMessages: 1 });
   }, () => options.mac === true, options.allowed);
-  return { client, calls, writes };
+  return { client, calls, writes, logs };
 }
 
 test('Mac local push allows >30 KiB up to the 1 MiB cap while Windows keeps the 30 KiB contract', async () => {
@@ -150,7 +162,9 @@ test('Mac HTML and PNG rich content apply to the system pasteboard and acknowled
   assert.deepEqual(png.writes.map(w => w.type), ['pixelMap']);
   assert.equal(released, 1);
   assert.equal(sourceReleased, 1);
-  assert.deepEqual(png.calls.map(c => c.event.action), ['peek', 'applied']);
+  assert.deepEqual(png.calls.map(c => c.event.action), ['peek', 'status', 'applied']);
+  assert.equal(png.writes[0].property.shareOption, 1);
+  assert.equal(png.writes[0].property.tag, 'UUHarmony.remoteClipboard');
 });
 
 test('unsupported RTF or failed image decode does not overwrite the local pasteboard or acknowledge', async () => {
@@ -253,6 +267,177 @@ test('clipboard role checks precede all OS reads and a stale peek cannot write a
   const win=load({replies:{peek:{version:24,text:'x'.repeat(30721)}}});
   await win.client.applyRemoteClipboard();
   assert.equal(win.writes.length,0);
+});
+
+function screenshot(options = {}) {
+  const size = {width: 2, height: 2};
+  const image = {
+    PixelMapFormat: {RGBA_8888: 3},
+    createImageSource: () => ({
+      getImageInfo: async () => ({mimeType: 'image/png', size}),
+      createPixelMap: async () => {
+        await options.duringDecode?.();
+        return {getPixelBytesNumber: () => 16, getImageInfo: async () => ({size}), release() {}};
+      },
+      release() {},
+    }),
+  };
+  const replies = {peek: {version: 31, format: 'png', dataBase64: 'iVBORw=='}, ...options.replies};
+  return load({...options, mac: true, image, replies});
+}
+
+test('PPT, WPS and unknown local objects survive automatic and manual PNG receipt without a payload read', async () => {
+  for (const types of [['pixelMap','text/html'], ['image/png','application/x-wps-presentation'],
+    ['com.microsoft.PowerPoint.Slide.12'], ['image/svg+xml','image/jpeg'], ['text/rtf'], ['private/unknown']]) {
+    for (const automatic of [true,false]) {
+      let reads=0, decodes=0;
+      const sample=screenshot({types:()=>types,onRead:()=>reads++,duringDecode:()=>decodes++});
+      sample.client.autoClipboardEnabled=automatic;
+      await sample.client.applyClipboard(automatic);
+      assert.equal(reads+decodes,0);
+      assert.equal(sample.writes.length,0);
+      assert.deepEqual(sample.calls.map(c=>c.event.action),['peek','discard']);
+      assert.equal(sample.calls[1].event.version,31);
+    }
+  }
+  const denied=screenshot({types(){throw Error('unavailable');}});
+  await denied.client.applyRemoteClipboard();
+  assert.equal(denied.writes.length,0);
+});
+
+test('new local copy, superseding remote offer, or image toggle during decode invalidates the PNG without a text fallback', async () => {
+  for (const mode of ['local','remote','toggle']) {
+    let change=1;
+    const sample=screenshot({
+      change:()=>change,
+      replies:mode==='remote'?{status:{incomingVersion:32}}:{},
+      async duringDecode(){
+        if(mode==='local')change++;
+        if(mode==='toggle'){
+          await sample.client.setImageSync(false);
+          await sample.client.setImageSync(true);
+        }
+      },
+    });
+    await sample.client.applyRemoteClipboard();
+    assert.equal(sample.writes.length,0,mode);
+    assert.ok(!sample.calls.some(c=>['applied','fallback'].includes(c.event.action)),mode);
+  }
+});
+
+test('ack retries do not rewrite an image and later tagged local text cannot be pushed back', async () => {
+  const sample=screenshot({replies:{applied:{error:'advanced_queue_limit'}}});
+  sample.client.autoClipboardEnabled=true;
+  await sample.client.autoApplyRemote();
+  await sample.client.autoApplyRemote();
+  await sample.client.autoPushLocal();
+  assert.equal(sample.writes.length,1);
+  assert.equal(sample.calls.filter(c=>c.event.action==='applied').length,2);
+  assert.ok(!sample.calls.some(c=>c.event.action==='send'));
+
+  const text=load({mac:true,replies:{peek:{version:1,format:'text',text:'remote'}}});
+  await text.client.applyRemoteClipboard();
+  assert.equal(text.writes[0].getTag(),'UUHarmony.remoteClipboard');
+  text.client.clearClipboardCache();
+  text.client.autoClipboardEnabled=true;
+  await text.client.autoPushLocal();
+  await text.client.captureLocalClipboard();
+  assert.equal(text.client.view.clipHasDraft,false);
+  assert.equal((await text.client.pushLocalClipboardNow()).ok,false);
+  assert.ok(!text.calls.some(c=>c.event.action==='send'));
+});
+
+test('a local Office text preview never becomes an outgoing paste or automatic text event',async()=>{
+  for(const types of [['text/plain','image/png'],['text/plain','text/rtf','application/x-wps'],
+     ['text/plain','image/svg+xml'],['text/plain','application/vnd.ms-powerpoint'],['text/plain']]){
+    let reads=0;
+    const data={getTag:()=>'',getRecordCount:()=>types.length===1?2:1,getMimeTypes:()=>types,
+      hasType:t=>types.includes(t),getPrimaryText:()=>{reads++;return 'preview';}};
+    const sample=load({mac:true,data});
+    sample.client.autoClipboardEnabled=true;
+    await sample.client.autoPushLocal();
+    await sample.client.captureLocalClipboard();
+    assert.equal((await sample.client.pushLocalClipboardNow()).ok,false);
+    assert.equal(reads,0);
+    assert.equal(sample.calls.length,0);
+  }
+});
+
+test('a fresh remote object blocks the old local text on the very first poll until a real new copy',async()=>{
+  let change=4;
+  const sample=load({mac:true,change:()=>change,localText:'local text',
+    replies:{status:{remoteRevision:6,persistent:true,incomingAvailable:false}}});
+  sample.client.autoClipboardEnabled=true;
+  await sample.client.autoTick();
+  assert.deepEqual(sample.calls.map(c=>c.event.action),['status']);
+  assert.equal(sample.client.pastePrefersRemote('old'),true);
+  change++;
+  sample.client.autoLastRead=0;
+  await sample.client.autoTick();
+  assert.equal(sample.calls.at(-1).event.action,'send');
+  assert.equal(sample.calls.at(-1).event.expectedRemoteRevision,6);
+});
+
+test('a Ctrl+V racing the next status poll keeps the freshly copied host object',async()=>{
+  const sample=load({replies:{send:{error:'stale_clipboard_read'}}});
+  sample.client.autoClipboardEnabled=true;
+  const result=await sample.client.pushClipboardText('older text');
+  assert.equal(sample.calls[0].event.expectedRemoteRevision,0);
+  assert.equal(result.ok,true); // forward the native paste key
+  assert.equal(sample.client.lastSyncedClipboardText,'');
+  sample.client.markClipboardSynced('lines\nnormalized');
+  assert.equal(sample.client.pastePrefersRemote('lines\r\nnormalized'),true);
+});
+
+test('image switch persists through a new client, blocks PNG and leaves long plain text usable',async()=>{
+  const prefsSource=fs.readFileSync(path.join(__dirname,'../entry/src/main/ets/pages/RemotePreferences.ets'),'utf8')
+    .replace(/^import .*$/gm,'').replace(/^export /gm,'');
+  const values=new Map();let flushes=0;
+  const preferences={getPreferencesSync:()=>({getSync:(k,d)=>values.get(k)??d,
+    putSync:(k,v)=>values.set(k,v),flush:async()=>{flushes++;}})};
+  const Prefs=vm.runInNewContext(stripTypeScriptTypes(prefsSource+'\nRemotePreferences'),{preferences});
+  const first=new Prefs({});
+  assert.equal(first.loadClipboardImageSync(),true);
+  const a=screenshot();
+  a.client.configureImageSync(first.loadClipboardImageSync(),v=>first.saveClipboardImageSync(v));
+  await a.client.setImageSync(false);
+  assert.equal(a.calls[0].event.action,'status');
+  assert.equal(a.calls[0].event.imageSync,false);
+  assert.equal(flushes,1);
+  const second=new Prefs({});
+  assert.equal(second.loadClipboardImageSync(),false);
+  let decodes=0;
+  const sample=screenshot({duringDecode:()=>decodes++});
+  sample.client.configureImageSync(second.loadClipboardImageSync(),v=>second.saveClipboardImageSync(v));
+  await sample.client.listenClipboard();
+  await sample.client.applyRemoteClipboard();
+  assert.equal(sample.writes.length+decodes,0);
+  assert.ok(sample.calls.every(c=>c.event.imageSync===false));
+  assert.equal(sample.calls[0].event.action,'listen');
+  const text='字'.repeat(12000);
+  const plain=load({mac:true,replies:{peek:{version:4,format:'text',text}}});
+  plain.client.configureImageSync(second.loadClipboardImageSync(),v=>second.saveClipboardImageSync(v));
+  plain.client.autoClipboardEnabled=true;
+  await plain.client.autoApplyRemote();
+  assert.equal(plain.writes[0].value,text);
+  assert.ok((await plain.client.pushClipboardText('plain')).ok);
+  assert.ok(plain.calls.every(c=>c.event.imageSync===false));
+  assert.match(fs.readFileSync(path.join(__dirname,'../entry/src/main/ets/pages/AdvancedPanel.ets'),'utf8'),/剪贴板图片同步/);
+});
+
+test('clipboard and decoder errors never expose payloads in logs or UI status',async()=>{
+  const secret='fake-sensitive-clipboard-data';
+  const sample=load({mac:true,onRead(){throw Object.assign(Error(secret),{code:201});},
+    replies:{peek:{version:3,format:'text',text:secret}}});
+  sample.client.autoClipboardEnabled=true;
+  await sample.client.autoPushLocal();
+  await sample.client.autoApplyRemote();
+  assert.equal(sample.logs.length,1);
+  assert.ok(!JSON.stringify([sample.logs,sample.client.view]).includes(secret));
+  const png=screenshot({duringDecode:()=>{throw Error(secret);}});
+  await png.client.applyRemoteClipboard();
+  assert.ok(!JSON.stringify([png.logs,png.client.view]).includes(secret));
+  assert.ok(!JSON.stringify([png.logs,png.client.view]).includes('iVBORw=='));
 });
 
 test('Rust protocol keeps shared hard caps, named rich formats and the legacy case split', () => {

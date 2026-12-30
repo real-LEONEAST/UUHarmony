@@ -12,6 +12,7 @@ use crate::protocol::WireValue;
 use std::collections::BTreeMap;
 use std::time::{Duration,Instant};
 
+pub(crate) const UNSOLICITED_BLOCK:&str="unsolicited clipboard block";
 const UNICODE_TEXT:u64=13;
 /// The official Mac host offers its pasteboard text as format id 0 named `public.utf8-plain-text` (observed live).
 const MAC_TEXT:&str="public.utf8-plain-text";
@@ -30,6 +31,7 @@ impl TextFormat {
 pub enum FormatKind {WindowsText,MacText,Html,Rtf,Png,Jpeg,Tiff,Files}
 impl FormatKind {
     fn of(id:u64,name:&str)->Option<Self>{
+        if name.len()>128{return None;}
         let lower=name.to_ascii_lowercase();
         let kind=match lower.as_str(){
             ""|"cf_unicodetext" if id==UNICODE_TEXT=>Self::WindowsText,
@@ -44,6 +46,7 @@ impl FormatKind {
         };
         Some(kind)
     }
+    fn is_image(self)->bool{matches!(self,Self::Png|Self::Jpeg|Self::Tiff)}
     fn rank(self)->u8{match self{
         Self::Files=>0,Self::Html=>1,Self::Png=>2,Self::Jpeg=>3,Self::Tiff=>4,
         Self::WindowsText=>5,Self::MacText=>6,Self::Rtf=>7,
@@ -66,6 +69,7 @@ pub enum RichContent {
     Tiff(Vec<u8>),
 }
 impl RichContent {
+    pub fn is_image(&self)->bool{matches!(self,Self::Png(_)|Self::Jpeg(_)|Self::Tiff(_))}
     pub fn bytes_len(&self)->usize{match self{
         Self::Files(paths)=>paths.iter().map(String::len).sum(),
         Self::Text(v)|Self::Html(v)=>v.len(),
@@ -121,7 +125,7 @@ struct Pending {
     candidates:Vec<FormatEntry>,
 }
 #[derive(Default)]
-pub struct State {local:Option<Payload>, pending:Option<Pending>, fallback:Option<FormatEntry> }
+pub struct State {images_disabled:bool, local:Option<Payload>, pending:Option<Pending>, fallback:Option<FormatEntry> }
 pub fn format_ids(rpc:&[u8])->Vec<u64>{
     let Ok(Some(clip))=bytes(rpc,9) else{return Vec::new();};
     let Ok(Some(list))=bytes(clip,1) else{return Vec::new();};
@@ -277,26 +281,38 @@ fn parse_formats(list:&[u8],mac:bool)->Result<Vec<FormatEntry>,&'static str>{
     let fields=crate::protocol::decode_wire_limited(list,if mac{32}else{usize::MAX})
         .map_err(|_|"invalid clipboard format list")?;
     let mut entries=Vec::new();
+    // Inspect the entire advertisement before filtering unsupported formats.
+    // An unknown Office/vector type must not leave its bitmap preview as the
+    // only candidate (including on refusal, timeout or failed decoding).
+    let mut image=false;
+    let mut other=false;
     for field in fields{
         if field.number!=1{continue;}
-        let WireValue::Bytes(format)=field.value else{continue;};
-        if mac {
-            let a=text_field(format,2)?;
-            let b=text_field(format,3)?;
-            if !a.is_empty()&&!b.is_empty()&&!a.eq_ignore_ascii_case(b)&&
-               [a,b].iter().any(|n|FormatKind::of(0,n)==Some(FormatKind::Files)){
+        let WireValue::Bytes(format)=field.value else{other=true;continue;};
+        let id=match number(format,1){Ok(id)=>id,Err(e) if mac=>return Err(e),Err(_)=>continue};
+        let a=text_field(format,2);
+        let b=text_field(format,3);
+        let (a,b)=if mac{(a?,b?)}else{(a.unwrap_or(""),b.unwrap_or(""))};
+        let name=if a.is_empty(){b}else{a};
+        let kind=FormatKind::of(id,name);
+        if mac&&!a.is_empty()&&!b.is_empty()&&!a.eq_ignore_ascii_case(b){
+            let alternate=FormatKind::of(id,b);
+            if kind==Some(FormatKind::Files)||alternate==Some(FormatKind::Files){
                 return Err("ambiguous clipboard file format");
             }
+            if alternate!=kind&&(kind.is_some_and(FormatKind::is_image)||alternate.is_some_and(FormatKind::is_image)){
+                image=true;other=true;
+            }
         }
-        let id=match number(format,1){Ok(id)=>id,Err(e) if mac=>return Err(e),Err(_)=>continue};
-        let name=text_field(format,2).ok().filter(|name|!name.is_empty())
-            .or_else(||text_field(format,3).ok().filter(|name|!name.is_empty()))
-            .unwrap_or("");
+        if kind.is_some_and(FormatKind::is_image){image=true;}else{other=true;}
         if name.len()>128{continue;}
-        if let Some(kind)=FormatKind::of(id,name){
-            entries.push(FormatEntry{id,name:name.to_owned(),kind});
-        }
+        if let Some(kind)=kind{entries.push(FormatEntry{id,name:name.to_owned(),kind});}
         if entries.len()>=32{break;}
+    }
+    if mac&&image&&other{
+        // Files retain their separate explicit confirmation path. Never use
+        // an object's plain-text or HTML preview to replace the original either.
+        entries.retain(|e|e.kind==FormatKind::Files);
     }
     Ok(entries)
 }
@@ -359,6 +375,13 @@ impl State{
         }
     }
     pub fn clear_incoming(&mut self){self.pending=None;self.fallback=None;}
+    pub fn set_image_sync(&mut self,enabled:bool){
+        self.images_disabled=!enabled;
+        if !enabled{self.clear_image_request();}
+    }
+    pub fn clear_image_request(&mut self){
+        if self.pending.as_ref().is_some_and(|p|p.kind.is_image()){self.clear_incoming();}
+    }
     pub fn clear_file_request(&mut self){
         if self.pending.as_ref().is_some_and(|p|p.kind==FormatKind::Files){self.clear_incoming();}
     }
@@ -390,6 +413,7 @@ impl State{
         if let Some(list)=bytes(clip,1)?{
             out.messages.push((22,response(h,1,&[])));
             let mut entries=parse_formats(list,mac)?;
+            if self.images_disabled{entries.retain(|e|!e.kind.is_image());}
             if !mac {entries.retain(|e|matches!(e.kind,FormatKind::WindowsText|FormatKind::MacText));}
             // A file offer must never fall back to syncing paths as ordinary text.
             if entries.iter().any(|e|e.kind==FormatKind::Files){
@@ -427,7 +451,7 @@ impl State{
             let key=text_field(block,1)?;
             let index=usize::try_from(number(block,2)?).map_err(|_|"invalid clipboard block index")?;
             let data=bytes(block,3)?.unwrap_or(&[]);
-            let Some(pending)=self.pending.as_mut() else{return Err("unsolicited clipboard block");};
+            let Some(pending)=self.pending.as_mut() else{return Err(UNSOLICITED_BLOCK);};
             if key!=pending.key{return Ok(out);} // late block from a superseded format
             if index>MAX_BLOCKS||data.len()>BLOCK_BYTES{
                 self.switch_to_next(&mut out,next);
@@ -624,7 +648,7 @@ mod tests{
         ]{
             let mut host=State::default();host.local=Some(Payload::default().with_png(bytes.clone()).with_jpeg(bytes.clone()).with_tiff(bytes.clone()));
             let mut viewer=State::default();let mut id=300;let mut next=||{id+=1;id};
-            let asked=viewer.request(&mac_offer(&[(3,name),(4,"public.utf8-plain-text")]),&mut next).unwrap();
+            let asked=viewer.request(&mac_offer(&[(3,name)]),&mut next).unwrap();
             let (_,_,asked_name)=ask_of(&asked.messages).unwrap();
             assert_eq!(asked_name,name);
             let sent=host.request(&asked.messages[1].1,&mut next).unwrap();
@@ -640,14 +664,41 @@ mod tests{
         viewer.response(&sent.messages[0].1,&mut next).unwrap();
         let done=viewer.request(&sent.messages[1].1,&mut next).unwrap();
         assert_eq!(done.rich,Some(RichContent::Rtf(b"{\\rtf1 hello}".to_vec())));
-        // Invalid image bytes are rejected and the viewer falls back to plain text.
-        let mut host=State::default();host.local=Some(Payload::text("plain".into()));
+        // Only a second raster encoding can be used as a screenshot fallback.
+        let mut host=State::default();
+        host.set_local(Payload::default().with_png(vec![0]).with_jpeg(vec![0xff,0xd8,0xff,0xc0,0,7,8,0,2,0,3]));
         let mut viewer=State::default();
-        let asked=viewer.request(&mac_offer(&[(3,"public.png"),(4,"public.utf8-plain-text")]),&mut next).unwrap();
+        let asked=viewer.request(&mac_offer(&[(3,"public.png"),(4,"public.jpeg")]),&mut next).unwrap();
         let sent=host.request(&asked.messages[1].1,&mut next).unwrap();
         assert_eq!(number(bytes(bytes(&sent.messages[0].1,5).unwrap().unwrap(),2).unwrap().unwrap(),1),Ok(2));
         let fallback=viewer.response(&sent.messages[0].1,&mut next).unwrap();
-        assert_eq!(ask_of(&fallback.messages).unwrap().2,"public.utf8-plain-text");
+        assert_eq!(ask_of(&fallback.messages).unwrap().2,"public.jpeg");
+    }
+    #[test]
+    fn bitmap_previews_never_become_candidates_even_after_filtering_or_failure(){
+        let mut viewer=State::default();
+        let mut id=100;let mut next=||{id+=1;id};
+        for extra in ["com.microsoft.PowerPoint.Slide.12","application/vnd.ms-office",
+                      "application/x-wps-presentation","org.openxmlformats.presentationml",
+                      "text/html","public.rtf","image/svg+xml","public.pdf","CF_ENHMETAFILE",
+                      "unknown",MAC_TEXT,"",&"x".repeat(129)]{
+            for entries in [vec![(3,"public.png"),(4,extra)],vec![(4,extra),(5,"image/jpeg"),(3,"public.tiff")]]{
+                let out=viewer.request(&mac_offer(&entries),&mut next).unwrap();
+                assert_eq!(out.messages.len(),1);
+                assert!(ask_of(&out.messages).is_none());
+                assert!(!viewer.receiving()&&!viewer.has_fallback());
+            }
+        }
+        // A single format may carry aliases in both name fields. A private
+        // alternate must not disappear behind a recognized first name.
+        for (a,b) in [("public.png","WPS"),("PowerPoint","image/png")]{
+            let mut f=vec![];string(2,a,&mut f);string(3,b,&mut f);
+            let mut list=vec![];nested(1,&f,&mut list);
+            let out=viewer.request(&request(2,1,&list),&mut next).unwrap();
+            assert!(ask_of(&out.messages).is_none());
+        }
+        let files=viewer.request_for_target(&mac_offer(&[(1,"public.file-url"),(3,"public.png")]),&mut next,true,true).unwrap();
+        assert_eq!(ask_of(&files.messages).unwrap().2,"public.file-url");
     }
     #[test]
     fn invalid_or_oversized_image_headers_are_rejected_before_imagekit(){
